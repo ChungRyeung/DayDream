@@ -1,0 +1,459 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, readdir, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { executeCloud, inspectCloud, parseCloudTurn } from '../daemon/cloud.ts'
+import type { ProviderRequest } from '../daemon/provider-types.ts'
+import type { runManaged } from '../daemon/runner.ts'
+
+type Managed = typeof runManaged
+const help =
+  '--output-format --model stream-json --safe-mode --setting-sources --settings --strict-mcp-config --tools --no-session-persistence --disable-slash-commands --print --permission-mode dontAsk --verbose --include-hook-events --admin-policy --list-models --extensions --allowed-mcp-server-names --approval-mode --prompt'
+const account = {
+  loggedIn: true,
+  authMethod: 'claude.ai',
+  apiProvider: 'firstParty',
+  subscriptionType: 'pro',
+  email: 'private@example.test',
+  orgId: 'private',
+}
+const usage = { input_tokens: 22, output_tokens: 14 }
+const reply = JSON.stringify({
+  summary: 'fixed',
+  question: '',
+  edits: [{ path: 'a.ts', content: 'return x+y\n' }],
+})
+const init = {
+  type: 'system',
+  subtype: 'init',
+  session_id: 'test-123',
+  tools: [],
+  mcp_servers: [],
+  permissionMode: 'dontAsk',
+  apiKeySource: 'none',
+  model: 'claude-sonnet-5',
+}
+const end = {
+  type: 'result',
+  subtype: 'success',
+  num_turns: 1,
+  stop_reason: 'end_turn',
+  is_error: false,
+  result: reply,
+  usage,
+}
+const claude = [init, { type: 'assistant', message: { content: [{ type: 'text', text: reply }] } }, end]
+const stats = { ...usage, tool_calls: 0, models: { 'gemini-3.5-flash': {} } }
+const gemini = [
+  { type: 'init', session_id: 'test-123', model: 'gemini-3.5-flash' },
+  { type: 'message', role: 'user', content: 'ignored' },
+  { type: 'message', role: 'assistant', delta: true, content: reply.slice(0, 30) },
+  { type: 'message', role: 'assistant', delta: true, content: reply.slice(30) },
+  { type: 'result', status: 'success', stats },
+]
+const lines = (events: unknown[]) => events.map((x) => JSON.stringify(x)).join('\n')
+const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' })
+const request = (cwd: string): ProviderRequest => ({
+  cwd,
+  signal: new AbortController().signal,
+  instruction: 'fix @../outside.txt',
+  files: [{ path: 'a.ts', content: 'return x-y\n' }],
+  onSession() {},
+})
+
+async function scratch(
+  provider: 'claude' | 'gemini',
+  fn: (cwd: string, file: string, env: NodeJS.ProcessEnv) => Promise<void>,
+) {
+  const root = await mkdtemp(join(tmpdir(), 'ac-cloud-test-'))
+  const cwd = join(root, 'scratch')
+  await mkdir(cwd)
+  const file = join(root, provider + '.exe')
+  await writeFile(file, 'fixture')
+  try {
+    await fn(cwd, file, {
+      ['AC_' + provider.toUpperCase() + '_EXE']: file,
+      USERPROFILE: root,
+      PRIVATE_KEY: 'donotpass',
+      NODE_OPTIONS: '--inspect',
+    })
+    assert.deepEqual(await readdir(cwd), [])
+  } finally {
+    await unlink(file)
+    await rmdir(cwd)
+    await rmdir(root)
+  }
+}
+
+function fake(provider: 'claude' | 'gemini', login = JSON.stringify(account)): Managed {
+  return async (_exe, args, { input }) => {
+    if (args.includes('--version')) return ok(provider === 'claude' ? '2.1.220 (Claude Code)' : '0.74.1')
+    if (args.includes('--help')) return ok(help)
+    if (args.includes('auth')) return ok(login)
+    if (args.includes('--list-models')) return ok('[{"modelId":"auto"},{"modelId":"gemini-3.5-flash"}]')
+    assert.ok(input)
+    return ok(lines(provider === 'claude' ? claude : gemini))
+  }
+}
+
+test('cloud diagnosis refuses API, proxy and alternate login routes before spawning a CLI', async () => {
+  const fail: Managed = async () => assert.fail('must not launch')
+  for (const provider of ['claude', 'gemini'] as const) {
+    assert.equal((await inspectCloud(provider, null, '', {}, fail)).available, false)
+    for (const variable of provider === 'claude'
+      ? [
+          'ANTHROPIC_API_KEY',
+          'CLAUDE_CODE_OAUTH_TOKEN',
+          'anthropic_base_url',
+          'CLAUDE_CODE_USE_BEDROCK',
+          'https_proxy',
+        ]
+      : [
+          'GEMINI_API_KEY',
+          'GOOGLE_API_KEY',
+          'GOOGLE_APPLICATION_CREDENTIALS',
+          'GOOGLE_GEMINI_BASE_URL',
+          'HTTP_PROXY',
+        ]) {
+      const profile = await inspectCloud(provider, provider + '.exe', '', { [variable]: 'donotpass' }, fail)
+      assert.equal(profile.available, false)
+      assert.equal(profile.auth, 'conflict')
+      assert.doesNotMatch(JSON.stringify(profile), /donotpass/)
+    }
+  }
+})
+
+test('Claude checks first-party login, controls and account again before sending stdin', async () => {
+  await scratch('claude', async (cwd, file, env) => {
+    const inspect = (data: unknown) =>
+      inspectCloud('claude', file, cwd, env, fake('claude', JSON.stringify(data)))
+    for (const bad of [
+      { ...account, loggedIn: false },
+      { ...account, apiProvider: 'bedrock' },
+      { ...account, authMethod: 'api_key' },
+      { ...account, subscriptionType: null },
+    ]) {
+      assert.equal((await inspect(bad)).available, false)
+    }
+    const p = await inspect(account)
+    assert.equal(p.auth, 'claude.ai')
+    assert.equal(p.available, true)
+    assert.doesNotMatch(JSON.stringify(p), /private/)
+    const req = { ...request(cwd), model: 'sonnet' }
+    await assert.rejects(
+      executeCloud(p, req, env, fake('claude', JSON.stringify({ ...account, orgId: 'different' }))),
+      /CLOUD_PROFILE_CHANGED/,
+    )
+    await assert.rejects(
+      executeCloud(p, { ...req, model: 'other' }, env, fake('claude')),
+      /CLOUD_MODEL_UNAVAILABLE/,
+    )
+    let calls = 0
+    const proposal = await executeCloud(p, req, env, async (file, args, opts) => {
+      assert.equal(opts.env.PRIVATE_KEY, undefined)
+      assert.equal(opts.env.NODE_OPTIONS, undefined)
+      if (opts.input) {
+        calls++
+        assert.ok(args.includes('--safe-mode'))
+        assert.ok(!args.includes('--bare'))
+        assert.ok(args.includes('--strict-mcp-config'))
+        assert.equal(args[args.indexOf('--tools') + 1], '')
+        assert.ok(args.includes('sonnet'))
+        assert.ok(!args.join(' ').includes('outside.txt'))
+      }
+      return fake('claude')(file, args, opts)
+    })
+    assert.equal(calls, 1)
+    assert.equal(proposal.edits[0].content, 'return x+y\n')
+    assert.equal(proposal.actualModel, 'claude-sonnet-5')
+  })
+})
+
+test('Gemini private workspace enforces Google login, disables tools/hooks and escapes CLI file references', async () => {
+  await scratch('gemini', async (cwd, file, env) => {
+    const run: Managed = async (exe, args, opts) => {
+      if (opts.input || args.includes('--list-models')) {
+        const policy = await readFile(args[args.indexOf('--admin-policy') + 1], 'utf8')
+        assert.match(policy, /decision = "deny"/)
+        const cfg = JSON.parse(await readFile(join(opts.cwd, '.gemini', 'settings.json'), 'utf8'))
+        assert.equal(cfg.security.auth.enforcedType, 'oauth-personal')
+        assert.equal(cfg.security.auth.selectedType, undefined)
+        assert.deepEqual(cfg.tools.core, [])
+        assert.equal(cfg.hooksConfig.enabled, false)
+        assert.equal(cfg.admin.mcp.enabled, false)
+        assert.equal(opts.env.NO_BROWSER, '1')
+        if (opts.input) {
+          assert.ok(opts.input.includes('\\u0040../outside.txt'))
+          assert.ok(!opts.input.includes('@'))
+        }
+      }
+      return fake('gemini')(exe, args, opts)
+    }
+    const p = await inspectCloud('gemini', file, cwd, env, run)
+    assert.equal(p.available, true)
+    assert.equal(p.auth, 'google')
+    assert.deepEqual(p.models, ['gemini-3.5-flash'])
+    const res = await executeCloud(p, { ...request(cwd), model: p.models[0] }, env, run)
+    assert.equal(res.actualModel, 'gemini-3.5-flash')
+    assert.deepEqual(res.usage, { ...usage, cached_input_tokens: 0 })
+    for (const [code, stderr, expected] of [
+      [0, 'Security Warning: Skipping system settings file', 'GEMINI_CONTROLS_UNCONFIRMED'],
+      [
+        42,
+        "The auth type 'oauth-personal' is enforced, but no authentication is configured.",
+        'GEMINI_LOGIN_REQUIRED',
+      ],
+      [
+        42,
+        "The enforced authentication type is 'oauth-personal', but the current type is 'gemini-api-key'.",
+        'GEMINI_AUTH_CONFLICT',
+      ],
+      [42, '403 account not eligible', 'GEMINI_INELIGIBLE'],
+      [0, 'failed to authenticate: invalid_grant', 'GEMINI_LOGIN_REQUIRED'],
+      [0, 'The current account is not eligible', 'GEMINI_INELIGIBLE'],
+      [0, 'Gemini CLI no longer available for individuals or Google AI Pro', 'GEMINI_CONSUMER_SUNSET'],
+      [0, 'Your account requires setting GOOGLE_CLOUD_PROJECT', 'GEMINI_PROJECT_REQUIRED'],
+      [0, 'GOOGLE_CLOUD_PROJECT_ID is required', 'GEMINI_PROJECT_REQUIRED'],
+      [1, 'Support ended for consumer accounts in Gemini CLI', 'GEMINI_CONSUMER_SUNSET'],
+      [1, 'Loaded cached credentials. fetch failed: ECONNRESET', 'GEMINI_CONNECTION_FAILED'],
+    ] as const) {
+      const checked = await inspectCloud('gemini', file, cwd, env, async (...a) =>
+        a[1].includes('--list-models')
+          ? { code, stderr, stdout: '[{"modelId":"gemini-3.5-flash"}]' }
+          : run(...a),
+      )
+      assert.equal(checked.available, false)
+      assert.equal(checked.reasons[0], expected)
+    }
+  })
+})
+
+test('cloud rejects local-only, secrets, malformed controls, abort and billing failures', async () => {
+  await scratch('claude', async (cwd, file, env) => {
+    const p = await inspectCloud('claude', file, cwd, env, fake('claude'))
+    const fail: Managed = async () => assert.fail('must not launch')
+    const req = request(cwd)
+    await assert.rejects(executeCloud(p, { ...req, localOnly: true }, env, fail), /LOCAL_ONLY/)
+    await assert.rejects(
+      executeCloud(p, { ...req, instruction: 'password=abcdefghijk' }, env, fail),
+      /SECRET_DETECTED/,
+    )
+    await assert.rejects(executeCloud(p, { ...req, signal: AbortSignal.abort() }, env, fail), /CANCELLED/)
+    const control = new AbortController()
+    await assert.rejects(
+      executeCloud(p, { ...req, signal: control.signal }, env, async (...a) => {
+        if (a[2].input) control.abort()
+        return fake('claude')(...a)
+      }),
+      /CANCELLED/,
+    )
+    await assert.rejects(
+      executeCloud(p, req, env, async (...a) =>
+        a[2].input
+          ? {
+              code: 1,
+              stderr: '',
+              stdout: lines([init, { ...end, is_error: true, result: 'Insufficient usage credits' }]),
+            }
+          : fake('claude')(...a),
+      ),
+      /CLAUDE_BILLING_RESTRICTED/,
+    )
+    const incomplete = await inspectCloud('claude', file, cwd, env, async (...a) =>
+      a[1].includes('--help') ? ok(help.replace('--safe-mode', '--safe-mode-config')) : fake('claude')(...a),
+    )
+    assert.equal(incomplete.available, false)
+  })
+})
+
+test('V78/V92 · a replaced Windows CLI cannot inherit an approved profile or dispatch a prompt', async () => {
+  for (const id of ['claude', 'gemini'] as const)
+    await scratch(id, async (cwd, file, env) => {
+      const run = fake(id)
+      const profile = await inspectCloud(id, file, cwd, env, run)
+      assert.ok(profile.available)
+      const pathEnv: NodeJS.ProcessEnv = { ...env, Path: dirname(file) }
+      delete pathEnv['AC_' + id.toUpperCase() + '_EXE']
+      let sent = 0
+      const guarded: Managed = async (exe, args, opts) => {
+        await opts.beforeStart?.()
+        if (opts.input) sent++
+        return run(exe, args, opts)
+      }
+      const result = await executeCloud(profile, request(cwd), pathEnv, guarded)
+      assert.equal(result.summary, 'fixed')
+      assert.equal(sent, 1)
+      // Simulate an installer replacing the binary in the dispatch window.
+      await assert.rejects(
+        executeCloud(
+          profile,
+          {
+            ...request(cwd),
+            beforeSend: async () => {
+              await writeFile(file, 'updated executable')
+            },
+          },
+          pathEnv,
+          guarded,
+        ),
+        /CLOUD_PROFILE_CHANGED/,
+      )
+      await assert.rejects(
+        executeCloud(profile, request(cwd), pathEnv, async () => assert.fail('stale invocation')),
+        /CLOUD_PROFILE_CHANGED/,
+      )
+      assert.equal(sent, 1)
+      const replacement = await inspectCloud(id, file, cwd, env, run)
+      assert.notEqual(replacement.fingerprint, profile.fingerprint)
+    })
+})
+
+test('V16 · reordering a Gemini catalog preserves the selected model but a changed catalog invalidates it', async () => {
+  await scratch('gemini', async (cwd, file, env) => {
+    const selected = 'gemini-3.5-flash',
+      alternate = 'gemini-3.5-pro'
+    const catalog =
+      (...names: string[]): Managed =>
+      async (exe, args, opts) =>
+        args.includes('--list-models')
+          ? ok(JSON.stringify(names.map((modelId) => ({ modelId }))))
+          : fake('gemini')(exe, args, opts)
+    const profile = await inspectCloud('gemini', file, cwd, env, catalog(selected, alternate))
+    const req = { ...request(cwd), model: selected }
+    assert.equal((await executeCloud(profile, req, env, catalog(alternate, selected))).actualModel, selected)
+    await assert.rejects(executeCloud(profile, req, env, catalog(alternate)), /CLOUD_PROFILE_CHANGED/)
+  })
+})
+
+test('V16/V92 · both login adapters preserve review evidence and count used replies when an edit violates role scope', async () => {
+  const targetHash = 'f'.repeat(64)
+  const answer = JSON.stringify({
+    summary: 'The expression x + y returns 3 for (1,2)',
+    scope: ['a.ts'],
+    verdict: 'approved',
+    findings: [],
+    targetHash,
+  })
+  for (const id of ['claude', 'gemini'] as const) {
+    const model = id === 'claude' ? init.model : gemini[0].model!
+    const turn = (content: string) =>
+      lines(
+        id === 'claude'
+          ? [
+              init,
+              { type: 'assistant', message: { model, content: [{ type: 'text', text: content }] } },
+              { ...end, result: content },
+            ]
+          : [
+              gemini[0],
+              gemini[1],
+              { type: 'message', role: 'assistant', delta: true, content },
+              gemini.at(-1),
+            ],
+      )
+    const seen: unknown[] = []
+    const req: ProviderRequest = {
+      ...request(''),
+      files: [{ path: 'a.ts', content: 'return x+y\n' }],
+      task: 'review',
+      targetHash,
+      onReply: (tokens, actual) => seen.push([tokens, actual]),
+    }
+    const reviewed = parseCloudTurn(id, turn(answer), req)
+    assert.equal(reviewed.targetHash, targetHash)
+    assert.equal(reviewed.verdict, 'approved')
+    assert.deepEqual(reviewed.reviewedPaths, ['a.ts'])
+    assert.deepEqual(seen, [[{ ...usage, cached_input_tokens: 0 }, model]])
+    assert.throws(
+      () => parseCloudTurn(id, turn(answer.replace(targetHash, 'a'.repeat(64))), req),
+      /REVIEW_TARGET_CHANGED/,
+    )
+    const testRole = {
+      ...request(''),
+      files: [...req.files, { path: 'a.test.ts', content: '// tests\n' }],
+      readOnly: ['a.ts'],
+      onReply: req.onReply,
+    }
+    assert.throws(() => parseCloudTurn(id, turn(reply), testRole), /CLOUD_OUT_OF_SCOPE/)
+    const written = parseCloudTurn(id, turn(reply.replace('a.ts', 'a.test.ts')), testRole)
+    assert.equal(written.edits[0].path, 'a.test.ts')
+    assert.equal(seen.length, 4)
+    assert.throws(() => parseCloudTurn(id, turn(reply), { ...testRole, model: 'other' }), /MODEL_CHANGED/)
+    assert.equal(seen.length, 4)
+  }
+})
+
+test('reject tool activity, unapproved paths, mismatched models, missing usage and partial turns', () => {
+  const req = request('')
+  for (const events of [
+    [init],
+    [...claude, end],
+    [{ ...init, tools: ['Bash'] }, end],
+    [{ ...init, apiKeySource: 'environment' }, end],
+    [init, { ...end, usage: {} }],
+    [init, { ...end, result: reply.replace('a.ts', 'b.ts') }],
+    [init, { type: 'assistant', message: { content: [{ type: 'tool_use' }] } }, end],
+    [init, { type: 'system', subtype: 'hook_started' }, end],
+    [init, { ...end, stop_reason: 'max_tokens' }],
+  ])
+    assert.throws(() => parseCloudTurn('claude', lines(events), req))
+  assert.throws(
+    () => parseCloudTurn('gemini', lines(gemini), { ...req, model: 'gemini-other' }),
+    /MODEL_CHANGED/,
+  )
+  assert.throws(() =>
+    parseCloudTurn('gemini', lines([...gemini.slice(0, 2), { type: 'tool_use' }, ...gemini.slice(2)]), req),
+  )
+  assert.throws(() =>
+    parseCloudTurn(
+      'gemini',
+      lines([
+        ...gemini.slice(0, -1),
+        { type: 'result', status: 'success', stats: { ...stats, tool_calls: 1 } },
+      ]),
+      req,
+    ),
+  )
+})
+
+test('V16 · Claude progress during the same turn cannot grant tools or replace the result', () => {
+  const req = request('')
+  const progress = {
+    type: 'system',
+    subtype: 'thinking_tokens',
+    session_id: init.session_id,
+    estimated_tokens: 128,
+    estimated_tokens_delta: 64,
+    uuid: 'test-progress-id',
+  }
+  const stream = [
+    init,
+    progress,
+    progress,
+    claude[1],
+    { type: 'rate_limit_event', session_id: init.session_id },
+    end,
+  ]
+  assert.deepEqual(parseCloudTurn('claude', lines(stream), req), parseCloudTurn('claude', lines(claude), req))
+  for (const change of [
+    { session_id: 'unknown' },
+    { session_id: undefined },
+    { estimated_tokens: -1 },
+    { estimated_tokens_delta: '1' },
+    { text: 'untrusted' },
+    { subtype: 'hook_started' },
+    { subtype: 'unknown' },
+    { tools: ['Bash'] },
+    { message: {} },
+    { error: 'error' },
+    { result: reply },
+  ]) {
+    assert.throws(
+      () => parseCloudTurn('claude', lines([init, { ...progress, ...change }, end]), req),
+      /CLOUD_UNEXPECTED_EVENT/,
+    )
+  }
+  assert.throws(() => parseCloudTurn('claude', lines([init, progress]), req), /INCOMPLETE_TURN/)
+  assert.throws(() => parseCloudTurn('claude', lines([...claude, progress]), req), /UNEXPECTED_EVENT/)
+})

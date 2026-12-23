@@ -1,0 +1,352 @@
+import { isAbsolute, relative } from 'node:path'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { clean, looksSecret, Problem } from '../shared/contracts.ts'
+import { hashBody } from '../shared/local.ts'
+import { z } from '../shared/flow.ts'
+import { directEnabled } from './direct-api.ts'
+import { projectRoot } from './bot-state.ts'
+import type { Engine } from './engine.ts'
+import type { Store } from './store.ts'
+import type { FlowRecord } from './flow-library.ts'
+import { nativeSkills, readSkillFolder, type SkillInfo } from './resources.ts'
+import {
+  skillScope,
+  skillHistory,
+  catalog,
+  activeSkill,
+  type SkillRelease,
+  type SkillLink,
+  type DefinitionCopy,
+} from './skills-catalog.ts'
+
+const providers = z.enum(['codex', 'claude', 'gemini', 'ollama', 'lmstudio', 'openai-api'])
+const availableProviders = () => providers.options.filter((k) => k !== 'openai-api' || directEnabled())
+const providerLinks = z
+  .array(
+    z.strictObject({
+      provider: providers,
+      instruction: z
+        .string()
+        .trim()
+        .max(2048)
+        .refine((s) => s.isWellFormed() && clean(s) === s && !looksSecret(s))
+        .default(''),
+    }),
+  )
+  .min(1)
+  .max(providers.options.length)
+  .refine((v) => new Set(v.map((i) => i.provider)).size === v.length)
+const path = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine((s) => isAbsolute(s) && clean(s) === s && !looksSecret(s))
+const resourceId = z.string().regex(/^skill-[0-9a-f]{24}$/)
+const scanInput = z.strictObject({ dir: path })
+const revision = z.number().int().positive()
+const prior = scanInput.extend({ id: resourceId, revision })
+const change = z.discriminatedUnion('action', [
+  scanInput.extend({
+    action: z.literal('install'),
+    source: path.optional(),
+    sourceId: resourceId.optional(),
+    links: providerLinks,
+  }),
+  prior.extend({ action: z.literal('link'), links: providerLinks }),
+  prior.extend({ action: z.literal('disconnect'), provider: providers }),
+  prior.extend({ action: z.literal('update'), links: providerLinks }),
+  prior.extend({ action: z.literal('remove') }),
+  prior.extend({ action: z.literal('restore'), target: revision }),
+])
+type Change = z.infer<typeof change>
+const commit = z.strictObject({
+  change,
+  consentHash: z.string().regex(/^[a-f0-9]{64}$/),
+  confirmed: z.literal(true),
+  acceptConflict: z.boolean().optional(),
+})
+function need(ok: unknown, code: string, status = 409): asserts ok {
+  if (!ok) throw new Problem(status, code)
+}
+const fold = (s: string) => s.normalize('NFC').toLowerCase()
+const same = (a: string, b: string) => !relative(a, b)
+const grants = (i: SkillInfo) => [
+  ...i.tools.map((s) => '도구 · ' + s),
+  ...i.permissions.map((s) => '권한 · ' + s),
+  ...i.mcp.map((s) => 'MCP · ' + s),
+]
+function validateLinks(links: SkillLink[], d: DefinitionCopy) {
+  for (const l of links) {
+    need(l.provider !== 'openai-api' || directEnabled(), 'SKILL_PROVIDER_DISABLED')
+    need(!d.info.providers?.length || d.info.providers.includes(l.provider), 'SKILL_PROVIDER_MISMATCH')
+    need(
+      Buffer.byteLength(d.instructions) + Buffer.byteLength(l.instruction) + 256 <= 128 * 1024,
+      'RESOURCE_LIMIT',
+    )
+  }
+}
+function card(r: SkillRelease) {
+  return {
+    id: r.id,
+    revision: r.revision,
+    action: r.action,
+    at: r.at,
+    removed: r.removed,
+    links: r.links,
+    source: r.definition.root,
+    info: r.definition.info,
+  }
+}
+function history(s: Store, scope: string, r: SkillRelease) {
+  const items = []
+  for (let revision = r.revision - 1; revision > 0 && revision >= r.revision - 50; revision--) {
+    const old = s.read<SkillRelease>(skillHistory(scope, r.id), String(revision))
+    items.push({
+      revision,
+      at: old.at,
+      action: old.action,
+      version: old.definition.info.version,
+      removed: old.removed,
+    })
+  }
+  return items
+}
+
+// Impact is computed from the exact immutable workflow versions, including
+// settings edges, and from run inputs. It is part of the confirmation digest.
+function affected(s: Store, dir: string, id: string, name: string) {
+  const entries: { kind: string; subject: string; role: string; provider: string; state?: string }[] = []
+  const touches = (tokens?: string[]) => tokens?.some((t) => t === id || fold(t) === fold(name))
+  for (const run of s.list()) {
+    if (!same(dir, run.input.dir)) continue
+    const ref = { kind: '실행', subject: run.id, state: run.state }
+    if (touches(run.input.skills))
+      entries.push({ ...ref, role: 'single', provider: run.route?.provider ?? run.input.provider ?? '' })
+    for (const r of Object.values(run.team?.roles ?? {}))
+      if (touches(r.skills)) entries.push({ ...ref, role: r.id, provider: r.provider })
+  }
+  const rules = ['automation-v1', 'bot-rule'].flatMap((kind) =>
+    s
+      .keys(kind)
+      .map((k) =>
+        s.read<{
+          botId?: string
+          name: string
+          enabled: boolean
+          config: { flowId?: string; version?: number }
+        }>(kind, k),
+      ),
+  )
+  for (const key of s.keys('flow-version')) {
+    const { id: flowId, name, version, graph } = s.read<FlowRecord>('flow-version', key)
+    const root = graph.nodes.find((n) => n.kind === 'Workspace')?.config.dir
+    if (!root || !same(dir, root)) continue
+    for (const agent of graph.nodes.filter((n) => n.kind === 'Agent')) {
+      const inherited = graph.edges
+        .filter((e) => e.to === agent.id + '.settings')
+        .map((e) => graph.nodes.find((n) => n.id === e.from.split('.')[0]))
+      if (![agent, ...inherited].some((n) => touches(n?.config.skills))) continue
+      const row = { role: agent.id, provider: agent.config.provider ?? '' }
+      entries.push({ kind: '흐름', subject: name + ' v' + version, ...row })
+      for (const r of rules.filter((r) => r.config.flowId === flowId && r.config.version === version)) {
+        entries.push({
+          kind: r.botId ? '봇 자동화' : '자동화',
+          subject: r.name,
+          state: r.enabled ? '활성' : '꺼짐',
+          ...row,
+        })
+      }
+    }
+  }
+  return entries
+}
+
+async function scan(engine: Engine, input: z.infer<typeof scanInput>) {
+  const s = engine.store,
+    dir = await projectRoot(engine.home, input.dir),
+    scope = skillScope(dir)
+  const native = await nativeSkills(dir)
+  const rows = catalog(s, scope)
+  const observed = await Promise.all(
+    rows.map(async (r) => {
+      if (r.removed) return 'removed'
+      try {
+        const live = await readSkillFolder(r.definition.root)
+        return live.info.fingerprint === r.definition.info.fingerprint ? 'current' : 'changed'
+      } catch {
+        return 'unavailable'
+      }
+    }),
+  )
+  need(skillScope(dir) === scope, 'SKILL_PROJECT_CHANGED')
+  const available = native.skills.filter(
+    (i) => !rows.some((r) => r.id === i.id || same(r.definition.root, native.origins.get(i.id)!)),
+  )
+  const managed = rows.map((r, index) => {
+    const data = card(r)
+    return {
+      ...data,
+      history: history(s, scope, r),
+      observation: observed[index],
+      conflict: [
+        ...available,
+        ...rows.filter((x) => x.id !== r.id && activeSkill(x)).map((x) => x.definition.info),
+      ].some((i) => fold(i.name) === fold(data.info.name)),
+    }
+  })
+  return { dir, managed, available, warnings: native.warnings, providers: availableProviders() }
+}
+
+async function plan(engine: Engine, input: Change) {
+  const s = engine.store,
+    dir = await projectRoot(engine.home, input.dir),
+    scope = skillScope(dir)
+  const native = await nativeSkills(dir)
+  let incoming: DefinitionCopy | undefined
+  if (input.action === 'install') {
+    need(!!input.source !== !!input.sourceId, 'SKILL_SOURCE_REQUIRED', 400)
+    const root = input.source ?? native.origins.get(input.sourceId!)
+    need(root, 'SKILL_NOT_FOUND', 404)
+    incoming = await readSkillFolder(await projectRoot(engine.home, root))
+  } else if (input.action === 'update') {
+    const current = s.read<SkillRelease>(scope, input.id)
+    incoming = await readSkillFolder(await projectRoot(engine.home, current.definition.root))
+  }
+  // Resolve the current revision after the final async filesystem read.
+  need(skillScope(dir) === scope, 'SKILL_PROJECT_CHANGED')
+  const rows = catalog(s, scope)
+  let id: string,
+    definition: DefinitionCopy,
+    links: SkillLink[],
+    removed = false,
+    old: SkillRelease | undefined
+  if (input.action === 'install') {
+    definition = incoming!
+    const root = definition.root
+    const nativeId = [...native.origins].find(([, path]) => same(path, root))?.[0]
+    id = nativeId ?? definition.info.id
+    need(!rows.some((r) => r.id === id || same(root, r.definition.root)), 'SKILL_ALREADY_MANAGED')
+    need(rows.length < 256, 'RESOURCE_LIMIT')
+    links = input.links
+  } else {
+    id = input.id
+    old = s.read<SkillRelease>(scope, id)
+    need(old.id === id && old.revision === input.revision, 'SKILL_CHANGED')
+    need(!old.removed || input.action === 'restore', 'SKILL_REMOVED')
+    definition = old.definition
+    links = old.links
+    switch (input.action) {
+      case 'update':
+        definition = incoming!
+        need(
+          same(old.definition.root, definition.root) &&
+            fold(definition.info.name) === fold(old.definition.info.name),
+          'SKILL_IDENTITY_CHANGED',
+        )
+        links = input.links
+        break
+      case 'link':
+        links = input.links
+        break
+      case 'disconnect':
+        need(
+          links.some((l) => l.provider === input.provider),
+          'SKILL_LINK_MISSING',
+        )
+        links = links.filter((l) => l.provider !== input.provider)
+        break
+      case 'remove':
+        links = []
+        removed = true
+        break
+      case 'restore': {
+        need(input.target < old.revision, 'SKILL_HISTORY_REQUIRED', 400)
+        const target = s.read<SkillRelease>(skillHistory(scope, id), String(input.target))
+        need(
+          target.id === id && target.revision === input.target && !target.removed,
+          'SKILL_HISTORY_REQUIRED',
+        )
+        definition = target.definition
+        links = target.links
+        break
+      }
+    }
+  }
+  validateLinks(links, definition)
+  const previous = old && !old.removed && old.links.length ? grants(old.definition.info) : []
+  const added = links.length ? grants(definition.info).filter((g) => !previous.includes(g)) : []
+  const conflicts = [
+    ...rows
+      .filter((r) => r.id !== id && activeSkill(r))
+      .map((r) => ({ id: r.id, source: r.definition.root, name: r.definition.info.name })),
+    ...native.skills
+      .filter(
+        (i) =>
+          i.id !== id &&
+          !rows.some((r) => r.id === i.id || same(r.definition.root, native.origins.get(i.id)!)),
+      )
+      .map(({ id, source, name }) => ({ id, source, name })),
+  ].filter((i) => fold(i.name) === fold(definition.info.name))
+  const next: SkillRelease = {
+    id,
+    definition,
+    links,
+    removed,
+    action: input.action,
+    revision: (old?.revision ?? 0) + 1,
+    at: '',
+  }
+  const summary = {
+    dir,
+    id,
+    action: input.action,
+    previous: old ? { ...card(old), instructions: old.definition.instructions } : undefined,
+    proposed: { ...card(next), instructions: definition.instructions },
+    added,
+    conflicts,
+    impact: affected(s, dir, id, definition.info.name),
+    restorePoint: old?.revision ?? 0,
+  }
+  return { scope, next, preview: { ...summary, consentHash: hashBody([scope, input, summary]) } }
+}
+
+export function registerSkills(app: FastifyInstance, engine: Engine, key: (req: FastifyRequest) => string) {
+  const s = engine.store
+  app.post('/api/skills/scan', async (req) => scan(engine, scanInput.parse(req.body)))
+  app.post('/api/skills/preview', async (req) => (await plan(engine, change.parse(req.body))).preview)
+  const confirm = async (req: FastifyRequest) => {
+    const request = commit.parse(req.body),
+      k = key(req)
+    const expected = (req.params as { id?: string }).id
+    if (expected) {
+      const x = request.change
+      need(
+        (x.action === 'install' && x.sourceId === expected) || (x.action === 'link' && x.id === expected),
+        'SKILL_IDENTITY_CHANGED',
+        400,
+      )
+    }
+    const p = s.receipt(k) ? undefined : await plan(engine, request.change)
+    const claim = s.claim(k, 'skill-change', expected ?? 'catalog', request, () => {
+      need(p && !engine.stopped, 'STOPPING')
+      const { scope, next, preview } = p
+      need(preview.consentHash === request.consentHash && scope === skillScope(preview.dir), 'SKILL_CHANGED')
+      if (preview.conflicts.length && ['install', 'link', 'update', 'restore'].includes(next.action))
+        need(request.acceptConflict, 'SKILL_CONFLICT')
+      const existing = s.find<SkillRelease>(scope, next.id)
+      need((existing?.revision ?? 0) === preview.restorePoint, 'SKILL_CHANGED')
+      // Immutable installation, history pointer and receipt commit together.
+      // A crash between writes rolls back all three via SQLite.
+      const historyKey = skillHistory(scope, next.id)
+      need(!s.find(historyKey, String(next.revision)), 'SKILL_CHANGED')
+      next.at = new Date().toISOString()
+      s.save(historyKey, String(next.revision), next)
+      s.save(scope, next.id, next)
+      return { id: '', actionResult: { id: next.id, revision: next.revision, removed: next.removed } }
+    })
+    return claim.receipt.result
+  }
+  app.post('/api/skills/confirm', confirm)
+  app.post('/api/skills/:id/link', confirm)
+}

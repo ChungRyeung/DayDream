@@ -1,0 +1,785 @@
+import { e, icon, logo, label, size, stamp, providers, errorText, filename } from './ui.js'
+import { defaultOllamaModel, maybeSecret } from './graph.js'
+import { createOrchestration, flowModel } from './orchestration.js'
+import { createParticipants } from './participate.js'
+
+const profiles = [
+  ['plan', '계획', 'ollama', 'Gemma 4 · 12B', 'list'],
+  ['code', '코딩', 'codex', 'Codex', 'code'],
+  ['test', '테스트', 'claude', 'Claude Code', 'check'],
+  ['review', '리뷰', 'codex', 'Codex', 'shield'],
+]
+const titleOf = (id) => profiles.find((x) => x[0] === id)?.[1] || id
+const names = {
+  running: '연결됨',
+  starting: '시작 중',
+  exited: '종료',
+  failed: '연결 오류',
+  idle: '시작 전',
+  closing: '종료 중',
+}
+const reasons = {
+  STUDIO_PC_ONLY: '이 PC에서 직접 열어 주세요.',
+  TERMINAL_GONE: '세션이 만료되었습니다.',
+  TERMINAL_LIMIT: '다른 탭의 터미널을 먼저 닫으세요.',
+  PTY_PROCESS_EXIT: 'CLI가 종료되었습니다.',
+  PTY_START_FAILED: 'Windows 터미널을 시작하지 못했습니다.',
+  TERMINAL_STALE: '입력 순서를 확인하지 못했습니다. 다시 시작하세요.',
+}
+const message = (reason) => (Object.hasOwn(reasons, reason) ? reasons[reason] : errorText(reason))
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const btn = (key, text, glyph, tip = text, css = '') =>
+  `<button type="button" data-studio="${key}" class="${css}" aria-label="${e(tip)}" title="${e(tip)}">${glyph ? icon(glyph, 15) : ''}${e(text)}</button>`
+const limit = 2048
+export function transferLine(text) {
+  const line = text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ')
+    .trim()
+  if (!line || line.length > limit) throw Error('전달할 내용을 1~2,048자로 편집하세요.')
+  if (
+    maybeSecret.test(line) ||
+    /(?:token|passwd|cookie|authorization|비밀번호|시크릿)["'\s]*[:=]|(?:[A-Za-z\d_-]{12,128}\.){2}[A-Za-z\d_-]{8,}|(?:^|\s)Bearer\s+\S+|<\/?(?:think|thinking|analysis|reasoning)(?:\s|>)/i.test(
+      line,
+    )
+  )
+    throw Error('인증 정보나 비공개 내용으로 보이는 부분을 지우고 다시 확인하세요.')
+  if (/^[!/@\\]/.test(line)) throw Error('CLI 단축 명령은 전달할 수 없습니다. 일반 문장으로 시작하세요.')
+  return line
+}
+export function canExport(run) {
+  return (
+    !!run?.input &&
+    !run.input.localOnly &&
+    !run.input.localInference &&
+    !run.input.automation &&
+    !run.input.botId &&
+    !run.input.graph?.localOnly
+  )
+}
+function card([id, name, provider, title, glyph], i) {
+  return `<section class="st-card" data-slot="${id}" data-state="idle">
+ <div class="st-head"><span>${icon(glyph, 15)} ${name}</span><strong>${title}</strong>
+ <small class="st-signal">시작 전</small>
+ <div class="st-actions">
+ ${btn('interrupt', '', 'pause', name + ' 중단 신호 보내기 (Ctrl+C)')}
+ ${btn('close', '', 'stop', name + ' CLI 종료')}
+ ${btn('zoom', '', 'fit', name + ' 창 확대 또는 복원')}
+ </div></div>
+ <div class="st-tty"></div>
+ <div class="st-blank"><p>${provider === 'ollama' ? 'Ollama · ' + e(defaultOllamaModel) : provider === 'claude' ? 'Claude Code · 도구 끔' : 'Codex · 읽기 전용'}</p>
+ ${btn('start', '시작', 'play', name + ' CLI 시작')}</div>
+ <footer><small>0${i + 1} · ${e(provider)}</small> <span class="st-info"></span>
+ ${btn('transfer', '전달', 'send', name + ' 선택 영역 또는 직접 작성한 내용 전달')}</footer>
+ </section>`
+}
+function layout() {
+  return `<header class="st-top">
+ <div>${btn('back', '', 'left', '이전 화면으로 돌아가기')}<h1>${logo}라이브 스튜디오</h1><span class="st-pc">이 PC</span></div>
+ <div class="st-pick"><select aria-label="워크플로우 실행 선택"></select>${btn('focus', '실행 상세', 'inbox', '질문·변경 검토·승인 열기')}${btn('canvas', '캔버스', 'flow')}</div>
+ </header>
+ <div class="st-work">
+ <section class="st-left"><div class="st-tabs">
+ <div>${btn('participate', '참여 CLI', 'terminal')}${btn('workflow', '실행 입출력', 'layers')}${btn('cli', '직접 CLI', 'grid')}</div>
+ <span class="st-count"></span>
+ ${btn('all', '모두 시작', 'play', '모두 시작', 'primary')}${btn('end', '모두 종료', 'stop')}
+ ${btn('side', '', 'panel', '협업 흐름 열기 또는 접기')}</div>
+ <div class="st-terminal">${profiles.map(card).join('')}</div>
+ <div class="st-participants" hidden></div>
+ <div class="st-managed" hidden></div>
+ <div class="st-hint"></div>
+ </section>
+ <div class="st-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="협업 흐름 너비"></div>
+ <aside class="st-panel" aria-label="실시간 협업"></aside>
+ </div>
+ <dialog class="st-dialog" aria-labelledby="st-d-title"><h2 id="st-d-title">내용 전달</h2>
+ <label>대상<select></select></label>
+ <label>보낼 내용<textarea rows="6" autocomplete="off" spellcheck="false" placeholder="선택한 내용이나 추가 지시를 검토하세요."></textarea></label>
+ <p></p><div role="alert"></div><footer>${btn('cancel', '취소')}${btn('paste', '초안 놓기', 'send', '초안 놓기', 'primary')}</footer>
+ </dialog>`
+}
+const statusKey = (s) => [s.id, s.state, s.pid, s.reason, s.exit].join()
+const active = (s) => s.state === 'running' || s.state === 'starting'
+export function createStudio({ root, get, post, toast, current, runs, focus, canvas }) {
+  const $ = (q) => root.querySelector(q),
+    button = (k) => $(`[data-studio="${k}"]`)
+  let owner = crypto.randomUUID(),
+    orch,
+    run,
+    live,
+    returnTo,
+    dialogFrom,
+    generation = 0,
+    seq = 0,
+    mode = 'cli',
+    paneKey = '',
+    optionsKey = '',
+    polling = false,
+    zoom = '',
+    events = []
+  let participants
+  const linked = new Map()
+  const owns = (s) => (s.target ? linked.get(s.target.call) : slots.get(s.role)) === s
+  const slots = new Map(),
+    transfers = []
+  function update() {
+    orch?.update({
+      run,
+      transfers: [...transfers],
+      sessions: [...slots.values()]
+        .filter((s) => s.id || s.state !== 'idle')
+        .map(({ id, provider, role, state, model }) => ({ id, provider, role, state, model })),
+    })
+  }
+  function sync() {
+    if (root.hidden || !orch) return
+    const rows = runs()
+    const key = JSON.stringify(rows.map((r) => [r.id, r.state]))
+    const selected =
+      rows.find((r) => r.id === run?.id) || rows.find((r) => r.id === current()?.id) || rows[0] || null
+    if (key !== optionsKey) {
+      optionsKey = key
+      $('.st-pick select').innerHTML = rows.length
+        ? rows
+            .map(
+              (r) =>
+                `<option value="${e(r.id)}">${label(r.state)} · ${e(filename(r.input.dir))} · ${e(r.input.goal?.slice(0, 50))} · ${e(r.id.slice(0, 6))}</option>`,
+            )
+            .join('')
+        : '<option>워크플로우 실행 없음</option>'
+      button('focus').disabled = $('.st-pick select').disabled = !rows.length
+    }
+    if (selected?.id !== run?.id) live = null
+    run = selected
+    if (run) $('.st-pick select').value = run.id
+    const review =
+      run?.questionId || Object.values(run?.team?.roles || {}).some((x) => x.questionId)
+        ? '질문에 답하기'
+        : {
+            waiting_tool_approval: '검사 허용 검토',
+            waiting_hook_approval: '훅 검토',
+            waiting_approval: '변경 검토·승인',
+            waiting_selection: '후보 선택',
+            waiting_question: '질문에 답하기',
+            recovery_required: '복구 검토',
+          }[run?.state]
+    const action = review || (run?.state === 'applied' ? '변경·Undo' : '실행 상세')
+    if (button('focus').dataset.studioLabel !== action) {
+      button('focus').dataset.studioLabel = action
+      button('focus').innerHTML = icon('inbox', 15) + action
+      button('focus').classList.toggle('primary', !!review)
+    }
+    button('focus').setAttribute('aria-label', action)
+    update()
+    if (mode === 'workflow') paintIO()
+    participants?.sync(run, live)
+  }
+  function paintIO() {
+    const key = [
+      run?.id,
+      run?.latestCursor,
+      run?.stateVersion,
+      live?.revision,
+      live?.events?.at(-1)?.seq,
+    ].join('|')
+    if (key === paneKey) return
+    paneKey = key
+    const grid = $('.st-managed'),
+      m = flowModel({ run, live })
+    const prev = new Map(
+      [...grid.querySelectorAll('article')].map((a) => [
+        a.dataset.key,
+        a.scrollHeight - a.scrollTop - a.clientHeight < 12 ? -1 : a.scrollTop,
+      ]),
+    )
+    events = m.events
+    grid.innerHTML = run
+      ? m.roles
+          .map((r) => {
+            const entries = events
+              .map((x, i) =>
+                x.role === r.id
+                  ? `<div>
+      <header><b>${e({ send: '받은 지시', reply: '응답', step: '진행', check: '검사', error: '오류', instruct: '지시 예약', waiting: '배정 대기', clear: '예약 취소' }[x.kind] || x.kind)}</b>
+      ${stamp(x.at)} ${x.bytes ? size(x.bytes) : ''}
+      ${canExport(run) && x.text ? btn('copy-' + i, '', 'send', '이 내용을 CLI로 전달') : ''}</header>
+      <p>${e(x.text) || label(x.state)}</p>
+      ${x.files?.length ? `<code>${x.files.map(e).join(' · ')}</code>` : ''}</div>`
+                  : '',
+              )
+              .join('')
+            return `<section data-status="${e(r.state)}"><div class="st-head"><span>${e(r.name)}</span><strong>${e(providers[r.provider] || r.provider)} ${e(r.model)}</strong><small>${label(r.state)}</small></div>
+      <article data-key="${e(r.id)}">${entries || `<p>${e((run.team ? run.team.roles[r.id]?.summary : run.summary) || '기록된 입출력이 없습니다.')}</p>`}</article></section>`
+          })
+          .join('')
+      : `<section class="st-none">${icon('flow', 32)}<h2>캔버스에서 워크플로우를 시작하세요</h2><p>실행을 선택하면 에이전트별 지시, 응답, 검사와 전달 파일이 여기에 표시됩니다.</p>${btn('canvas', '캔버스로 이동', 'flow')}</section>`
+    for (const a of grid.querySelectorAll('article')) {
+      const top = prev.get(a.dataset.key)
+      a.scrollTop = top >= 0 ? top : a.scrollHeight
+    }
+  }
+  function showMode(value) {
+    mode = value
+    const cli = mode === 'cli'
+    $('.st-terminal').hidden = !cli
+    $('.st-managed').hidden = mode !== 'workflow'
+    $('.st-participants').hidden = mode !== 'participate'
+    for (const name of ['all', 'end']) button(name).hidden = !cli
+    for (const name of ['cli', 'workflow', 'participate'])
+      button(name).setAttribute('aria-pressed', String(mode === name))
+    $('.st-count').hidden = !cli
+    $('.st-hint').textContent = cli
+      ? '별도 임시 폴더의 직접 세션입니다. 로그인·권한 변경·비밀 입력은 피하세요. 선택 후 전달하면 초안만 놓입니다.'
+      : '워크플로우의 실제 지시·응답 요약과 파일 목록입니다. 일시정지는 다음 모델 호출부터 적용됩니다.'
+    // Observe a workflow alongside its independent CLI windows.
+    $(cli && !run?.team ? '[data-orch-channel="cli"]' : '[data-orch-channel="run"]')?.click()
+    if (mode === 'participate') {
+      $('.st-hint').textContent =
+        '참여 CLI는 해당 노드의 실제 터미널입니다. 전송과 결과 채택은 직접 합니다. 자동 실행은 공개 진행 기록과 중단 후 재호출을 지원합니다.'
+      participants?.sync(run, live)
+      for (const s of linked.values()) scheduleFit(s)
+    } else if (!cli) paintIO()
+    else for (const s of slots.values()) scheduleFit(s)
+  }
+  function refreshCard(s) {
+    if (s.target) {
+      participants?.refresh(s)
+      return
+    }
+    const { node, state } = s
+    node.dataset.state = state
+    node.querySelector('.st-signal').textContent = names[state]
+    node.querySelector('.st-info').textContent = s.reason
+      ? message(s.reason)
+      : state === 'running'
+        ? `PID ${s.pid}  ·  ${s.term.cols}×${s.term.rows}`
+        : s.exit !== undefined
+          ? 'exit ' + s.exit
+          : ''
+    node.querySelector('.st-blank').hidden = !!s.term
+    const foot = node.querySelector('footer')
+    foot.querySelector('[data-studio="start"]')?.remove()
+    if (s.term && !active(s) && state !== 'closing')
+      foot.insertAdjacentHTML('beforeend', btn('start', '재시작', 'play', titleOf(s.role) + ' 재시작'))
+    node.querySelector('[data-studio="start"]')?.toggleAttribute('disabled', active(s) || state === 'closing')
+    node.querySelector('[data-studio="close"]').disabled = !(s.id || active(s)) || state === 'closing'
+    node.querySelector('[data-studio="interrupt"]').disabled = state !== 'running'
+    node.querySelector('[data-studio="transfer"]').disabled = !s.term
+    const all = [...slots.values()]
+    const running = all.filter((x) => x.state === 'running').length
+    document.body.classList.toggle('studio-connected', all.some(active))
+    $('.st-count').textContent = running + ' / 4 연결'
+    button('all').disabled = all.every(active) || all.some((x) => x.state === 'closing')
+    button('end').disabled = !all.some((x) => x.term || active(x))
+  }
+  function scheduleFit(s) {
+    clearTimeout(s.fitTimer)
+    s.fitTimer = setTimeout(async () => {
+      if (!s.term || !s.node.offsetWidth || !s.node.querySelector('.st-tty').offsetWidth) return
+      const d = s.fit.proposeDimensions()
+      if (!d || !Number.isFinite(d.cols) || !Number.isFinite(d.rows)) return
+      const cols = Math.min(420, Math.max(20, d.cols)),
+        rows = Math.min(190, Math.max(6, d.rows))
+      if (cols !== s.term.cols || rows !== s.term.rows) s.term.resize(cols, rows)
+      if (s.id && s.state === 'running' && (s.cols !== cols || s.rows !== rows) && !s.resizing) {
+        const id = s.id
+        s.resizing = true
+        try {
+          await post('/studio/resize', { owner, id, cols, rows })
+          if (s.id === id) {
+            s.cols = cols
+            s.rows = rows
+            refreshCard(s)
+          }
+        } catch (err) {
+          if (s.id === id) toast(message(err.message))
+        } finally {
+          if (s.id === id) {
+            s.resizing = false
+            if (cols !== s.term.cols || rows !== s.term.rows) scheduleFit(s)
+          }
+        }
+      }
+    }, 70)
+  }
+  function record(kind, from, to, text, bytes) {
+    transfers.push({
+      seq: ++seq,
+      at: new Date().toISOString(),
+      kind,
+      from: [from],
+      to,
+      text,
+      role: to,
+      files: [],
+      bytes,
+    })
+    if (transfers.length > 120) transfers.shift()
+    update()
+  }
+  function write(s, data) {
+    if (!data || s.state !== 'running' || s.blocked) return Promise.reject(Error('TERMINAL_CLOSED'))
+    if (data.length > 8192) return Promise.reject(Error('한 번에 8,192자 이내로 입력하세요.'))
+    const id = s.id,
+      sequence = ++s.sequence
+    const send = async () => {
+      if (s.id !== id || s.state !== 'running' || s.blocked) throw Error('TERMINAL_CLOSED')
+      try {
+        await post('/studio/input', { id, owner, sequence, data })
+      } catch (err) {
+        if (s.id === id) {
+          s.blocked = true
+          s.reason = 'TERMINAL_STALE'
+          s.term.options.disableStdin = true
+          refreshCard(s)
+        }
+        throw err
+      }
+    }
+    const sending = s.tail.then(send)
+    s.tail = sending.catch(() => {})
+    return sending
+  }
+  async function pump() {
+    if (polling) return
+    polling = true
+    const gen = generation
+    try {
+      while (gen === generation) {
+        const targets = [...linked.values(), ...slots.values()].filter((s) => s.id && (active(s) || s.drain))
+        if (!targets.length) break
+        const cursors = targets.map((s) => ({ id: s.id, after: s.cursor }))
+        try {
+          const result = (
+            await Promise.all(
+              [cursors.slice(0, 4), cursors.slice(4)]
+                .filter((x) => x.length)
+                .map((group) => post('/studio/read', { owner, cursors: group })),
+            )
+          ).flat()
+          if (gen !== generation) return
+          for (const frame of result) {
+            const s = targets.find((t) => t.id === frame.id)
+            if (!s?.term || s.id !== frame.id || s.state === 'closing' || frame.after !== s.cursor) continue
+            const before = statusKey(s)
+            for (const key of ['pid', 'state', 'exit', 'reason']) s[key] = frame[key]
+            if (s.blocked) s.reason = 'TERMINAL_STALE'
+            s.cursor = frame.cursor
+            s.drain = !active(s) && !!frame.data
+            if (frame.skipped) {
+              s.term.reset()
+              toast('출력 버퍼를 초과해 최근 화면부터 표시합니다.')
+            }
+            if (frame.data) s.term.write(Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0)))
+            if (statusKey(s) !== before) {
+              s.term.options.disableStdin = s.state !== 'running' || s.blocked
+              refreshCard(s)
+              scheduleFit(s)
+              update()
+            }
+          }
+          await sleep(18)
+        } catch (err) {
+          if (gen !== generation) return
+          if (err.message === 'TERMINAL_GONE') {
+            // A closing tab or expired session must not stall any other console.
+            for (const { id } of cursors) {
+              const s = targets.find((t) => t.id === id)
+              if (!s || s.state === 'closing') continue
+              try {
+                await post('/studio/read', { owner, cursors: [{ id, after: s.cursor }] })
+              } catch (e) {
+                if (e.message === 'TERMINAL_GONE' && s.id === id) {
+                  s.state = 'failed'
+                  s.id = null
+                  s.drain = false
+                  s.reason = e.message
+                  refreshCard(s)
+                  update()
+                }
+              }
+            }
+          } else await sleep(1400)
+        }
+      }
+    } finally {
+      if (gen === generation) polling = false
+    }
+  }
+
+  async function close(s) {
+    if (s.state === 'closing') return
+    const id = s.id
+    s.epoch++
+    s.state = 'closing'
+    s.id = null
+    s.drain = false
+    clearTimeout(s.fitTimer)
+    s.observer?.disconnect()
+    s.term?.dispose()
+    s.term = null
+    s.node.querySelector('.st-tty').replaceChildren()
+    refreshCard(s)
+    if (id)
+      await post('/studio/close', { owner, id }).catch((err) => {
+        if (err.message !== 'TERMINAL_GONE') toast(message(err.message))
+      })
+    if (!owns(s)) return
+    Object.assign(s, { state: 'idle', pid: undefined, reason: undefined, exit: undefined })
+    refreshCard(s)
+    update()
+  }
+  async function start(s) {
+    if (active(s) || s.state === 'closing') return
+    if (s.id || s.term) await close(s)
+    if (!owns(s) || active(s)) return
+    const epoch = ++s.epoch,
+      who = owner
+    Object.assign(s, {
+      state: 'starting',
+      cursor: 0,
+      tail: Promise.resolve(),
+      sequence: 0,
+      blocked: false,
+      resizing: false,
+      reason: undefined,
+    })
+    refreshCard(s)
+    update()
+    try {
+      const {
+        default: { Terminal, FitAddon },
+      } = await import('./xterm-vendor.js')
+      if (s.epoch !== epoch) return
+      const tty = s.node.querySelector('.st-tty')
+      const t = (s.term = new Terminal({
+        cols: 70,
+        rows: 18,
+        fontFamily: 'Consolas, "Cascadia Mono", monospace',
+        fontSize: 13,
+        lineHeight: 1.14,
+        cursorBlink: true,
+        scrollback: 1500,
+        allowProposedApi: false,
+        disableStdin: true,
+        theme: {
+          background: '#101317',
+          foreground: '#e0e4eb',
+          cursor: '#a5e4cf',
+          selectionBackground: '#41556e',
+          black: '#1d232e',
+          brightBlack: '#939fb1',
+          blue: '#89b4fa',
+          cyan: '#77dbcd',
+          green: '#a7e3af',
+          yellow: '#eaca8d',
+          red: '#ffa29c',
+          magenta: '#caa5fa',
+        },
+      }))
+      s.fit = new FitAddon()
+      t.loadAddon(s.fit)
+      for (const n of [0, 1, 2, 8, 52]) t.parser.registerOscHandler(n, () => true)
+      t.onData((data) => {
+        if (s.epoch !== epoch || s.state !== 'running') return
+        write(s, data)
+          .then(() => {
+            if (data === '\r' && s.epoch === epoch) {
+              if (s.target) {
+                if (s.placed) {
+                  s.submitted = true
+                  refreshCard(s)
+                }
+              } else record('input', 'user', s.role, 'Enter 키 입력 · 내용 비공개')
+            }
+          })
+          .catch((err) => {
+            if (s.epoch === epoch) toast(message(err.message))
+          })
+      })
+      t.open(tty)
+      t.textarea?.setAttribute(
+        'aria-label',
+        (s.target ? s.display + ' 참여 CLI' : titleOf(s.role) + ' CLI') + ' 직접 입력',
+      )
+      const d = s.fit.proposeDimensions()
+      const cols = Math.min(420, Math.max(20, d?.cols || 70)),
+        rows = Math.min(190, Math.max(6, d?.rows || 18))
+      t.resize(cols, rows)
+      s.observer = new ResizeObserver(() => scheduleFit(s))
+      s.observer.observe(tty)
+      refreshCard(s)
+      const launched = s.target
+        ? await post('/studio/attach', { owner: who, target: s.target, cols, rows })
+        : await post('/studio/start', { owner: who, role: s.role, cols, rows })
+      if (s.epoch !== epoch) {
+        await post('/studio/close', { owner: who, id: launched.id }).catch(() => {})
+        return
+      }
+      Object.assign(s, launched, { sequence: launched.input })
+      t.options.disableStdin = s.state !== 'running'
+      refreshCard(s)
+      update()
+      scheduleFit(s)
+      void pump()
+    } catch (err) {
+      if (s.epoch !== epoch) return
+      s.state = 'failed'
+      s.reason = err.message
+      refreshCard(s)
+      update()
+      toast(message(err.message))
+    }
+  }
+  function draft(role, text, fromRun = false) {
+    const dialog = $('.st-dialog')
+    dialogFrom = {
+      role,
+      runId: fromRun ? run.id : null,
+      selected: run?.id,
+      targets: new Map([...slots].map(([id, s]) => [id, s.id])),
+    }
+    const choices = profiles
+      .filter(([id]) => id !== role || fromRun)
+      .map(
+        ([id, name, , title]) =>
+          `<option value="${id}" ${slots.get(id).state !== 'running' ? 'disabled' : ''}>${name} · ${title}${slots.get(id).state !== 'running' ? ' (연결 안 됨)' : ''}</option>`,
+      )
+    if (!fromRun && live?.controllable && live?.editable?.length)
+      choices.push('<option value="workflow">워크플로우 · 대기 중인 역할</option>')
+    dialog.querySelector('select').innerHTML = choices.join('')
+    dialog.querySelector('h2').textContent = (fromRun ? '실행 기록' : titleOf(role)) + '에서 전달'
+    dialog.querySelector('textarea').value = text || ''
+    dialog.querySelector('[role="alert"]').textContent = ''
+    dialog.showModal()
+    dialog.querySelector('textarea').focus()
+    explain()
+  }
+  function explain() {
+    const target = $('.st-dialog select').value
+    button('paste').disabled = !target
+    $('.st-dialog p').textContent = !target
+      ? '받을 CLI를 먼저 시작하거나 대기 중인 실행을 선택하세요.'
+      : target === 'workflow'
+        ? '오른쪽에서 받을 노드와 지시를 확인한 후 직접 등록하세요.'
+        : '받을 CLI에 일반 입력창이 열려 있는지 확인하세요. 한 줄로 붙여넣고 Enter는 직접 누릅니다. 인증·권한 화면에서는 사용하지 마세요.'
+  }
+  async function paste() {
+    const dest = $('.st-dialog select').value,
+      dialog = $('.st-dialog')
+    button('paste').disabled = true
+    try {
+      const text = transferLine(dialog.querySelector('textarea').value)
+      const { role, runId, selected, targets } = dialogFrom
+      if (runId && (runId !== run?.id || !canExport(run))) throw Error('현재 기록은 옮길 수 없습니다.')
+      if (dest === 'workflow') {
+        if (selected !== run?.id) throw Error('선택한 실행이 바뀌었습니다. 전달 대상을 다시 확인하세요.')
+        if (!orch.draft(role, text)) throw Error('대기 중인 역할이나 기존 초안을 확인하세요.')
+        panel(true)
+        dialog.close()
+        $('.orch-editor textarea')?.focus()
+        return
+      }
+      const target = slots.get(dest)
+      if (target?.state !== 'running' || target.blocked || targets.get(dest) !== target.id)
+        throw Error('대상 연결이 바뀌었습니다. 다시 확인하세요.')
+      // Never forward Enter, terminal escapes, OSC links or multi-line paste sequences.
+      await write(target, text)
+      record(
+        'transfer',
+        runId ? 'host' : role,
+        dest,
+        '입력 초안 · ' + text,
+        new TextEncoder().encode(text).length,
+      )
+      dialog.close()
+      showMode('cli')
+      if (zoom && zoom !== dest) expand(dest)
+      target.node.scrollIntoView({ block: 'nearest' })
+      target.term.focus()
+      toast('입력 초안을 놓았습니다. 대상 CLI에서 검토 후 Enter를 누르세요.')
+    } catch (err) {
+      dialog.querySelector('[role="alert"]').textContent = message(err.message)
+    } finally {
+      button('paste').disabled = false
+    }
+  }
+  function panel(on) {
+    $('.st-work').classList.toggle('st-wide', !on)
+    button('side').setAttribute('aria-pressed', String(on))
+  }
+  function expand(role) {
+    zoom = role === zoom ? '' : role
+    $('.st-terminal').classList.toggle('st-max', !!zoom)
+    for (const s of slots.values()) {
+      s.node.hidden = !!zoom && zoom !== s.role
+      s.node.querySelector('[data-studio="zoom"]').setAttribute('aria-pressed', String(s.role === zoom))
+      scheduleFit(s)
+    }
+  }
+  function hide() {
+    document.body.classList.remove('studio-open')
+    for (const el of document.querySelectorAll('#shell,#canvas')) el.inert = false
+    root.hidden = true
+    orch?.destroy()
+    orch = null
+    returnTo?.focus()
+  }
+  function reset() {
+    if (!orch && !slots.size) return
+    generation++
+    polling = false
+    for (const s of slots.values()) void close(s)
+    participants?.dispose()
+    participants = undefined
+    slots.clear()
+    document.body.classList.remove('studio-connected')
+    transfers.length = 0
+    hide()
+    zoom = ''
+    seq = 0
+    run = null
+    live = null
+    owner = crypto.randomUUID()
+    events = []
+    root.replaceChildren()
+  }
+  function open(preferLive = false) {
+    returnTo = document.activeElement
+    document.body.classList.add('studio-open')
+    for (const el of document.querySelectorAll('#shell,#canvas')) el.inert = true
+    root.hidden = false
+    if (!slots.size) {
+      root.innerHTML = layout()
+      participants = createParticipants({
+        root: $('.st-participants'),
+        linked,
+        owner,
+        start,
+        close,
+        write,
+        post,
+        toast,
+        scheduleFit,
+        canvas: () => {
+          hide()
+          return canvas()
+        },
+      })
+      for (const [role, , provider] of profiles) {
+        const node = $(`[data-slot="${role}"]`)
+        const s = {
+          role,
+          provider,
+          node,
+          model: role === 'plan' ? defaultOllamaModel : undefined,
+          state: 'idle',
+          epoch: 0,
+        }
+        slots.set(role, s)
+        refreshCard(s)
+      }
+      $('.st-dialog').addEventListener('close', () => {
+        if ($('.st-dialog')) $('.st-dialog textarea').value = ''
+        dialogFrom = null
+      })
+      setupDivider()
+      panel(true)
+    }
+    orch = createOrchestration({
+      root: $('.st-panel'),
+      get,
+      post,
+      toast,
+      onEvents: (data) => {
+        live = data
+        participants?.sync(run, live)
+        if (mode === 'workflow') paintIO()
+      },
+    })
+    optionsKey = ''
+    paneKey = ''
+    run = current() || runs().find((r) => r.id === run?.id) || runs()[0] || null
+    if (live?.runId !== run?.id) live = null
+    sync()
+    showMode(run?.team && (preferLive || ![...slots.values()].some(active)) ? 'participate' : 'cli')
+    button('back').focus()
+  }
+  function setupDivider() {
+    const divider = $('.st-divider')
+    const resize = (value) => {
+      const n = Math.round(Math.max(350, Math.min(value, window.innerWidth * 0.58)))
+      $('.st-work').style.setProperty('--st-side', n + 'px')
+      divider.setAttribute('aria-valuenow', n)
+    }
+    divider.onpointerdown = (ev) => divider.setPointerCapture(ev.pointerId)
+    divider.onpointermove = (ev) => {
+      if (divider.hasPointerCapture(ev.pointerId)) resize(window.innerWidth - ev.clientX)
+    }
+    divider.onkeydown = (ev) => {
+      if (['ArrowLeft', 'ArrowRight'].includes(ev.key))
+        resize($('.st-panel').offsetWidth + (ev.key === 'ArrowLeft' ? 25 : -25))
+    }
+  }
+  async function act(key, s) {
+    switch (key) {
+      case 'back':
+        return hide()
+      case 'focus':
+        hide()
+        return focus(run.id)
+      case 'canvas':
+        hide()
+        return canvas()
+      case 'side':
+        return panel($('.st-work').classList.contains('st-wide'))
+      case 'all':
+        return Promise.all([...slots.values()].map(start))
+      case 'end':
+        return Promise.all([...slots.values()].map(close))
+      case 'start':
+        return start(s)
+      case 'close':
+        return close(s)
+      case 'interrupt':
+        return write(s, '\x03')
+      case 'transfer':
+        return draft(s.role, s.term.getSelection())
+      case 'paste':
+        return paste()
+      case 'cancel':
+        return $('.st-dialog').close()
+      case 'cli':
+      case 'participate':
+      case 'workflow':
+        return showMode(key)
+      case 'zoom':
+        return expand(s.role)
+      default:
+        if (key.startsWith('copy-')) {
+          const x = events[Number(key.slice(5))]
+          if (x && canExport(run)) draft(x.role, x.text, true)
+        }
+    }
+  }
+  root.addEventListener('click', (ev) => {
+    ev.stopPropagation()
+    const target = ev.target.closest('[data-studio]')
+    if (target && !target.disabled)
+      void act(target.dataset.studio, slots.get(target.closest('[data-slot]')?.dataset.slot)).catch((err) =>
+        toast(message(err.message)),
+      )
+  })
+  root.addEventListener('change', (ev) => {
+    ev.stopPropagation()
+    if (ev.target.matches('.st-dialog select')) explain()
+    if (ev.target.matches('.st-pick select')) {
+      live = null
+      run = runs().find((r) => r.id === ev.target.value)
+      sync()
+      showMode('participate')
+    }
+  })
+  root.addEventListener('input', (ev) => ev.stopPropagation())
+  window.addEventListener('pagehide', reset)
+  return { open, sync, reset }
+}

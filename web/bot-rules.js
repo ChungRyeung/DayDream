@@ -1,0 +1,225 @@
+import { e, clock, opt, chip, fold, label, errorText, icon, pathInfo } from './ui.js'
+import { recipients } from './automations.js'
+import { act, check, field, heading, note, actions, form } from './bot-views.js'
+
+const kinds = {
+  cron: '일정 · Cron',
+  interval: '일정 · 간격',
+  checkup: '둘러보기',
+  event: 'GitHub 이벤트',
+  memory: '기억 정리',
+}
+const triggers = { always: '항상 진행', changed: '변경이 있을 때만', tests: 'Node 테스트 통과 시' }
+const results = { launched: '실행 시작', needs_response: '내 응답 필요', pending: '대기 중' }
+const sources = {
+  schedule: '일정',
+  answer: '답변 확정',
+  manual: '지금 실행',
+  cron: '일정',
+  memory: '기억 정리',
+  interval: '일정 간격',
+  checkup: '둘러보기',
+  event: '이벤트 조회',
+  webhook: '웹훅',
+  poll: '주기 조회',
+  replay: '이벤트 재실행',
+}
+const byKey = (map, k) => (Object.hasOwn(map, k) ? e(map[k]) : label(k))
+function timing(config) {
+  const c = config
+  if (c.kind === 'cron') return c.cron
+  if (c.kind === 'memory') return '새 대화가 있을 때 다음 날 03시 이후'
+  return c.minutes + '분마다' + (c.repo ? ' · ' + c.repo : '')
+}
+function date(value, zone) {
+  if (!value) return '—'
+  return e(
+    new Date(value).toLocaleString('ko-KR', {
+      timeZone: zone,
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }),
+  )
+}
+function ruleCard(r, b) {
+  const c = r.config
+  const ready = r.enabled && !b.paused && !b.inferenceBlocked
+  return `<article class="bt-card">
+  <div class="bt-row">
+  <div class="bt-title">${icon(c.kind === 'event' ? 'branch' : c.kind === 'memory' ? 'moon' : 'timer')}<h3>${e(r.name)}</h3></div>
+  <span class="${ready ? 'ok' : 'muted'}">${ready ? '활성' : r.enabled ? '봇 중지 중' : '꺼짐'}</span></div>
+  ${note([kinds[c.kind], timing(c), c.timeZone, triggers[c.precheck]].join(' · '))}
+  ${actions(
+    (ready ? chip('timer', '다음 ' + date(r.nextAt, c.timeZone)) : '') +
+      chip('list', '오늘 ' + (r.today ?? 0) + ' / ' + c.dailyLimit) +
+      (c.version ? chip('flow', '워크플로우 v' + c.version) : '') +
+      (c.useMemory ? chip('file', '기억 포함') : '') +
+      (r.localOnly ? chip('lock', '로컬 전용') : ''),
+  )}
+  ${r.reason ? note(errorText(r.reason), 'ask') : ''}
+  ${actions(
+    (ready ? act('run', '지금 실행', 'play', 'tiny', r.id) : '') +
+      (r.enabled || (!b.paused && !b.inferenceBlocked)
+        ? act('toggle', r.enabled ? '끄기' : '켜기', r.enabled ? 'pause' : 'play', 'tiny', r.id)
+        : '') +
+      (!b.paused && !b.inferenceBlocked
+        ? act('edit-rule', '수정·재승인', 'settings', 'tiny plain', r.id)
+        : ''),
+  )}
+  ${fold(
+    '실행 기록 · ' + r.logs.length,
+    r.logs
+      .map(
+        (log) => `<div class="bt-log">
+   <div class="bt-row"><b>${byKey(results, log.status)}</b><small>${byKey(sources, log.source)} · ${clock(log.at)}</small></div>
+   ${log.reason ? note(errorText(log.reason)) : ''}
+   ${note('규칙 v' + log.version + ' · 예정 ' + date(log.scheduledAt, c.timeZone) + ' · ' + c.timeZone + (log.replayOf ? ' · 원 회차 ' + log.replayOf : ''))}
+   ${log.event ? fold('외부 참고 자료 · ' + log.event.repo + ' · ' + log.event.id, `<pre>${e([log.event.url, log.event.body].join('\n'))}</pre>`) : ''}
+   ${actions(
+     (log.runId ? act('open-run', '실행 상세', 'next', 'tiny', log.runId) : '') +
+       (ready && log.replayable && !log.replayOf
+         ? act('replay', '이 이벤트 다시 실행', 'redo', 'tiny', r.id, `data-log="${e(log.id)}"`)
+         : ''),
+   )}
+   </div>`,
+      )
+      .join('') || note('아직 실행 기록이 없습니다.'),
+  )}
+ </article>`
+}
+export function rules(b) {
+  const drafts = b.files.drafts ?? []
+  return (
+    heading(
+      '자동화 · ' + b.rules.length,
+      b.paused || b.inferenceBlocked ? '' : act('add-rule', '자동화 추가', 'plus', 'primary'),
+    ) +
+    (b.inferenceBlocked
+      ? note('봇 설정에서 허용된 로컬 모델로 변경하고 자동화를 다시 검토하세요.', 'ask')
+      : '') +
+    note(
+      b.paused
+        ? '봇을 재개하면 켜 둔 규칙의 미래 일정이 다시 시작됩니다.'
+        : '일정, GitHub 이벤트, 읽기 전용 둘러보기와 기억 정리를 설정할 수 있습니다.',
+    ) +
+    (b.rules.map((r) => ruleCard(r, b)).join('') ||
+      `<div class="bt-empty">${icon('timer', 28)}<h3>자동화할 업무를 선택하세요</h3>
+ ${note('저장한 흐름의 버전을 고정하고 다음 실행 시각과 전달 범위를 검토하세요.\n기억 정리는 별도의 워크플로우 없이 설정할 수 있습니다.')}</div>`) +
+    (drafts.length
+      ? heading('가져온 초안 · 모두 꺼짐') +
+        note('내용을 검토하고 새 규칙을 직접 설정하세요. 가져온 명령과 외부 연결은 실행되지 않습니다.') +
+        drafts.map((d) => fold(d.name, note(d.source) + `<pre>${e(d.text)}</pre>`)).join('')
+      : '')
+  )
+}
+export function ruleForm(b, flows, rule, webhook) {
+  const c = rule?.config ?? {}
+  const zones = [
+    ...new Set([
+      'Asia/Seoul',
+      'UTC',
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(Intl.supportedValuesOf?.('timeZone') ?? []),
+    ]),
+  ]
+  const selected = flows.find((f) => f.id === c.flowId) ?? flows[0]
+  return form(
+    heading(rule ? '자동화 수정' : '자동화 추가') +
+      note(
+        '모든 분기와 하위 흐름에 검증된 로컬 모델만 지정하세요. 캔버스의 Gemma 로컬 협업을 저장해 사용할 수 있습니다.',
+      ) +
+      `<label>시작 조건<select name="kind">${Object.entries(kinds)
+        .map(([k, title]) => opt(k, title, c.kind, b.localOnly && k === 'event'))
+        .join('')}</select></label>
+ <div class="bt-stack" data-kinds="cron">
+ ${field('cron', 'Cron 식', c.cron || '0 9 * * 1-5', 'required maxlength="96"')}
+ ${note('분, 시, 일, 월, 요일 순서입니다. 예시 0 9 * * 1-5는 평일 오전 9시입니다.')}
+ </div>
+ <div class="bt-stack" data-kinds="interval checkup event">
+ ${field('minutes', '조회 또는 실행 간격 (분)', c.minutes ?? 240, 'type="number" min="1" max="10080" required')}
+ </div>
+ <div class="bt-stack" data-kinds="event">
+ ${field('repo', 'GitHub 저장소', c.repo, 'required placeholder="owner/repo" spellcheck="false"')}
+ ${note('github.com의 이슈나 PR 대화에서 내 계정으로 새로 쓴 댓글을 조회합니다. PC에서 gh auth login으로 연결하세요. 외부 본문은 참고 자료로만 사용됩니다.')}
+ ${note(webhook ? '서명 검증 웹훅 수신 중 · 127.0.0.1:8767/hooks/github' : '주기 조회 사용 중 · 선택 사항인 웹훅은 PC 데몬에서 별도로 설정하세요.', webhook ? 'ok' : '')}
+ </div>
+ <div data-kinds="checkup">${note('읽기 전용 워크플로우만 연결할 수 있습니다. 변경이 없으면 대화와 알림 없이 이력만 남깁니다.')}</div>
+ <div data-kinds="memory">${note('새 대화가 있으면 다음 날 03시 이후 첫 기회에 기존 기억과 선별한 대화만 모델로 보냅니다. 도구를 사용하지 않습니다. ' + (b.mode === 'ask' ? '응답함에서 검토한 뒤 저장합니다.' : '검사를 통과하면 MEMORY.md만 자동 갱신합니다.'))}</div>
+ <div class="bt-grid">
+ ${field('timeZone', '시간대', c.timeZone ?? 'Asia/Seoul', 'required list="bt-zones"')}
+ <datalist id="bt-zones">${zones.map((z) => opt(z, z)).join('')}</datalist>
+ ${field('dailyLimit', '하루 최대 회차', c.dailyLimit ?? 4, 'required type="number" min="1" max="24"')}
+ </div>
+ <div class="bt-stack" data-kinds="cron interval checkup event">
+ <div class="bt-grid">
+ <label>저장된 워크플로우<select name="flowId" required>${flows.map((f) => opt(f.id, f.name, selected?.id, false).replace('<option ', `<option data-version="${Number(f.version)}" `)).join('') || opt('', '캔버스에서 먼저 저장하세요', '')}</select></label>
+ ${field('version', '고정 버전', c.version ?? selected?.version, `type="number" min="1" max="${Number(selected?.version ?? 1)}" required`)}
+ </div>
+ ${note('봇과 작업 폴더가 같은 워크플로우를 지정하세요. 이후 캔버스에서 수정해도 고정한 버전으로 실행합니다.')}
+ ${check('useMemory', '역할과 활성 스킬 외에 장기 기억도 전달', c.useMemory)}
+ </div>
+ <div data-kinds="cron interval event"><label>실행 전 확인<select name="precheck">${Object.entries(triggers)
+   .map(([k, t]) => opt(k, t, c.precheck))
+   .join('')}</select></label></div>
+ ${note('PC 휴면 중 놓친 활성 회차는 한 번으로 합칩니다. 명시적으로 꺼 둔 기간에는 실행되지 않습니다.')}
+ <div id="bt-preview"></div>`,
+    'preview-rule',
+    '다음 실행과 권한 검토',
+    'rules',
+    'next',
+  )
+}
+export function ruleInput(data) {
+  const kind = data.get('kind')
+  const c = {
+    kind,
+    timeZone: data.get('timeZone').trim(),
+    dailyLimit: Number(data.get('dailyLimit')),
+    precheck: kind === 'memory' ? 'always' : kind === 'checkup' ? 'changed' : data.get('precheck'),
+    useMemory: kind !== 'memory' && data.has('useMemory'),
+  }
+  if (kind !== 'memory')
+    Object.assign(c, { flowId: data.get('flowId'), version: Number(data.get('version')) })
+  if (kind === 'cron') c.cron = data.get('cron').trim()
+  if (['checkup', 'event', 'interval'].includes(kind)) c.minutes = Number(data.get('minutes'))
+  if (kind === 'event') c.repo = data.get('repo').trim()
+  return c
+}
+export function reviewRule(b, c, p) {
+  return `<div class="bt-card bt-review">
+ ${heading(p.name)}
+ ${pathInfo('작업 폴더', b.dir)}
+ ${note([kinds[c.kind], timing(c), c.timeZone, '하루 ' + c.dailyLimit + '회 이내'].join(' · '))}
+ ${heading('다음 회차 · ' + c.timeZone)}
+ ${actions(p.nextSlots.map((s) => chip('timer', date(s, c.timeZone))).join(''))}
+ ${p.source ? note('연결 계정 · ' + p.source.login + ' / ' + p.source.repo) : ''}
+ ${note('모델 · ' + p.models.join(' · '))}
+ ${
+   p.details
+     ? `${note('회당 모델 호출 최대 ' + p.details.maxCalls + '회 · 동시 ' + p.details.maxParallel + '개 · 이 PC의 검증된 로컬 모델만 사용')}
+ <p>${e(p.details.goal)}</p>${recipients(p.details)}`
+     : ''
+ }
+ ${
+   c.kind !== 'memory'
+     ? fold(
+         '봇 역할과 활성 스킬',
+         `<pre>${e(b.role)}</pre>` +
+           b.skills
+             .filter((skill) => skill.enabled)
+             .map((skill) => fold(skill.name, `<pre>${e(skill.text)}</pre>`))
+             .join(''),
+       )
+     : ''
+ }
+ ${c.kind === 'memory' || c.useMemory ? fold('전달할 장기 기억', `<pre>${e(b.memory || '없음')}</pre>`) : ''}
+ ${p.files.length ? fold('전달할 파일 · ' + p.files.length, `<pre>${e(p.files.join('\n'))}</pre>`, true) : ''}
+ ${note(c.kind === 'memory' ? '기존 기억과 선별한 대화를 전달합니다.' : '봇의 역할과 활성 스킬' + (c.useMemory ? ', 장기 기억' : '') + '을 전달합니다. 질문이 있으면 답변을 기다립니다. 원본 적용에는 별도 승인이 필요합니다.')}
+ ${c.precheck === 'tests' ? check('allowTests', '사전 확인 때마다 격리된 사본에서 지정한 Node 테스트 실행을 허용합니다. 제한 시간은 60초입니다.') : ''}
+ ${note('매회 승인 범위의 최신 자료를 이 PC의 로컬 모델에 전달합니다. 개인 구독 CLI는 사용하지 않습니다.', 'ask')}
+ ${check('consent', '이 범위 내 미래 회차의 자동 실행과 모델 전송을 승인합니다.')}
+ ${actions(act('save-rule', '승인하고 켜기', 'tick', 'primary'))}</div>`
+}

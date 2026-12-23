@@ -1,0 +1,27 @@
+{
+  "name": "daydream",
+  "version": "0.10.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=26.13.0 <27"
+  },
+  "scripts": {
+    "daydream": "node cli/main.ts",
+    "ui": "node cli/main.ts ui",
+    "ac": "node cli/main.ts",
+    "transfer": "node tools/transfer.ts",
+    "format": "prettier --write \"{cli,daemon,shared,test,tools}/**/*.ts\"",
+    "test": "node --test --test-concurrency=3 test/*.test.ts web/tests/*.test.js",
+    "typecheck": "tsc --noEmit",
+    "release": "node tools/release.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "prettier": "3.6.2",
+    "typescript": "7.1.2"
+  },
+  "description": "Personal AI coding workflows with a node canvas, live terminals and reviewed code changes on Windows.",
+  "license": "SEE LICENSE IN LICENSE"
+}

@@ -1,0 +1,69 @@
+DayDream 개인 비상업적 이용 라이선스 1.0
+DayDream Personal Non-Commercial License 1.0
+
+Copyright © 2026 DayDream 원저작자. 명시적으로 허용하지 않은 권리는 각 권리자에게 유보됩니다.
+
+1. 적용 범위
+
+이 라이선스는 DayDream의 원저작자가 권리를 가진 소스 코드, 실행용 파일, 문서,
+아이콘과 그 밖의 배포 자료(이하 "소프트웨어")에 적용됩니다. 소유권이나
+저작권은 이용자에게 이전되지 않습니다.
+
+2. 허용되는 사용
+
+개인은 자신의 비상업적 목적으로만 소프트웨어를 내려받고, 설치하고, 실행하고,
+학습할 수 있습니다. 이 목적에 필요한 개인용 사본과 백업을 만들고, 본인만
+사용하는 범위에서 코드를 수정할 수 있습니다. 이 허가는 무상이고 비독점적이며
+다른 사람에게 양도하거나 다시 허가할 수 없습니다.
+
+개인 학습, 취미, 수익을 목적으로 하지 않는 개인 프로젝트는 허용됩니다.
+자신의 사본에도 기존 저작권 표시, 이 라이선스와 제3자 고지를 보존해야 합니다.
+
+3. 사전 서면 허가가 필요한 사용
+
+다음 행위는 원본, 일부, 수정본과 이를 포함하는 제품에 모두 적용되며,
+해당 저작권자의 사전 서면 허가가 필요합니다.
+
+- 유료 또는 무료로 다른 사람에게 사본을 배포, 재게시, 판매, 대여하거나
+  다운로드할 수 있도록 제공하는 행위
+- 소프트웨어를 호스팅하거나 API, 서비스, 플러그인 등의 방식으로 다른 사람이
+  사용하도록 제공하는 행위
+- 회사, 단체 또는 조직의 업무에 사용하거나 직무, 고객 업무, 유상 개발,
+  수익화할 제품이나 서비스의 개발 및 운영 등 상업적 목적으로 사용하는 행위
+
+공식 저장소나 공식 배포 페이지로 연결되는 링크는 공유할 수 있습니다.
+허가는 원 배포 저장소의 소유자를 통해 요청하고, 사용 목적과 대상 버전,
+배포 방식 및 허용 범위를 명시한 서면 승인을 받은 뒤 사용하세요.
+답변이 없거나 저장소가 공개되어 있다는 사실은 별도 허가가 아닙니다.
+
+4. 권리의 경계
+
+적용 법률상 제한할 수 없는 권리와 GitHub 이용약관에 따라 해당 서비스 안에서
+직접 허용되는 열람, 포크 등의 권리는 이 라이선스로 제한하지 않습니다.
+그 범위를 벗어난 별도 공개, 재배포나 상업 이용은 제3항에 따릅니다.
+
+제3자 소프트웨어에는 각 권리자의 원래 라이선스가 적용됩니다.
+THIRD_PARTY_NOTICES.md와 third_party 폴더를 확인하세요.
+외부 AI 서비스, 모델, CLI의 이용 조건은 각 제공자가 정합니다.
+이 라이선스는 이용자의 입력이나 독자적으로 작성한 코드, 생성 결과물에
+대한 권리를 주장하지 않습니다. 소프트웨어 자체의 일부가 포함된 결과물은
+그 부분에 한하여 이 조건이 적용됩니다.
+DayDream의 이름이나 로고로 공식 배포, 제휴 또는 보증을 사칭할 수 없습니다.
+
+5. 종료와 책임
+
+조건을 위반하면 이 허가는 종료되며, 별도 권한이 없는 이용과 배포를 중단해야
+합니다. 소프트웨어는 현 상태로 제공됩니다. 법률이 허용하는 범위에서
+권리자는 특정 목적 적합성, 무오류 또는 데이터 보존을 보증하지 않으며
+사용으로 인한 손해에 책임을 지지 않습니다. 강행 법규상 책임은 유지됩니다.
+
+English summary (the Korean terms above govern)
+
+Individuals may use, study, back up and privately modify DayDream for their own
+non-commercial purposes. Keep the copyright, license and third-party notices.
+Redistribution in any form, including free copies and modified versions, hosting
+for others, organizational use and commercial use require prior written permission
+from the applicable copyright holder. Sharing a link to the official project is
+allowed. Statutory rights, rights granted directly under GitHub's terms within
+that service, and separate third-party licenses are unaffected. All other rights
+are reserved.

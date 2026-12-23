@@ -1,0 +1,10 @@
+{
+  "name": "@daydream/web",
+  "version": "0.10.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@daydream/shared": "workspace:*"
+  },
+  "license": "SEE LICENSE IN ../LICENSE"
+}

@@ -1,0 +1,209 @@
+.st-participants,
+.part-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.st-participants:not([hidden]) {
+  display: flex;
+}
+.part-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(265px, 1fr);
+  gap: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.part-grid.part-focus {
+  grid-template-columns: minmax(0, 1fr);
+}
+.part-card {
+  background: #101317;
+  display: flex;
+  flex-direction: column;
+  border-radius: 11px;
+  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  --part-color: var(--meta);
+}
+.part-card[data-status='pty'] {
+  --part-color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 58%, var(--line));
+}
+.part-card[data-status='auto'] {
+  --part-color: var(--live);
+}
+.part-card[data-status='held'] {
+  --part-color: var(--ask);
+}
+.part-card[data-status='completed'] {
+  --part-color: var(--ok);
+}
+.part-card[data-status='failed'] {
+  --part-color: var(--bad);
+}
+.part-card header,
+.part-heading,
+.part-card footer,
+.part-actions,
+.part-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.part-card header,
+.part-card footer {
+  padding: 6px 10px;
+  background: var(--panel);
+}
+.part-card header {
+  border-bottom: 1px solid var(--line);
+}
+.part-heading {
+  flex: 1;
+  font-size: 12px;
+}
+.part-heading b {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45%;
+}
+.part-heading span {
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.part-heading small {
+  font-size: 11px;
+  margin-left: auto;
+  color: var(--part-color);
+  flex: none;
+}
+.part-heading small:before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+  margin: 0 5px 1px 0;
+}
+.part-card footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 42px;
+  border-top: 1px solid var(--line);
+}
+.part-detail {
+  font-size: 11px;
+  color: var(--meta);
+  overflow-wrap: anywhere;
+  flex: 1 1 105px;
+}
+.part-actions {
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+#studio button[data-part-action] {
+  border-radius: 6px;
+  font-size: 12px;
+  min-height: 27px;
+  padding: 3px 8px;
+  white-space: nowrap;
+  gap: 5px;
+}
+#studio .part-zoom {
+  padding: 3px 5px;
+  background: transparent;
+  border: none;
+  color: var(--secondary);
+}
+#studio .part-zoom:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.part-log {
+  flex: 1;
+  overflow: auto;
+  padding: 13px;
+  color: #d7dee7;
+  white-space: pre-wrap;
+  font: 13px/1.7 var(--mono);
+  word-break: normal;
+}
+.part-log time {
+  color: #91b7b2;
+  display: block;
+  margin-bottom: 2px;
+  font-size: 11px;
+}
+.part-log > div {
+  margin-bottom: 13px;
+}
+.part-log p {
+  color: #adb6c0;
+}
+.part-log p + p {
+  margin-top: 12px;
+}
+.part-card .st-tty {
+  color-scheme: dark;
+  color: #e0e4eb;
+}
+.part-empty {
+  grid-column: 1/-1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+  color: var(--secondary);
+  padding: 20px;
+  text-align: center;
+}
+#studio .part-dialog {
+  width: min(690px, 94vw);
+  padding: 20px;
+}
+.part-dialog h2,
+.part-dialog p,
+.part-dialog textarea {
+  margin: 0 0 12px;
+}
+.part-dialog p {
+  font-size: 13px;
+  color: var(--secondary);
+}
+.part-dialog .part-scope {
+  color: var(--primary);
+}
+.part-dialog [role='alert'] {
+  color: var(--bad);
+}
+.part-dialog textarea {
+  font: 13px/1.5 var(--mono);
+  word-break: break-all;
+}
+.part-dialog footer {
+  justify-content: flex-end;
+}
+@container studio (max-width:740px) {
+  .part-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: minmax(305px, 1fr);
+  }
+}
+@container studio (max-width:560px) {
+  #studio .st-tabs > div button[data-studio] {
+    padding-inline: 6px;
+    font-size: 11px;
+  }
+}

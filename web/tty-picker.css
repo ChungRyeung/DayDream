@@ -1,0 +1,69 @@
+.tty-picker {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--field);
+}
+.tty-picker legend {
+  padding: 0 6px;
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 650;
+}
+.tty-picker legend svg {
+  vertical-align: -3px;
+}
+.tty-picker legend small {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--meta);
+}
+.tty-choices {
+  display: grid;
+  gap: 5px;
+  margin: 10px 0;
+}
+.tty-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 44%);
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.tty-option code,
+.tty-option span:last-child {
+  color: var(--secondary);
+  font-size: 12px;
+}
+.tty-option span:last-child {
+  text-align: end;
+}
+.tty-option:hover,
+.tty-option:focus-within {
+  border-color: var(--outline);
+}
+.tty-option:has(:checked) {
+  background: color-mix(in srgb, var(--primary) 8%, var(--panel));
+  border-color: var(--primary);
+}
+.tty-picker .note + .note {
+  margin-top: 5px;
+}
+@media (max-width: 500px) {
+  .tty-option {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .tty-option span:last-child {
+    grid-column: 2;
+    text-align: start;
+  }
+}

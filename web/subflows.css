@@ -1,0 +1,92 @@
+.sf-panel,
+#sf-main,
+.sf-definition,
+.sf-list,
+#sf-cost {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.sf-panel {
+  overflow-wrap: anywhere;
+}
+.sf-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.sf-tabs button {
+  flex: 1 0 auto;
+}
+.sf-item,
+.sf-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+.sf-item {
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.sf-item:has(input:checked) {
+  border-color: var(--primary);
+}
+.sf-item label:first-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sf-item label {
+  min-width: 0;
+}
+.sf-item span,
+.sf-item small {
+  display: block;
+}
+.sf-item small,
+#sf-cost small {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.sf-item input:not([type='checkbox']) {
+  height: 32px;
+}
+.sf-item small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 210px;
+}
+.sf-item span {
+  min-width: 0;
+}
+#sf-cost {
+  padding: 12px 14px;
+  background: var(--raised);
+  border-radius: 10px;
+  gap: 3px;
+}
+#sf-cost b {
+  color: var(--primary);
+}
+#sf-main [type='number'] {
+  width: 78px;
+  height: 34px;
+}
+#sf-main p {
+  margin: 0;
+}
+@media (max-width: 580px) {
+  .sf-item,
+  .sf-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}

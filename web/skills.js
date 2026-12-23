@@ -1,0 +1,364 @@
+import { button, checked, clock, e, fold, icon, kv, providers, size } from './ui.js'
+const names = {
+  install: '설치',
+  update: '업데이트',
+  disconnect: '연결 해제',
+  link: '연결 설정',
+  remove: '제거',
+  restore: '복원',
+}
+const errors = {
+  SKILL_PROJECT_CHANGED: '작업 폴더를 다시 검색하세요.',
+  SKILL_PROVIDER_MISMATCH: '정의가 지원하는 제공자만 선택하세요.',
+  SKILL_PROVIDER_DISABLED: '비활성화된 연결을 해제하세요.',
+  SKILL_IDENTITY_CHANGED: '원본의 이름이나 경로가 달라졌습니다. 관리본은 유지됩니다.',
+  SKILL_ALREADY_MANAGED: '이미 등록된 출처입니다. 해당 항목에서 업데이트하거나 복원하세요.',
+  SKILL_HEADER_REQUIRED: 'SKILL.md에 이름, 설명과 본문이 필요합니다.',
+  SKILL_HEADER_CONFLICT: 'SKILL.md에 중복된 메타데이터가 있습니다.',
+  SKILL_CHANGED: '버전, 원본 또는 사용 역할이 변경되었습니다. 다시 검색하고 검토하세요.',
+  SKILL_DEFINITION_MISSING: '선택한 폴더에 SKILL.md가 없습니다.',
+  SKILL_REFERENCE_MISSING: '정의에서 참조한 자료가 없습니다.',
+  RESOURCE_UNSAFE: '링크 또는 안전하게 읽을 수 없는 파일이 있습니다.',
+  RESOURCE_LIMIT: '스킬 크기, 선언 항목 또는 참조 수가 허용 범위를 초과합니다.',
+  RESOURCE_SECRET: '민감한 정보가 발견되어 사용할 수 없습니다.',
+}
+const act = (key, title, glyph = '', css = '', value = '') =>
+  button('skills', title, glyph, css, `data-skill="${key}" data-value="${e(value)}"`)
+const hint = (value, css = 'muted') => `<p class="note ${css}">${e(value)}</p>`
+const model = (k) => providers[k] || k
+const code = (s) => `<pre>${e(s)}</pre>`
+const list = (values) => (values?.length ? values.join(' · ') : '없음')
+const status = (r) =>
+  r.removed
+    ? '제거됨'
+    : !r.links.length
+      ? '연결 끊김'
+      : r.observation === 'changed'
+        ? '원본 변경'
+        : r.observation === 'unavailable'
+          ? '출처 확인 필요'
+          : r.links.length + '개 연결'
+function metadata(info) {
+  return (
+    `<div class="sk-meta">
+  ${kv('버전', info.version)}${kv('지원 모델', info.models?.length ? list(info.models) : '지정 없음')}
+  ${kv('요구 도구', list(info.tools))}${kv('MCP', list(info.mcp))}
+  ${kv('요구 권한', list(info.permissions))}${kv('정의 지문', info.fingerprint, true)}
+  </div>` +
+    (info.references?.length
+      ? fold(
+          '참조 자료 · ' + info.references.length,
+          info.references
+            .map(
+              (r) =>
+                `<div class="sk-ref"><b>${e(r.path)}</b> ${hint(size(r.bytes) + ' · ' + (r.includeInPrompt ? '본문 전달' : '지문만 확인'))}<code>${e(r.hash)}</code></div>`,
+            )
+            .join(''),
+        )
+      : '')
+  )
+}
+function connections(available, row) {
+  return `<fieldset><legend>연결할 제공자</legend>
+ ${hint('공통 SKILL.md는 한 번 저장합니다. 추가 지침은 선택한 제공자에만 전달합니다.')}
+ ${available
+   .map((name) => {
+     const linked = row?.links?.find((l) => l.provider === name)
+     const outside = row?.info?.providers?.length && !row.info.providers.includes(name)
+     const denied = outside && row.observation !== 'changed'
+     return `<div class="sk-link">
+    <label class="sk-check"><input type="checkbox" name="provider" value="${e(name)}"${checked(!!linked)}${denied ? ' disabled' : ''}>${e(model(name))}
+    ${outside ? '<small>기존 정의에서 제외</small>' : name === 'openai-api' ? '<small class="ask">별도 과금</small>' : ''}</label>
+    ${linked ? act('disconnect', '연결 해제', '', 'tiny plain', name) : ''}
+    <label class="sk-extra">추가 지침 (선택)<textarea rows="2" name="extra-${e(name)}" maxlength="2048" placeholder="이 연결에서만 적용할 내용">${e(linked?.instruction)}</textarea></label></div>`
+   })
+   .join('')}</fieldset>`
+}
+export function selectedLinks(data) {
+  const links = data
+    .getAll('provider')
+    .map((provider) => ({ provider, instruction: String(data.get('extra-' + provider) ?? '').trim() }))
+  if (!links.length) throw Error('연결할 제공자를 한 개 이상 선택하세요.')
+  return links
+}
+function inspect(row, available, install) {
+  const info = row?.info
+  const body = info
+    ? `<div class="sk-row"><h3>${e(info.name)}</h3>${row.revision ? `<span class="sk-tag">r${row.revision}</span>` : ''}</div>
+ ${hint(info.description)}
+ ${row.conflict || info.duplicate ? hint('동명 스킬이 있습니다. 역할과 노드에는 스킬 ID를 지정하세요.', 'ask') : ''}
+ ${row.observation === 'changed' ? hint('원본이 달라졌습니다. 업데이트를 검토하기 전까지 저장한 정의를 사용합니다.', 'ask') : ''}
+ ${row.observation === 'unavailable' ? hint('원본을 읽지 못했습니다. 저장된 정의는 유지됩니다.', 'ask') : ''}
+ ${kv('출처', row.source, true)}
+ <div class="sk-key"><code>${e(row.id)}</code>${button('copy', 'ID 복사', 'copy', 'tiny plain', `data-path="${e(row.id)}"`)}</div>
+ ${fold('설명과 요구 권한', code(info.preview) + metadata(info), !row.revision)}
+ ${info.issues?.length ? hint(info.issues.map((x) => errors[x] ?? x).join(' · '), 'bad') : ''}`
+    : `<h3>폴더에서 설치</h3><label>SKILL.md가 있는 폴더<input name="source" required maxlength="2048" placeholder="폴더의 절대 경로" spellcheck="false"></label>`
+  const history = row?.history?.filter((h) => !h.removed) ?? []
+  return (
+    body +
+    (row?.removed || info?.compatibility === 'blocked'
+      ? ''
+      : `
+ ${connections(available, row)}
+ ${hint('저장된 지침과 텍스트 참조만 전송합니다. 스크립트, 도구, MCP와 추가 권한은 자동 허용되지 않습니다.')}
+ <div class="sk-actions">${
+   install
+     ? act('install', '설치 미리보기', 'next', 'primary')
+     : act('link', '연결 검토', 'link') +
+       act('update', '업데이트 검토', 'refresh', 'primary') +
+       act('remove', '제거', 'trash', 'plain')
+ }</div>`) +
+    (history.length
+      ? fold(
+          '복원 지점 · ' + history.length,
+          history
+            .map(
+              (h) => `<div class="sk-row">
+ <span>r${h.revision} · ${e(h.version)} · ${e(names[h.action])} ${hint(clock(h.at))}</span>${act('restore', '복원 검토', 'undo', 'tiny', h.revision)}
+ </div>`,
+            )
+            .join(''),
+          row.removed,
+        )
+      : '')
+  )
+}
+function comparison(title, r) {
+  if (!r) return ''
+  return `<section class="sk-version"><h4>${e(title)} · r${r.revision}</h4>
+  ${hint(r.removed ? '제거됨' : r.links.length ? list(r.links.map((l) => model(l.provider))) : '모든 연결 해제', r.removed ? 'ask' : 'ok')}
+  ${metadata(r.info)}
+  ${fold('공통 지침과 참조 원문', code(r.instructions))}
+  ${r.links
+    .filter((l) => l.instruction)
+    .map((l) => fold(model(l.provider) + ' 전용 지침', code(l.instruction)))
+    .join('')}
+ </section>`
+}
+export function review(preview) {
+  const p = preview,
+    conflict = p.conflicts.length && ['install', 'link', 'update', 'restore'].includes(p.action)
+  return `<article class="sk-review">
+ <div class="sk-row">${act('back', '이전', 'back', 'tiny plain')}<span class="sk-tag">${e(names[p.action])} 검토</span></div>
+ <h3>${e(p.proposed.info.name)}</h3>
+ ${kv('작업 폴더', p.dir, true)}
+ ${kv('출처', p.proposed.source, true)}
+ ${kv('복원 지점', p.restorePoint ? '현재 버전 r' + p.restorePoint : '설치 전 · 관리본 없음')}
+ ${kv('새로 선언한 권한', list(p.added))}
+ ${hint('권한 선언을 확인하세요. 연결해도 도구 실행 권한은 부여되지 않습니다.')}
+ <div class="sk-versions">${comparison('현재', p.previous)}${comparison('변경 후', p.proposed)}</div>
+ <h4>영향받는 역할 · ${p.impact.length}</h4>
+ ${p.impact.length ? p.impact.map((i) => `<div class="sk-impact"><span>${e(i.kind)} · ${e(i.subject)}</span><b>${e(i.role)} · ${e(model(i.provider))}</b><small>${e(i.state)}</small></div>`).join('') : hint('연결된 실행이나 저장한 흐름이 없습니다.')}
+ ${hint('실행 중인 모델이 이미 받은 버전은 바뀌지 않습니다. 지문이 달라진 후속 전송은 보류되며 자동화는 다시 승인해야 할 수 있습니다. 봇에 복사한 스킬은 따로 관리합니다.')}
+ ${
+   conflict
+     ? `<div class="sk-alert"><h4>동명 충돌 · ${p.conflicts.length}개</h4>
+ ${p.conflicts.map((c) => `<p>${e(c.source)} · <code>${e(c.id)}</code></p>`).join('')}
+ <label class="sk-check"><input name="conflict" type="checkbox" required>기존 정의를 보존하고 ID로 구분하겠습니다.</label></div>`
+     : ''
+ }
+ <label class="sk-check"><input name="consent" type="checkbox" required>출처, 변경할 연결과 복원 지점을 확인했습니다.</label>
+ <div class="sk-actions">${act('confirm', names[p.action] + ' 확인', 'tick', 'primary')}</div></article>`
+}
+
+function choices(data, tab) {
+  return tab === 'native' ? data.available : data.managed.filter((r) => r.removed === (tab === 'removed'))
+}
+function picker(data, tab, selected, search) {
+  const matches = choices(data, tab).filter((r) =>
+    ((r.info ?? r).name + ' ' + r.source).toLowerCase().includes(search.trim().toLowerCase()),
+  )
+  return (
+    matches
+      .map((r) => {
+        const info = r.info ?? r
+        const detail = r.info
+          ? status(r)
+          : info.compatibility === 'blocked'
+            ? '확인 필요'
+            : r.duplicate
+              ? '동명'
+              : r.provider
+        return `<button type="button" data-act="skills" data-skill="pick" data-value="${e(r.id)}" aria-current="${selected === r.id}">
+   <b>${e(info.name)}</b><small>${e(info.version)} · ${e(detail)}</small></button>`
+      })
+      .join('') ||
+    hint(
+      search
+        ? '검색 결과가 없습니다.'
+        : tab === 'managed'
+          ? '발견한 스킬을 선택하거나 새 폴더에서 설치하세요.'
+          : '표시할 스킬이 없습니다.',
+    )
+  )
+}
+export function skillPanel({ modal, dialog, post, write, folders, toast }) {
+  let root,
+    data,
+    selected,
+    tab,
+    draft,
+    confirmed,
+    search = ''
+  const find = (q) => root.querySelector(q)
+  function selectedRow() {
+    if (!selected) return
+    if (tab === 'native') {
+      const info = data.available.find((i) => i.id === selected)
+      return info && { id: info.id, source: info.source, info }
+    }
+    return data.managed.find((i) => i.id === selected)
+  }
+  function draw(reset = true) {
+    if (reset) selected = choices(data, tab)[0]?.id
+    const row = selectedRow()
+    const tabs = Object.entries({ managed: '관리 중', native: '발견', removed: '제거됨' })
+      .map(
+        ([key, title]) =>
+          `<button type="button" class="tiny plain" data-act="skills" data-skill="tab" data-value="${key}" aria-pressed="${tab === key}">${title} ${choices(data, key).length}</button>`,
+      )
+      .join('')
+    find('#sk-content').innerHTML = `<div class="sk-grid"><aside><nav aria-label="스킬 상태">${tabs}</nav>
+    <label><span class="sr">스킬 검색</span><input name="filter" value="${e(search)}" placeholder="이름 또는 출처 검색"></label>
+    <div class="sk-list">${picker(data, tab, selected, search)}</div>
+    ${data.warnings.length ? fold('확인 필요 · ' + data.warnings.length, code(data.warnings.join('\n'))) : ''}</aside>
+    <div class="sk-body">
+      ${
+        row || tab === 'new'
+          ? inspect(row, data.providers, tab === 'new' || tab === 'native')
+          : `<div class="sk-start">${icon('layers', 32)}<h3>스킬을 선택하세요</h3>
+      ${hint('작업 폴더마다 연결과 버전을 별도로 저장합니다.')}
+      ${act('new', '폴더에서 설치', 'plus', 'primary')}</div>`
+      }
+    </div></div>`
+    find('.sk-list [aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+    if (tab === 'new') find('[name="source"]')?.focus()
+  }
+  async function load(pick) {
+    const dir = find('[name="dir"]').value.trim()
+    if (!dir) throw Error('먼저 작업 폴더를 입력하세요.')
+    const current = await post('/skills/scan', { dir })
+    if (find('[name="dir"]').value.trim() !== dir) return
+    data = current
+    draft = confirmed = undefined
+    search = ''
+    find('[name="dir"]').value = data.dir
+    tab = data.managed.find((r) => r.id === pick)?.removed
+      ? 'removed'
+      : data.managed.some((r) => !r.removed)
+        ? 'managed'
+        : 'native'
+    selected = pick
+    draw(!pick)
+  }
+  async function open() {
+    const paths = [...new Set(folders())]
+    dialog(
+      '스킬 관리',
+      `<form id="skills-panel" autocomplete="off">
+    <div class="sk-tools">
+      <label><span>작업 폴더</span><input name="dir" value="${e(paths[0])}" list="sk-folders" required placeholder="프로젝트의 절대 경로" spellcheck="false"></label>
+      <datalist id="sk-folders">${paths.map((p) => `<option value="${e(p)}"></option>`).join('')}</datalist>
+      ${act('scan', '다시 검색', 'refresh')}${act('new', '스킬 설치', 'plus', 'primary')}</div>
+    <div id="sk-content">${hint(paths[0] ? '프로젝트와 설치된 스킬을 읽는 중입니다.' : '작업 폴더를 입력한 뒤 다시 검색을 누르세요.')}</div>
+   </form>`,
+    )
+    root = modal.querySelector('#skills-panel')
+    root.onsubmit = (event) => event.preventDefault()
+    root.oninput = (event) => {
+      const field = event.target
+      if (field.name === 'filter') {
+        search = field.value
+        find('.sk-list').innerHTML = picker(data, tab, selected, search)
+      }
+      if (field.name === 'dir') {
+        data = draft = confirmed = undefined
+        find('#sk-content').innerHTML = hint('작업 폴더를 다시 검색하세요.')
+      }
+    }
+    modal.addEventListener(
+      'close',
+      () => {
+        data = selected = tab = draft = confirmed = root = undefined
+        search = ''
+      },
+      { once: true },
+    )
+    if (paths[0]) await load()
+  }
+  async function perform(el) {
+    const { skill: action, value } = el.dataset
+    if (!action) return open()
+    if (action === 'scan') return load()
+    if (!data) await load()
+    if (!data) return
+    if (action === 'new') {
+      tab = 'new'
+      selected = undefined
+      draw(false)
+      return
+    }
+    if (action === 'tab') {
+      tab = value
+      search = ''
+      draw()
+      return
+    }
+    if (action === 'pick') {
+      selected = value
+      draw(false)
+      return
+    }
+    if (action === 'back') {
+      find('.sk-review').remove()
+      find('.sk-grid').hidden = false
+      draft = confirmed = undefined
+      return
+    }
+    if (action === 'confirm') {
+      if (!root.reportValidity() || !confirmed) return
+      const endpoint = draft.sourceId
+        ? '/skills/' + draft.sourceId + '/link'
+        : draft.action === 'link'
+          ? '/skills/' + draft.id + '/link'
+          : '/skills/confirm'
+      const result = await write(endpoint, {
+        change: draft,
+        consentHash: confirmed.consentHash,
+        confirmed: true,
+        acceptConflict: !!find('[name="conflict"]')?.checked,
+      })
+      toast(names[draft.action] + ' 완료 · r' + result.revision)
+      await load(result.id)
+      return
+    }
+    const row = selectedRow()
+    const change = { dir: data.dir, action }
+    if (action === 'install') {
+      if (row) change.sourceId = row.id
+      else {
+        if (!root.reportValidity()) return
+        change.source = find('[name="source"]').value.trim()
+      }
+    } else Object.assign(change, { id: row.id, revision: row.revision })
+    if (['install', 'link', 'update'].includes(action)) change.links = selectedLinks(new FormData(root))
+    if (action === 'disconnect') change.provider = value
+    if (action === 'restore') change.target = Number(value)
+    const base = data
+    const proposal = await post('/skills/preview', change)
+    if (base !== data) return
+    draft = change
+    confirmed = proposal
+    find('.sk-grid').hidden = true
+    find('#sk-content').insertAdjacentHTML('beforeend', review(proposal))
+    find('.sk-review').querySelector('button')?.focus({ preventScroll: true })
+  }
+  return async (el) => {
+    try {
+      await perform(el)
+    } catch (error) {
+      throw Error(errors[error.message] ?? error.message)
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "verdict", "findings", "scope", "targetHash"],
+  "properties": {
+    "summary": { "type": "string" },
+    "verdict": { "type": "string", "enum": ["approved", "changes_requested", "blocked", "unverified"] },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "line", "severity", "evidence", "owner", "request"],
+        "properties": {
+          "path": { "type": "string" },
+          "line": { "type": "integer" },
+          "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+          "evidence": { "type": "string" },
+          "owner": { "type": "string", "enum": ["code", "test"] },
+          "request": { "type": "string" }
+        }
+      }
+    },
+    "scope": { "type": "array", "items": { "type": "string" } },
+    "targetHash": { "type": "string" }
+  }
+}

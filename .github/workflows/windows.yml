@@ -1,0 +1,78 @@
+name: Windows checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      AC_V43_LIVE: 'off'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      # Some tests intentionally use folders that have no parent Git repository.
+      - name: Export tracked files outside the checkout
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'daydream-src'
+          $tar = Join-Path $env:RUNNER_TEMP 'tracked.tar'
+          New-Item -ItemType Directory -Path $source | Out-Null
+          git archive --format=tar --output=$tar HEAD
+          if ($LASTEXITCODE) { throw 'Git export failed' }
+          tar.exe -xf $tar -C $source
+
+      - name: Install locked dependencies without lifecycle scripts
+        working-directory: ${{ runner.temp }}/daydream-src
+        run: pnpm.cmd install --frozen-lockfile --ignore-scripts
+
+      - name: Type check
+        working-directory: ${{ runner.temp }}/daydream-src
+        run: pnpm.cmd run typecheck
+
+      - name: Run tests with fixture providers
+        working-directory: ${{ runner.temp }}/daydream-src
+        run: node --test --test-concurrency=3 test/*.test.ts web/tests/*.test.js
+
+      - name: Build the Windows ZIP
+        working-directory: ${{ runner.temp }}/daydream-src
+        run: node tools/release.mjs
+
+      - name: Check the extracted installer without running installation or model diagnostics
+        working-directory: ${{ runner.temp }}/daydream-src
+        run: |
+          $version = (Get-Content -LiteralPath '.\package.json' -Raw | ConvertFrom-Json).version
+          $zip = Get-Item -LiteralPath ".\dist\DayDream-$version-windows-x64.zip"
+          Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256 | Format-List
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            foreach ($entry in $archive.Entries) {
+              $name = $entry.FullName.Replace('\', '/')
+              if ($name -match '(^/|:|(^|/)(\.\.|\.git|\.tmp|\.ac|node_modules|evidence|ac-jobwrap-bin)(/|$)|(^|/)\.env$|\.(sqlite.*|log|pem|key)$)') {
+                throw 'Archive contains an unsafe path or a private development file'
+              }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+          $folder = Join-Path $env:RUNNER_TEMP 'daydream-unpacked'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $folder
+          Set-Location -LiteralPath $folder
+          .\setup.cmd --check

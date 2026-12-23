@@ -1,0 +1,48 @@
+name: 버그 신고
+description: DayDream에서 재현되는 문제를 알려주세요.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이슈 내용은 공개될 수 있습니다. 계정 정보, 터미널 전체 출력, 소스 코드, 작업 폴더의 실명 경로, 토큰, 원격 연결 주소와 QR 코드를 올리지 마세요.
+        보안 취약점은 공개 이슈에 작성하지 마세요.
+  - type: input
+    id: environment
+    attributes:
+      label: 실행 환경
+      description: DayDream 버전, OS, Node.js 버전과 설치 방법을 적어 주세요. 모바일 문제라면 기기 OS와 브라우저도 적어 주세요.
+      placeholder: DayDream 0.10.0 / Windows 11 x64 / Node.js 26.13.0 / ZIP
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 문제가 발생한 기능
+      options:
+        - 설치와 시작
+        - 모델 연결과 CLI
+        - 캔버스와 멀티에이전트
+        - 스킬과 컨텍스트
+        - 검사와 승인, 적용 및 복구
+        - 모바일과 원격 제어
+        - 봇과 자동화
+        - 기타
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 순서
+      description: 예제 프로젝트에서 다시 시도한 순서와 사용한 모델 또는 CLI 이름을 알려주세요.
+      placeholder: |
+        1. 새 캔버스를 엽니다.
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 기대한 결과와 실제 결과
+      description: 예상한 동작과 실제로 일어난 일을 적어 주세요. 오류가 뜨면 개인 정보를 지운 짧은 오류 메시지만 첨부하세요.
+    validations:
+      required: true

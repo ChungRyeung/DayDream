@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="DayDream">
+  <rect width="512" height="512" rx="120" fill="#222529"/>
+  <g id="symbol">
+    <path fill="#f0f1ed" fill-rule="evenodd" d="M118 94h125c106 0 178 66 178 162s-72 162-178 162H118Zm137 47c-10 69-45 104-115 115 70 11 105 46 115 115 11-69 46-104 116-115-70-11-105-46-116-115Z"/>
+  </g>
+</svg>

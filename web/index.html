@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark light" />
+    <title>DayDream</title>
+    <meta name="application-name" content="DayDream" />
+    <link rel="icon" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256" href="/daydream.ico" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/daydream.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/canvas.css" />
+    <link rel="stylesheet" href="/subflows.css" />
+    <link rel="stylesheet" href="/pc-remote.css" />
+    <link rel="stylesheet" href="/bots.css" />
+    <link rel="stylesheet" href="/skills.css" />
+    <link rel="stylesheet" href="/xterm-vendor.css" />
+    <link rel="stylesheet" href="/studio.css" />
+    <link rel="stylesheet" href="/orchestration.css" />
+    <link rel="stylesheet" href="/participate.css" />
+    <link rel="stylesheet" href="/tty-picker.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">작업 영역으로 이동</a>
+    <section id="auth" class="center">
+      <div class="signin">
+        <img src="/daydream.svg" width="56" height="56" alt="" />
+        <h1>DayDream</h1>
+        <p id="auth-text" role="status">이 PC의 실행 기록에 연결하고 있습니다.</p>
+        <noscript>이 화면을 사용하려면 JavaScript를 켜세요.</noscript>
+      </div>
+    </section>
+    <div id="shell" hidden>
+      <nav id="rail" aria-label="작업 메뉴"></nav>
+      <aside id="side" aria-label="실행 목록"></aside>
+      <main id="main" tabindex="-1"></main>
+      <aside id="pane" aria-label="상세 정보"></aside>
+    </div>
+    <main id="canvas" aria-label="워크플로우 캔버스" hidden></main>
+    <main id="studio" aria-label="라이브 스튜디오" hidden></main>
+    <div id="offline" role="alert" hidden></div>
+    <dialog id="modal" aria-labelledby="modal-heading"></dialog>
+    <div id="notice" role="status" aria-live="polite"></div>
+  </body>
+</html>

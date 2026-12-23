@@ -1,0 +1,9 @@
+{
+  "hooks": [
+    {
+      "name": "local-model-only",
+      "event": "beforeModel",
+      "script": "hooks/local-model-only.mjs"
+    }
+  ]
+}
