@@ -12,6 +12,9 @@ $ErrorActionPreference='Stop'
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
 $id=[Security.Principal.SecurityIdentifier]
 $acl=[Security.AccessControl.FileSecurity]::new()
+# An elevated token may default to the Administrators group as owner.
+# Set the current user at creation, before checking this handle or writing bytes.
+$acl.SetOwner($sid)
 $acl.SetAccessRuleProtection($true,$false)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
 $target=[IO.FileInfo]::new($env:AC_BACKUP_PATH)
