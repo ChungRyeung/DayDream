@@ -33,11 +33,12 @@ jobs:
       - name: Export tracked files outside the checkout
         run: |
           $source = Join-Path $env:RUNNER_TEMP 'daydream-src'
-          $tar = Join-Path $env:RUNNER_TEMP 'tracked.tar'
+          $archive = Join-Path $env:RUNNER_TEMP 'tracked.zip'
           New-Item -ItemType Directory -Path $source | Out-Null
-          git archive --format=tar --output=$tar HEAD
+          git archive --format=zip --output=$archive HEAD
           if ($LASTEXITCODE) { throw 'Git export failed' }
-          tar.exe -xf $tar -C $source
+          # Keep template names intact regardless of the Windows system code page.
+          [IO.Compression.ZipFile]::ExtractToDirectory($archive, $source, [Text.Encoding]::UTF8)
 
       - name: Install locked dependencies without lifecycle scripts
         working-directory: ${{ runner.temp }}/daydream-src
