@@ -55,6 +55,10 @@ export const commandGuide = [
       ' ' +
       c.purpose,
   ),
+  '추가 PC 명령',
+  'daydream live     팀·캔버스 실시간 질문 조회, 개별·공통 답변과 보류',
+  'daydream isolate  인계된 사본의 일회성 격리 에이전트·셸 실행',
+  'daydream consult  PC에서 선택한 파일의 Gemini CLI·Antigravity 상담',
   '종료 코드',
   ...exits.map((description, i) => i + '  ' + description),
   '예전 daydream undo --recover는 실행하지 않습니다. 미완료 기록은 daydream recover <영수증 ID>로 확인하세요.',

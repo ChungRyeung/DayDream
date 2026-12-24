@@ -1,6 +1,8 @@
 import { defaultOllamaModel } from './graph.js'
+import { consultation, liveMetrics, confirmTeamAnswer, dependentChoices } from './consult.js'
 import { e, errorText, icon, label, providers, roleName, size, stamp, tone } from './ui.js'
 import { kindsKO, rolesKO } from './canvas-model.js'
+import { nodeState } from './canvas-stage.js'
 
 const presets = [
   ['plan', 'ollama', defaultOllamaModel],
@@ -9,6 +11,13 @@ const presets = [
   ['review', 'codex'],
 ]
 const kinds = {
+  answerRole:['질문 답변','chat'],
+  deferRole:['답변 보류','timer'],
+  meter: ['사용량 기준', 'timer'],
+  exchange:['추가 업무','layers'],
+  cancelExchange:['업무 취소','stop'],
+  consult: ['추가 질의', 'send'],
+  advice: ['동료 답변', 'chat'],
   send: ['전달', 'send'],
   reply: ['응답', 'chat'],
   check: ['검사', 'check'],
@@ -53,7 +62,7 @@ const preview = presets.map(([id, provider, model]) => ({
   model,
   state: 'preview',
 }))
-const sent = (x) => x.kind === 'send' || x.kind === 'check' || x.kind === 'transfer'
+const sent = (x) => ['send','check','transfer','consult'].includes(x.kind) || (x.kind==='instruct'&&!!x.parent)
 const isRecent = (at, now) => now - Date.parse(at) >= 0 && now - Date.parse(at) < 3000
 const liveKinds = [
   'queued',
@@ -77,7 +86,7 @@ function manualRoles(sessions) {
       : { ...p, state: 'unopened' }
   })
 }
-function runRoles(run, live) {
+function runRoles(run, live, allNodes) {
   if (!run) return preview
   if (!run.team)
     return [
@@ -97,6 +106,9 @@ function runRoles(run, live) {
   if (!own(roles, check) && (checked || graph?.nodes.some((n) => n.kind === 'Check'))) {
     const state = run.trace?.findLast((x) => x.id === check)?.state || (checked ? 'executed' : 'queued')
     roles[check] = { nodeRole: 'check', provider: '호스트', state }
+  }
+  if(allNodes)for(const n of graph?.nodes || []){
+    if(!own(roles,n.id))roles[n.id]={nodeRole:n.kind,provider:'호스트',state:nodeState(run,n)}
   }
   const ids = Object.keys(roles)
   // Group by planned dependency order. Do not infer order from node coordinates.
@@ -171,10 +183,12 @@ export function flowModel({
   sessions = [],
   transfers = [],
   manual = false,
+  allNodes = false,
   filter = '',
   now = Date.now(),
 }) {
-  const roles = manual ? manualRoles(sessions) : runRoles(run, live)
+  if(live?.runId && live.runId!==run?.id)live=null
+  const roles = manual ? manualRoles(sessions) : runRoles(run, live, allNodes)
   const names = namesFor(manual ? null : run, roles)
   const data = manual ? transfers : workflowEvents(run, live)
   const events = data.filter((x) => belongs(x, filter))
@@ -240,6 +254,7 @@ export function timelineRow(m, x) {
     .filter(Boolean)
     .join(' · ')
   const info = [
+    x.attempt && '시도 '+e(x.attempt.slice(0,8)),
     x.state && label(x.state),
     title && e(title),
     files.length ? e(files.length) + (x.kind === 'check' ? '개 테스트' : '개 파일 표시') : '',
@@ -247,7 +262,7 @@ export function timelineRow(m, x) {
   ].filter(Boolean)
   const head = `<span class="orch-glyph">${icon(symbol, 14)}</span><span class="orch-message"><span class="orch-route"><b title="${e(path)}">${e(path)}</b><small>${e(kind)}</small></span>${info.length ? `<span class="orch-info">${info.join(' · ')}</span>` : ''}${text ? `<span class="orch-preview">${e(text)}</span>` : ''}</span><time>${stamp(x.at)}</time>`
   const body = `${text ? `<p>${e(text)}</p>` : ''}${files.length ? `<ul>${files.map((f) => `<li>${icon('file', 12)} ${e(f)}</li>`).join('')}</ul>` : ''}`
-  return `<li class="orch-row" data-kind="${e(x.kind)}">${body ? `<details><summary>${head}</summary><div class="orch-body">${body}</div></details>` : `<div class="orch-flat">${head}</div>`}</li>`
+  return `<li class="orch-row" data-kind="${e(x.kind)}" data-event-role="${e(x.role)}" data-event-attempt="${e(x.attempt||'')}">${body ? `<details><summary>${head}</summary><div class="orch-body">${body}</div></details>` : `<div class="orch-flat">${head}</div>`}</li>`
 }
 const rowsKey = (x) => x.kind + '-' + x.seq + '-' + x.at + '-' + x.role
 const blank = (manual, hasRun, filtered) =>
@@ -265,6 +280,9 @@ export function availableTarget(roles, editable, role) {
     : ready.find((x) => x.role === role)?.id || ready[0]?.id || editable[0]
 }
 const reasons = {
+  USAGE_HOLD: '토큰 보류 기준에 도달했습니다. 기준을 높이거나 해제한 후 재개하세요.',
+  CONSULT_BUSY: '동료의 답변이 도착한 뒤 배정을 재개하세요.',
+  PROVIDER_BUSY: '같은 로컬 모델 제공사가 작업 중입니다.',
   STALE_LIVE_CONTROL: '다른 곳에서 지시나 배정 상태가 바뀌었습니다. 최신 상태를 확인하세요.',
   LIVE_CONTROL_DENIED: '이 실행은 PC에서 실시간 지시를 받을 수 없습니다.',
   LIVE_CONTROL_CLOSED: '실행이 종료되었습니다.',
@@ -275,9 +293,9 @@ const failure = (err) => own(reasons, err.message) || errorText(err.message)
 function scaffold() {
   return `<section class="orch-pane" aria-label="협업 흐름">
     <header class="orch-head"><h3>${icon('flow', 16)}협업 흐름</h3>
-      <div class="orch-source" role="group" aria-label="활동 출처"><button type="button" data-orch-channel="run">워크플로우</button><button type="button" data-orch-channel="cli">직접 CLI</button></div>
+      <div class="orch-source" role="group" aria-label="활동 출처"><button type="button" data-orch-channel="run">워크플로우</button><button type="button" data-orch-channel="cli">독립 CLI</button></div>
     </header>
-    <div class="orch-map"><div class="orch-status"></div><div class="orch-diagram"></div></div>
+    <div class="orch-map"><div class="orch-status"></div><div class="orch-diagram"></div><small class="orch-metrics"></small></div>
     <div class="orch-tools"><h4></h4><button type="button" data-orch-clear-filter hidden>전체 보기</button>
       <button type="button" data-orch-follow aria-pressed="true" title="최근 활동을 자동으로 표시합니다">${icon('history', 13)}최신 따라가기</button>
     </div>
@@ -286,18 +304,30 @@ function scaffold() {
     <div class="orch-controls" hidden>
       <div class="orch-action"><button type="button" data-orch-pause></button><button type="button" data-orch-compose aria-expanded="false">${icon('chat', 14)}다음 지시</button></div>
       <p class="orch-note"></p>
+      <div data-live-questions aria-live="polite"></div>
       <div class="orch-editor" hidden>
         <div class="orch-action"><select aria-label="다음 지시를 받을 대기 역할"></select><button type="button" data-orch-cancel>등록 취소</button></div>
         <p class="orch-pending"></p>
         <textarea aria-label="다음 호출에 전달할 지시" placeholder="다음 호출에 전달할 지시를 작성하세요" rows="2" maxlength="2048" spellcheck="false"></textarea>
         <div class="orch-action"><small>선택한 모델에 전송 · 비밀 정보 제외</small><button type="button" data-orch-submit class="primary">${icon('send', 14)}지시 등록</button></div>
       </div>
+      <details class="orch-consult" hidden></details>
+      <details class="orch-paid" hidden><summary>PC에서 유료 API 자문을 받아 로컬 역할에 예약</summary>
+        <p>PC 터미널에서 실행하세요. 매 전송마다 내용을 확인하고 비용에 동의해야 합니다. 예약 후 배정 재개 전까지 지시를 편집하거나 취소할 수 있습니다.</p>
+        <pre style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+      </details>
+      <details class="orch-meter"><summary>토큰 사용량에 따라 배정 보류</summary>
+        <p>이번 실행 구간의 보고된 입출력 합계가 기준에 도달하거나 사용량이 누락되면 다음 배정부터 멈춥니다. 진행 중인 호출은 계속됩니다.</p>
+        <div class="orch-action"><input type="number" data-token-limit min="1" max="100000000" step="1" aria-label="누적 토큰 기준" placeholder="누적 토큰">
+        <button type="button" data-meter-set>설정</button><button type="button" data-meter-off>해제</button></div>
+      </details>
     </div>
+    <details data-shared-rules hidden><summary></summary><ol></ol></details>
     <p class="orch-hint"></p>
   </section>`
 }
 
-export function createOrchestration({ root, get, post, toast, onEvents }) {
+export function createOrchestration({ root, get, post, toast, onEvents, pick, onUnavailable }) {
   root.innerHTML = scaffold()
   const $ = (s) => root.querySelector(s)
   const diagram = $('.orch-diagram'),
@@ -314,6 +344,7 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
   const warn = $('.orch-disconnected'),
     channels = [...root.querySelectorAll('[data-orch-channel]')]
   const drafts = new Map()
+  const showConsult = consultation($('.orch-consult'), act, draft, toast)
   let run = null,
     transfers = [],
     sessions = [],
@@ -392,21 +423,56 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
       $('.orch-pending').textContent = ''
       return
     }
-    const { editable, pending, paused, waiting } = live
+    const { editable, pending, paused, pausing, waiting } = live
+    const held = paused || pausing
+    const questions=$('[data-live-questions]')
+    const questionSet=(live.questions||[]).map(q=>[q.questionId,q.resumeUntil,...(q.options||[]).map(o=>o.digest)].join('/')).join('|')+String(!!live.sharedAllowed)
+    if(questions.dataset.ids!==questionSet){
+      const drafts=new Map([...questions.querySelectorAll('textarea')].map(el=>[el.dataset.id,el.value]))
+      questions.dataset.ids=questionSet
+      questions.innerHTML=(live.questions||[]).map(q=>`<article class="card">
+        <strong>${e(roleName(q.role))} · 답변 필요</strong><p>${e(q.question)}</p>
+        <label>같은 역할에 답변 · ${e(new Date(q.expiresAt).toLocaleTimeString())}까지
+          <textarea rows="2" data-id="${e(q.questionId)}" maxlength="1536">${e(drafts.get(q.questionId)||'')}</textarea></label>
+        <p class="note">같은 모델에 한 번 더 요청합니다. 나중에 답하려면 보류 후 재시도하세요.</p>
+        <button type="button" data-answer-role="${e(q.questionId)}">답변하고 계속</button>
+        ${q.resumeCodex?`<p>Codex 대화 연결 · ${e(new Date(Math.min(Date.parse(q.resumeUntil),Date.parse(q.expiresAt))).toLocaleTimeString())}까지</p>
+          <button type="button" data-resume-codex="${e(q.questionId)}">이 역할의 Codex 저장 대화 재개 및 답변 전송</button>
+          <button type="button" data-disconnect-codex="${e(q.questionId)}">저장 대화 연결 해제</button>`:''}
+        ${q.options?.length ? `<label>변경할 범위<select data-dependent-scope>${dependentChoices(q)}</select></label>
+          <button type="button" data-dependent-role="${e(q.questionId)}">선택한 범위만 변경…</button>` : ''}
+        ${live.sharedAllowed ? `<button type="button" data-share-role="${e(q.questionId)}">공통 규칙으로 변경…</button>` : ''}
+        <button type="button" data-defer-role="${e(q.questionId)}">보류</button></article>`).join('')
+    }
+    for(const b of questions.querySelectorAll('button')) b.disabled=busy||offline
     // Keep unsent drafts tied to their original provider even if the role
     // starts executing while the user is still typing.
     const missed = target && !editable.includes(target) && !!drafts.get(target)
     const disabled = offline || busy
-    pause.disabled = disabled || (!paused && !editable.length)
-    pause.innerHTML = paused ? icon('play', 14) + '배정 재개' : icon('pause', 14) + '다음 배정 일시정지'
-    pause.classList.toggle('primary', paused)
+    const token = $('[data-token-limit]')
+    const {tokenLimit,reason}=live.budget || {}
+    token.placeholder = tokenLimit ? tokenLimit.toLocaleString()+' 사용 중' : '누적 토큰'
+    $('.orch-meter summary').textContent = reason ? reason + ' · 기준 수정' :
+      tokenLimit ? '누적 '+tokenLimit.toLocaleString()+' 토큰에서 보류' : '토큰 사용량에 따라 배정 보류'
+    $('[data-meter-set]').disabled=disabled||live.consulting
+    $('[data-meter-off]').disabled=disabled||live.consulting||!tokenLimit
+    showConsult(live, m, disabled)
+    const paid=$('.orch-paid')
+    const destinations=paused&&!disabled?(live.adviceDestinations??[]):[]
+    paid.hidden=!destinations.length
+    paid.querySelector('pre').textContent=destinations.map(k=>'.\\daydream.cmd advise '+live.runId+' role:'+k).join('\n')
+    pause.disabled = disabled || live.consulting
+    pause.innerHTML = held ? icon('play', 14) + (pausing ? '정지 요청 해제' : '배정 재개') : icon('pause', 14) + '일시정지'
+    pause.classList.toggle('primary', held)
     compose.disabled = disabled || (!editable.length && !missed)
     editor.hidden = !opened || (!editable.length && !missed)
     compose.setAttribute('aria-expanded', String(!editor.hidden))
-    $('.orch-note').textContent = paused
+    $('.orch-note').textContent = pausing
+      ? '정지 중 · 실행이 끝나기를 기다리는 작업 '+live.draining.map(id=>m.names(id)||id).join(', ')
+      : paused
       ? waiting.length
-        ? '배정 보류 중 · ' + waiting.map(m.names).join(', ')
-        : '다음 모델 호출부터 멈춥니다. 진행 중인 호출은 계속됩니다.'
+        ? '일시정지 · 재개 대기 ' + waiting.map(id=>m.names(id)||id).join(', ')
+        : '새 모델 호출과 검사·훅 실행을 보류했습니다.'
       : editable.length
         ? '실행 중인 호출은 유지하고 다음 모델 호출부터 제어합니다.'
         : '현재 추가 지시를 받을 대기 역할이 없습니다.'
@@ -434,7 +500,7 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
   }
   function render() {
     if (closed) return
-    const m = flowModel({ run, live, sessions, transfers, filter, manual })
+    const m = flowModel({ run, live, sessions, transfers, filter, manual, allNodes:true })
     for (const b of channels)
       b.setAttribute('aria-pressed', String((b.dataset.orchChannel === 'cli') === manual))
     const connected = m.roles.filter((x) => x.state === 'open').length
@@ -442,8 +508,8 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
       ? '열린 CLI ' + connected + '개'
       : m.preview
         ? '기본 협업 구성'
-        : live?.paused
-          ? '다음 배정 보류 중'
+        : live?.revising ? '공통 지시 반영 중' : live?.pausing ? '정지 중' : live?.paused
+          ? '일시정지'
           : label(run.state)
     const extra = manual
       ? '사용자 직접 제어'
@@ -455,6 +521,13 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
             ? '실시간 기록'
             : '실행 기록'
     $('.orch-status').innerHTML = `<span>${state}</span><small>${extra}</small>`
+    $('.orch-metrics').textContent = manual ? '' : liveMetrics(run, live, m)
+    const shared=$('[data-shared-rules]')
+    const rules=manual ? [] : live?.sharedRules || []
+    shared.hidden=!rules.length
+    shared.querySelector('summary').textContent='공통 요구사항 · '+rules.length+'건'
+    const list=rules.map((text,i)=>`<li class="prose"><strong>v${i+1} · ${e(live.sharedScopes?.[i]?.join(', ')||'전체')}</strong><br>${e(text)}</li>`).join('')
+    if(shared.querySelector('ol').innerHTML!==list)shared.querySelector('ol').innerHTML=list
     const graph = flowDiagram(m)
     if (graph !== lastGraph) {
       const position = diagram.scrollLeft
@@ -501,6 +574,7 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
     } catch (err) {
       if (current === serial) {
         offline = true
+        onUnavailable?.(run?.id)
         warn.textContent = '실시간 기록 연결 실패 · ' + failure(err)
       }
     } finally {
@@ -510,9 +584,9 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
       }
     }
   }
-  async function act(action) {
+  async function act(action, fields = {}) {
     if (closed || busy || offline || !live?.controllable) return
-    const body = { revision: live.revision, action }
+    const body = { revision: live.revision, action, ...fields }
     if (action === 'instruct' || action === 'clear') {
       if (!live.editable.includes(target)) return
       body.role = target
@@ -535,6 +609,7 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
         input.value = ''
       }
       receive(next)
+      return true
     } catch (err) {
       if (current === serial) {
         commandError =
@@ -588,6 +663,8 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
       commandError = ''
       live = null
       drafts.clear()
+      $('[data-token-limit]').value=''
+      $('.orch-meter').open=false
       choose('')
       channel(!run && !!sessions.length)
       resetList()
@@ -599,18 +676,63 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
     if (run?.id !== id || run?.state !== state || hadTeam !== !!run?.team) void poll(true)
   }
   function click(event) {
+    const row=event.target.closest('[data-event-role]')
+    if(!manual && row?.dataset.eventRole && run){
+      const {eventRole:id,eventAttempt:attempt}=row.dataset
+      if(attempt && run.team?.roles[id] && run.team.roles[id].attemptId!==attempt){
+        toast('이전 시도의 기록입니다. 현재 호출로 개입 대상을 바꾸지 않았습니다.')
+        return
+      }
+      pick?.(run.id,id)
+    }
     const button = event.target.closest('button')
     if (!button || button.disabled) return
     const d = button.dataset
+    if(d.disconnectCodex){
+      const q=live?.questions?.find(x=>x.questionId===d.disconnectCodex&&x.resumeCodex)
+      if(!q||!window.confirm('이 질문에서 이전 대화를 재개할 권한을 해제합니다. Codex 자체 기록은 유지되며 답변은 새 시도로 보낼 수 있습니다. 계속할까요?'))return
+      button.disabled=true
+      return void post('/runs/'+live.runId+'/console',{action:'disconnectQuestion',role:q.role,attempt:q.attempt,questionId:q.questionId})
+        .then(()=>toast('이전 대화와의 연결을 해제했습니다.')).catch(err=>{button.disabled=false;toast(err.message)})
+    }
+    if(d.answerRole || d.shareRole || d.deferRole || d.dependentRole||d.resumeCodex){
+      const questionId=d.answerRole||d.shareRole||d.deferRole||d.dependentRole||d.resumeCodex
+      const q=live?.questions?.find(x=>x.questionId===questionId)
+      if(!q)return
+      const fields={role:q.role,attempt:q.attempt,questionId}
+      if(d.deferRole)return void act('deferRole',fields)
+      const textarea=button.closest('article').querySelector('textarea')
+      if(!textarea.value.trim())return textarea.focus()
+      const text=textarea.value.trim()
+      if(d.resumeCodex){
+        if(!q.resumeCodex)return toast('저장 대화를 재개할 수 없습니다.')
+        return void act('answerRole',{...fields,text,scope:'role',resumeCodex:true})
+      }
+      if(d.dependentRole) {
+        const audience=button.closest('article').querySelector('[data-dependent-scope]').value
+        const option=q.options?.find(o=>o.digest===audience)
+        if(!option||!confirmTeamAnswer(live,text,option))return
+        return void act('answerRole',{...fields,text,scope:'dependent',audience})
+      }
+      if(d.shareRole && !confirmTeamAnswer(live,text))return
+      return void act('answerRole',{...fields,text,scope:d.shareRole?'shared':'role'})
+    }
+    if ('meterOff' in d) return void act('meter',{limit:0})
+    if ('meterSet' in d) {
+      const token=$('[data-token-limit]')
+      if (!token.value || !token.reportValidity()) return token.focus()
+      return void act('meter',{limit:token.valueAsNumber})
+    }
     if (d.orchChannel) channel(d.orchChannel === 'cli')
     else if ('orchFilter' in d || 'orchClearFilter' in d) {
       filter = filter === d.orchFilter ? '' : d.orchFilter || ''
+      if(!manual && filter)pick?.(run?.id,filter)
       following(true)
     } else if (button === followButton) following(!follow)
     else if (button === compose) {
       opened = !opened
       if (opened && live?.editable.includes(filter)) choose(filter)
-    } else if (button === pause) return void act(live.paused ? 'resume' : 'pause')
+    } else if (button === pause) return void act(live.paused || live.pausing ? 'resume' : 'pause')
     else if (button === submit) return void act('instruct')
     else if (button === cancel) return void act('clear')
     else return
@@ -641,6 +763,17 @@ export function createOrchestration({ root, get, post, toast, onEvents }) {
   return {
     update,
     draft,
+    focusRole(id){
+      if(closed || manual || !run?.team)return
+      const next=Object.hasOwn(run.team.roles,id)||run.input.graph?.nodes.some(n=>n.id===id)?id:''
+      if(next!==filter){
+        filter=next
+        following(true)
+        render()
+        const tile=[...diagram.querySelectorAll('button')].find(b=>b.dataset.orchFilter===next)
+        if(tile)diagram.scrollLeft=tile.offsetLeft-diagram.clientWidth/2+tile.offsetWidth/2
+      }
+    },
     destroy() {
       closed = true
       serial++

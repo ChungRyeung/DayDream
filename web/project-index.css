@@ -1,0 +1,128 @@
+#modal:has(#pi-panel) {
+  width: min(780px, 95vw);
+}
+#modal:has(.dd-checkpoint-list) { width: min(740px, 95vw); }
+.dd-checkpoint-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  display: grid;
+  gap: 10px;
+}
+.dd-checkpoint-card {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+.dd-checkpoint-card p { margin: 0; }
+.dd-checkpoint-card small { color: var(--secondary); }
+.dd-checkpoint-card strong { color: var(--primary); }
+.dd-checkpoint-card .actions { justify-content: start; flex-wrap: wrap; gap: 5px; }
+.dd-checkpoint-card .actions:empty { display: none; }
+.dd-checkpoint-card ol { padding-inline-start: 20px; }
+.dd-checkpoint-card ol li + li { margin-top: 8px; }
+.dd-context-meter { display: block; width: 100%; }
+.dd-context-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#pi-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+#pi-panel p { margin: 0; }
+#pi-panel .pi-planner {
+  min-width:0;
+  border:1px solid var(--line);
+  padding:10px 12px;
+  border-radius:10px;
+}
+#pi-panel .pi-planner summary { cursor:pointer; font-weight:600; color:var(--secondary); }
+#pi-panel .pi-planner[open] > :not(summary):not(:empty) { margin-top:8px; }
+#pi-links, #pi-common, #pi-parts { max-height:180px; overflow:auto; }
+#pi-panel .pi-planner :is(#pi-links, #pi-common) label {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:5px 0;
+  cursor:pointer;
+  overflow-wrap:anywhere;
+}
+#pi-panel .pi-planner #pi-links small { display:block; font-size:11.5px; color:var(--secondary); }
+#pi-parts > div { display:flex; align-items:start; justify-content:space-between; gap:12px; padding:6px 0; }
+#pi-parts details { overflow-wrap:anywhere; min-width:0; }
+#pi-parts button { flex-shrink:0; }
+#pi-panel .pi-path { overflow-wrap: anywhere; color: var(--secondary); }
+#pi-panel .pi-search {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+#pi-panel .pi-search label { display: grid; gap: 5px; min-width: 0; }
+#pi-panel .pi-search input { width: 100%; }
+#pi-extra { border: 1px solid var(--line); padding: 10px 12px; border-radius: 10px; }
+#pi-extra summary { cursor: pointer; color: var(--secondary); font-weight: 600; }
+#pi-extra[open] .pi-search, #pi-extra[open] p { margin-top: 8px; }
+#pi-extra #pi-symbols:empty { margin: 0; }
+#pi-files {
+  border-block: 1px solid var(--line);
+  min-height: 70px;
+  max-height: min(32dvh, 360px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+#pi-files > p { padding: 20px 10px; }
+#pi-files .pi-entry {
+  display: flex;
+  align-items: center;
+  padding: 2px 6px;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+#pi-files .pi-entry:last-child { border-bottom: 0; }
+#pi-files .pi-entry:has(:checked) { background: color-mix(in srgb,var(--ok) 9%,transparent); }
+#pi-files .pi-entry:hover { background: var(--raised); }
+#pi-files .pi-entry label {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 2px;
+  gap: 10px;
+  cursor: pointer;
+}
+#pi-files .pi-entry b, #pi-files .pi-entry small { overflow-wrap: anywhere; }
+#pi-files .pi-entry small {
+  display: block;
+  font-size: 12px;
+  font-family: var(--mono);
+  color: var(--meta);
+}
+#pi-files .pi-info { font-size: 12px; color: var(--secondary); }
+#pi-files .pi-info.ask { color: var(--ask); }
+#pi-pages[hidden] { display: none; }
+#pi-panel .pi-budget { display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
+#pi-meter { width: 100%; accent-color: var(--ok); }
+@media (max-width: 550px) {
+  #pi-files .pi-entry label { grid-template-columns: auto minmax(0,1fr); gap: 2px 8px; }
+  #pi-files .pi-info { grid-column: 2; }
+  #pi-panel .pi-search { gap: 6px; }
+}
+#pi-policy details { padding: 8px 0; }
+#pi-policy pre, #pi-ref-found, #pi-overlay {
+  max-height: 240px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+#pi-policy [hidden] {display:none}
+#pi-policy :is(#pi-overlay,#pi-ref-found) label { display:flex; gap:8px; align-items:center; padding:5px; }
+#pi-profile-version { max-width: 8em; }
+#pi-policy input[type="checkbox"] { width: auto; flex-shrink: 0; }
+#pi-profile-report { padding: 8px; border: 1px solid currentColor; border-radius: 8px; }

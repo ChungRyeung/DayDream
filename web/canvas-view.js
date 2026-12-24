@@ -1,3 +1,16 @@
+import {mergeOpinions,reviewWave} from './review-merge.js'
+function mergePanel(graph,id,team){
+  const refs=graph.edges.filter(e=>e.to===id+'.items'&&e.from.endsWith('.findings')).map(e=>e.from.split('.')[0]).sort()
+  if(!refs.length)return ''
+  const roles=refs.map(k=>team?.roles?.[k]).filter(x=>x?.state==='completed')
+  const m=mergeOpinions(roles)
+  return '<section class="card"><b>검토 의견 '+roles.length+'/'+refs.length+'</b>'+
+    kv('고유 지적',m.items.length)+kv('합친 중복',m.duplicates)+
+    (m.disputedVerdicts.length?fold('같은 대상의 다른 판정',json(m.disputedVerdicts),true):'')+
+    (m.differentRequests.length?fold('같은 위치의 서로 다른 요청 · 충돌 여부 직접 확인',json(m.differentRequests),true):'')+
+    fold('지적별 근거·요청·담당자',json(m.items),true)+
+    '<p>서로 다른 판정은 유지합니다. 종합 담당은 필수 검토를 대신할 수 없습니다.</p></section>'
+}
 import {
   e,
   opt,
@@ -12,6 +25,8 @@ import {
   badge,
   providers,
   providerNotices,
+  paidHosts,
+  isPaid,
   compact,
   status,
   stamp,
@@ -30,6 +45,7 @@ import {
   attemptEvidence,
   branchPreview,
 } from './canvas-advanced.js'
+import { localScope } from './launch.js'
 import {
   analyze,
   compatible,
@@ -59,8 +75,9 @@ import {
   changes,
 } from './canvas-model.js'
 import { decision, checkInfo } from './views.js'
+import {costPreview} from './budget.js'
 import { diff } from './inspector.js'
-import { modelSelection, modelOptions, connectionMessage } from './launch.js'
+import { modelSelection, modelOptions, modelHints, catalogNote, connectionMessage,limitFields } from './launch.js'
 
 export const cb = (act, text, glyph = '', cls = 'tiny', attrs = '') =>
   button('cv', text, glyph, cls, `data-cv="${act}" ${attrs}`)
@@ -85,6 +102,10 @@ export const presets = {
     '세 AI 협업',
     `기본 구성 · Ollama (${defaultOllamaModel}) 계획 → Codex 구현 → Claude Code 테스트 작성 → 검사 → Codex 리뷰 → 직접 승인`,
   ],
+  'group-race':['두 팀의 구현과 테스트 비교','Codex와 Claude Code의 구현·테스트 역할을 서로 바꿔 두 후보를 만듭니다. 선택한 최종본은 Gemma가 리뷰합니다.'],
+  'merge-plans':['두 계획을 병합해 공동 구현','Gemma의 구현 계획과 위험 분석을 병합해 Codex와 Claude Code에게 전달합니다.'],
+  'merge-reviews':['두 리뷰 비교와 종합','Codex와 Claude Code가 최종본을 따로 검토하고 Ollama가 중복 지적과 이견을 종합합니다. 각 리뷰 판정은 승인에 그대로 반영됩니다.'],
+  'repair-team':['실패 분석과 재설계','로컬 모델이 첫 오류를 분석합니다. 필요할 때만 재설계하고 해당 작성자와 의존 작업을 최대 두 번 다시 실행합니다.'],
   'gemma-team': [
     'Gemma 로컬 협업',
     `Ollama (${defaultOllamaModel})가 계획부터 리뷰까지 처리하고 변경을 제안합니다. 휴대폰·자동화에 사용하려면 이 흐름을 저장하세요. 기기 공유를 막으려면 로컬 전용을 켜세요.`,
@@ -148,9 +169,10 @@ export function top(s) {
  ${cb('exit', 'DayDream', '', 'plain cv-exit', 'aria-label="집중 화면으로 이동"').replace('>DayDream', '>' + logo + '<span>DayDream</span>')}
  <span class="cv-sep">/</span>
  ${r ? `<b>${e(g.name)}</b>` : `<input data-cvf="name" data-global="true" aria-label="워크플로우 이름" value="${e(g.name)}" maxlength="120">`}
- <span class="cv-version">${version ? 'v' + e(version) : '초안'}${s.dirty && !r ? ' · 변경' : ''}</span>
+ <span class="cv-version">${r ? e(r.id?.slice(0,8)) : version ? 'v' + e(version) : '초안'}${s.dirty && !r ? ' · 변경' : ''}</span>
  </div>
  <div class="inline cv-top-actions">
+ ${s.docked?button('split-diff','변경','code','tiny')+button('split-log','기록·검사','check','tiny'):''}
  ${
    r
      ? badge(status(r)) +
@@ -158,6 +180,7 @@ export function top(s) {
          .filter(([, x]) => mayAnswer(r, x))
          .map(([id]) => cb('answer', id + ' 답변', 'send', 'primary tiny', attr('id', id)))
          .join('') +
+       cb('checkpoints', '체크포인트', 'history', 'tiny') +
        (mayRerun(r) ? cb('rerun', '부분 재실행', 'refresh', 'tiny') : '') +
        cb('fork', '복사해 편집', 'branch', 'tiny') +
        cb('exit', '실행 상세', 'next', 'primary tiny')
@@ -168,7 +191,8 @@ export function top(s) {
        cb('save', '저장', 'save', 'tiny') +
        cb('preview', s.rerun ? '재실행 검토' : '실행 검토', 'play', 'primary tiny')
  }
-  ${button('studio', '라이브 스튜디오', 'terminal', 'tiny')}
+  ${button('studio', r?.team ? 'CLI 분할' : '라이브 스튜디오', 'terminal', 'tiny')}
+  ${!r||s.graph.costPlan?cb('cost-plan',r?'비용 내역':s.graph.costPlan?'비용 계획 적용 중':'비용 계획','list','tiny'):''}
   ${button('skills', '스킬 관리', 'layers', 'tiny')}
   ${button('bots', '개인 봇', 'bot', 'tiny')}
   ${button('remote', '휴대폰 연결', 'phone', 'tiny')}
@@ -178,12 +202,13 @@ export function top(s) {
 }
 export function toolbar(s) {
   if (s.run)
-    return `<div class="inline">${icon('lock')} 실행 당시 배선 · 읽기 전용</div>
+    return `<div class="inline">${icon('lock')} 실행 당시 배선 · 읽기 전용${s.run.allowedActions?.includes('cancel')?Object.entries(s.run.team?.human??{}).filter(([,q])=>!q.answer&&Date.parse(q.expiresAt)>Date.now()).map(([id])=>cb('human-answer',id+' 답변','chat','primary tiny',attr('id',id))).join(''):''}</div>
  <div class="inline">${s.run.allowedActions?.includes('cancel') ? button('cancel', '중지', 'stop', 'tiny danger') : ''}${chip('layers', '호출 ' + (s.run.team?.calls || 0) + '회')}${cb('tab', '실행 내역', 'list', 'tiny', attr('tab', 'trace'))}</div>`
   return `<div class="inline cv-command">${cb('palette', '노드 추가', 'plus', 'cv-add tiny', 'aria-controls="cv-palette"')}
  ${cb('advanced', s.advanced ? '기본 노드' : '고급 노드', 'branch', 'tiny' + (s.advanced ? ' chosen' : ''), `aria-pressed="${!!s.advanced}"`)}
  <div class="cv-kinds">${(s.advanced ? advancedKinds : kinds).map((k) => cb('add', kindsKO[k], symbols[k], 'plain tiny', attr('kind', k) + ' draggable="true" title="' + k + ' · 클릭 또는 드래그"')).join('')}</div><i></i>${cb('subflows', '하위 흐름' + (s.group?.length ? ' · ' + s.group.length : ''), 'layers', 'tiny') + cb('automations', '자동화', 'timer', 'tiny')}</div>
  <div class="inline cv-command">
+ ${s.advanced?cb('add-acp','ACP 자문','chat','tiny')+cb('add-panel','다중 API 자문','layers','tiny'):''}
  ${ci('undo', '변경 취소 · Ctrl+Z', 'undo', off(!s.undo.length))}${ci('redo', '다시 실행 · Ctrl+Y', 'redo', off(!s.redo.length))}
  <i></i>${cb('arrange', '정렬', 'grid', 'plain tiny')}${cb('probe', '연결 확인', 'link', 'tiny') + cb('exit', '집중 화면', 'chat', 'plain tiny')}
  </div>`
@@ -300,7 +325,7 @@ export function connectionReport(s, all = false) {
     const last = p.lastReply
     return `<div class="card"><div class="row"><b>${e(providers[p.provider])}</b>
     ${available ? '<span class="ok">사용 가능</span>' : '<span class="ask">보류</span>'}</div>
-    ${p.version ? kv('버전', p.version) : ''}
+    ${p.version ? kv('버전', p.version) : ''}${catalogNote(p,models.length)}
     ${(p.reasons ?? []).map((code) => `<p class="note">${e(connectionMessage(code))}</p>`).join('')}
     ${last && (!graph.localOnly || last.localOnly) ? kv('마지막 응답', [last.model, last.kind, new Date(last.at).toLocaleString('ko-KR')].filter(Boolean).join(' · ')) : ''}
     ${models.length ? fold('모델 ' + models.length + '개', json(models), isLocal(p.provider)) : ''}</div>`
@@ -323,8 +348,8 @@ export function modelControls(s, n) {
   const profile = s.profiles?.find((p) => p.provider === c.provider)
   const selection = modelSelection(c, profile, s.graph.localOnly)
   const { issue, models } = selection
-  return `${models.length ? `<label>사용 가능한 모델<select id="cv-model-choice">${modelOptions(selection)}</select></label>` : ''}
- <div class="row"><span role="status" class="note ${!issue && profile ? 'ok' : 'ask'}">${issue ? e(connectionMessage(issue)) : profile ? '연결 가능' : '연결 미확인'}</span>${cb('probe', '모델 찾기', 'refresh')}</div>`
+  return `${models.length ? `<label>모델 선택<select id="cv-model-choice">${modelOptions(selection,profile)}</select></label>${catalogNote(profile,models.length)}` : modelHints(c.provider,profile).length ? '<p class="note">입력 후보는 예시입니다. 모델 찾기로 확인하세요.</p>' : ''}
+ <div class="row"><span role="status" class="note ${!issue && profile ? 'ok' : 'ask'}">${issue ? e(connectionMessage(issue)) : profile ? '연결 가능' : '연결 미확인'}</span>${cb('probe', '모델 찾기', 'refresh')}</div>${limitFields(c,profile)}`
 }
 function agentForm(s, n) {
   const c = n.config
@@ -332,6 +357,8 @@ function agentForm(s, n) {
   const writable = ['code', 'test'].includes(c.role),
     local = isLocal(c.provider)
   const allowed = ['codex', 'claude', 'gemini', 'ollama', 'lmstudio']
+  if(!s.graph.localOnly || isPaid(c.provider)) allowed.push(...Object.keys(paidHosts))
+  if(c.provider==='isolated'||s.graph.localOnly&&s.profiles?.some(p=>p.provider==='isolated'))allowed.push('isolated')
   const { models } = modelSelection(c, profile, s.graph.localOnly)
   return `${select('role', '역할', c, rolesKO)}
  <label>AI 연결<select data-cvf="provider">${allowed
@@ -343,12 +370,34 @@ function agentForm(s, n) {
    })
    .join('')}</select></label>
  ${field('model', local ? '로컬 모델 ID' : '모델', c.model, `maxlength="256" list="cv-models" placeholder="${local ? '서버의 모델 ID' : 'CLI 기본 모델'}"`)}
- <datalist id="cv-models">${models.map((x) => opt(x, x, c.model)).join('')}</datalist>
+ <datalist id="cv-models">${[...models,...modelHints(c.provider,profile)].map((x) => opt(x, x, c.model)).join('')}</datalist>
  <div id="cv-model-controls">${modelControls(s, n)}</div>
+ ${isPaid(c.provider)?`<p class="ask">PC 수동 호출 · ${e(paidHosts[c.provider])}. AC_DIRECT_API=1과 DAYDREAM_CANVAS_API=1, 본인의 공식 API 키가 필요합니다. 모든 담당자의 모델을 명시하고 비용 계획에서 이 노드의 단가와 출력 한도를 설정하세요. 각 요청 본문을 검토하고 동의할 때만 전송합니다.</p>`:''}
+ ${s.profiles?.length?cb('model-advice','모델 추천','spark','tiny wide'):''}
  ${writable ? flag('readOnly', '이 연결은 읽기 전용으로 제한', c) + '<p class="note">구현·테스트 담당은 변경안을 작성해야 합니다. 읽기 전용을 선택하면 실행이 차단됩니다. 읽기만 하려면 역할을 계획 또는 리뷰로 바꾸세요.</p>' : '<p class="note">계획과 리뷰 역할은 항상 읽기 전용입니다. 연결한 자료만 읽고 변경안을 작성하지 않습니다.</p>'}
  ${c.role === 'review' ? flag('required', '이 리뷰의 통과 필수', { required: c.required !== false }) : ''}
  ${writable && !c.readOnly ? area('paths', '수정할 경로 · 선택', c.paths) + `<p class="note">한 줄에 한 경로씩 입력하세요. 비워 두면 작업 폴더에 지정한 ${c.role === 'code' ? '코드' : '테스트'} 파일 전체를 수정할 수 있습니다.</p>` : ''}
+ ${c.role!=='review'?`<details ${c.readPaths?.length||c.sendPaths?.length?'open':''}><summary>읽기 및 모델 전송 범위</summary>
+ ${area('readPaths','읽기 허용 경로',c.readPaths||[])}
+ ${area('sendPaths','모델에 전달할 경로',c.sendPaths||[])}
+ <p class="note">작업 폴더에 담은 상대 경로를 한 줄에 하나씩 입력하세요. 빈 읽기 목록은 전체 선택, 빈 전송 목록은 읽기 범위를 따릅니다. 수정 대상은 전송 목록에 포함하세요.</p></details>`:''}
+ <details><summary>공유 설정과 개별 맥락</summary>
+ ${select('inheritance','설정 상속',{inheritance:c.inheritance||'inherit'},{inherit:'상속 후 개별 설정 추가',replace:'개별 설정만 사용',empty:'선택 자료 비우기'})}
+ ${Object.entries({contextMode:'맥락',skillsMode:'스킬',memoryIdsMode:'프로젝트 기억',hooksMode:'선택 훅'}).map(([k,name])=>
+    select(k,name,{[k]:c[k]||'default'},{default:'기본 규칙',inherit:'상속 후 추가',replace:'이 역할만',empty:'비우기'})).join('')}
+ ${select('modelMode','모델',{modelMode:c.modelMode||'replace'},{replace:'이 역할의 모델',inherit:'연결 설정에서 가져오기',empty:'제공자 기본 모델'})}
+ ${cb('settings-model','연결한 모델로 갱신','refresh','tiny')}
+ ${area('context','이 역할 전용 맥락',c.context||'',3,4096)}
+  <p class="note">프로젝트 → 레시피 → 연결 설정 → 역할 순서입니다. 기본 규칙은 위 설정 상속을 따릅니다. 선택 자료를 비우면 선택 훅 상속도 멈춥니다. 역할에 직접 지정한 훅은 선택 훅에서 비우기를 지정해야 빠집니다. 공유 설정의 필수 훅과 권한은 유지합니다. 로컬 모델은 ID가 필요합니다.</p></details>
+ ${writable?field('groupId','경쟁 후보 그룹 · 같은 이름끼리 통합',c.groupId||'','maxlength="32" placeholder="예: blue"'):''}
+ ${writable && c.groupId?number('groupAttempts','그룹 재시도 상한 · 전체 한도 이내',{groupAttempts:c.groupAttempts??3},0,3):''}
  ${area('instruction', '담당자에게 추가로 전달할 지시', c.instruction, 3)}
+ ${!s.run && s.graph.localOnly === false && s.graph.scope !== 'read_only' && !s.graph.localInference && !s.graph.automation && !s.graph.botId && !(s.group?.length > 1)
+    ? `<div class="row wrap">
+       ${cb('api-draft', '지시로 API 단일 초안 만들기', 'next', 'tiny')}
+       ${s.apiRefs?.get(s.graph)?.has(n.id) ? cb('api-reference', 'API 결과 참고', 'file', 'tiny') : ''}
+       </div><p class="note">별도 과금 · 그래프 밖에서 1회 실행 · 결과는 읽기 전용</p>`
+    : ''}
  ${cb('resources', '설치 스킬과 훅 선택', 'layers', 'tiny wide')}
  ${c.skills?.length ? kv('스킬', c.skills.join(', ')) : ''}${c.hooks?.length ? kv('훅', c.hooks.join(', ')) : ''}`
 }
@@ -363,24 +412,27 @@ function checkForm(s, n) {
   const compare = `${select('join', '후보 합류', { join }, joinsKO)}
   ${join === 'all_settled' ? number('minSuccess', '최소 성공 후보 수', c, 1, 40) : ''}
   <p class="note">${join === 'first_succeeded' ? '검사를 처음 통과한 후보로 고정합니다. 원본 적용은 직접 승인해야 합니다.' : join === 'all_succeeded' ? '참여한 모든 후보가 검사를 통과해야 선택할 수 있습니다.' : '모든 후보의 종료를 확인한 뒤 최소 성공 수를 채우면 승자를 선택합니다.'}</p>`
-  const integrate = `<p class="note">참여한 담당자가 모두 성공하면 변경을 합쳐 검사합니다. 반복 한도를 설정하려면 반복 수정 노드를 연결하세요.</p>
-    ${flag('requireTest', '테스트 담당의 새 사례 필수', c)}
+  const proof = `
     ${flag('redGreen', '실패 재현 후 통과 확인 · Red → Green', c)}
     ${
       c.redGreen
-        ? `${field('testId', '새 테스트 ID', c.testId, 'maxlength="300" placeholder="shipping once"')}
+        ? `<small>공통 형식 예시 — assert.equal(total(20, 4, 5), 85) · 기대값 85. pytest는 test_shipping_once 형식으로 이름을 짓고, pytest와 Vitest는 준비된 격리 이미지가 필요합니다.</small>${field('testId', '새 테스트 ID', c.testId, 'maxlength="300" placeholder="shipping once"')}
       ${area('assertion', '정확한 단언문', c.assertion, 2, 1024)}
+      ${field('testModule','새 테스트에서 가져올 모듈 · 선택한 기존 코드의 상대 경로',c.testModule||'','maxlength="512"')}
+      ${area('proofRows','파일별 사례 · 테스트 경로 | 테스트 ID | 단언 | 기대값 | 모듈',c.proofRows||'',5,4096)}
+      <p class="note">같은 파일을 여러 줄에 지정할 수 있습니다. 같은 경로와 ID로 단언을 여러 개 작성하면 각 단언을 독립 사례로 나눠 ID에 _1, _2를 붙입니다. 배열·객체는 assert.deepStrictEqual을 사용하세요.</p>
       ${field('expected', '기대값', c.expected, 'maxlength="256" placeholder="85"')}
-      <p class="note">기대값에는 숫자, 큰따옴표로 감싼 문자열, true, false, null 중 하나를 JSON 형식으로 넣으세요.</p>
-      <p class="note">테스트 담당은 기존 테스트 파일의 끝에 독립적인 사례 하나만 추가해야 합니다. 기존 내용은 그대로 유지하세요.</p>
+      <p class="note">기대값은 JSON으로 지정하세요. 기본 비교는 숫자, 문자열, true, false, null을 받습니다.</p>
+      <p class="note">파일별 사례가 없는 수정 경로에는 공통 단언을 적용합니다. 각 경로는 한 담당자에게 맡기세요. 새 테스트는 작업 폴더의 생성 목록과 테스트 담당의 수정 경로 양쪽에 지정하세요. 기준 테스트는 1개 이상, 새 파일 포함 최대 8개입니다.</p>
       <code class="cv-example">test('shipping once', () =&gt; assert.equal(total(20, 4, 5), 85))</code>
       <p class="note">기준본, 테스트만 추가한 실패, 구현을 합친 통과, 전체 회귀를 각각 검증합니다.</p>`
         : ''
     }`
   return `${select('mode', '후보 구성', c, { integrate: '하나로 통합', compete: '독립 후보 비교' })}
-  ${c.mode === 'compete' ? compare : integrate}
+  ${c.mode === 'compete' ? compare+flag('requireTest','모든 그룹에 새 테스트 필수',c)+'<p class="note">각 구현·테스트 역할에 같은 후보 그룹 ID를 지정하면 변경을 합칩니다. 비워 둔 구현 역할은 독립 후보입니다. 그룹별 재시도는 구성원 중 가장 낮은 한도를 따릅니다.</p>' : flag('requireTest','테스트 담당의 새 사례 필수',c)}
+  ${proof}
  <p class="note">구성을 전환하면 두 번째 담당의 역할과 수정 범위가 바뀔 수 있습니다.</p>
- <h3>후보 그룹</h3>${authors.map((n, i) => `<div class="row">${nbtn(n)}<span class="micro">${c.mode === 'compete' ? '후보 ' + (i + 1) : '통합'} · ${e(rolesKO[n.config.role])}</span></div>`).join('') || '<p class="note">변경안 포트를 연결하세요.</p>'}`
+ <h3>후보 그룹</h3>${authors.map((n) => `<div class="row">${nbtn(n)}<span class="micro">${c.mode === 'compete' ? '후보 ' + e(n.config.groupId||n.id) : '통합'} · ${e(rolesKO[n.config.role])}</span></div>`).join('') || '<p class="note">변경안 포트를 연결하세요.</p>'}`
 }
 function configuration(s, n) {
   const c = n.config
@@ -396,9 +448,18 @@ function configuration(s, n) {
       return (
         field('dir', '작업 폴더 절대 경로', c.dir, 'maxlength="2048"') +
         cb('project', '폴더 확인', 'folder') +
+        cb('settings-defaults','프로젝트·레시피 기본 설정','history')+
+        cb('settings-refresh','기본 설정 다시 반영','refresh')+
+        cb('project-index', '프로젝트 검색', 'file') +
         select('base', '기준', c, { current: '현재 저장본', commit: 'Git HEAD', selected: '선택한 저장본' }) +
         area('files', '코드 파일', c.files, 3, 32768) +
         area('tests', '테스트 파일', c.tests) +
+        '<details'+(c.create?.length||c.remove?.length||c.moves?.length?' open':'')+'><summary>파일 생성 · 삭제 · 이동</summary>'+
+        area('create','새로 만들 코드·테스트 파일',c.create||[],2,16384)+
+        '<p class="note">새 테스트 파일은 테스트 역할의 수정할 경로에도 지정하세요. 기존 기준 테스트를 하나 이상 선택해야 합니다. 새 회귀 테스트는 검사 노드에서 모듈을 지정하세요.</p>'+
+        area('remove','삭제할 기존 코드 파일',c.remove||[],2,16384)+
+        area('moves','이동 · src/old.ts → src/new.ts',c.moves||[],2,16512)+
+        '<p class="note">한 줄에 한 작업씩 입력하세요. 삭제·이동할 원본은 코드 파일 목록에도 넣으세요. 이동 전후 두 경로와 코드 생성·삭제 경로는 후보별로 구현 담당 한 명에게, 새 테스트 경로는 테스트 담당 한 명에게 배정하세요. 삭제와 이동은 호스트가 반영합니다. 바이너리·폴더 이동은 PC 파일 작업 화면을 이용하세요.</p></details>'+
         `<p class="note">폴더 아래 상대 경로를 한 줄에 하나씩 입력하세요. 선택한 파일은 배선에 따라 모델에 전달됩니다. 같은 작업 폴더에 연결해도 역할별 작업본은 분리됩니다.</p>`
       )
     case 'Agent':
@@ -417,13 +478,26 @@ function configuration(s, n) {
       return `${select('role', '다시 수정할 역할', c, repairKO)}
         ${number('limit', '추가 수정 횟수 · 0이면 꺼짐', c, 0, 3, false)}
         ${number('timeoutSec', '반복 제한 시간(초)', c, 1, 1800, false)}
-        <p class="note">반복 한도를 통합 검사의 반복 정책에 연결하세요. 최대 3회까지 허용하며 같은 변경과 오류가 반복되면 중단합니다.</p>
+        <p class="note">반복 한도를 검사의 반복 정책에 연결합니다. 최대 3회이며 같은 변경과 오류가 반복되면 중단합니다. 조건 노드로 후보 검사 → 실패 → 참 출력을 실패 분기에 연결할 수 있습니다.</p>
+        <p class="note">전용 로컬 계획 노드의 출력을 오류 분석에 연결하세요. 요청과 작업 폴더만 입력으로 연결합니다. 설계 문제를 다시 계획하려면 두 번째 로컬 계획 노드를 재설계에 연결하세요. 대상을 고를 수 없으면 자동 수정을 중단합니다.</p>
+        <p class="note">분석·재설계 출력이 자동 전달되는 대상은 같은 자료를 허용한 로컬 작성자로 한정됩니다. 조건·계획·반복 수정 노드를 같이 선택해 하위 흐름으로 저장할 수 있습니다.</p>
         <p class="note">새 후보도 검사 권한을 별도로 확인합니다. 현재 전체 호출 한도는 ${e(s.graph.maxCalls)}회입니다.</p>`
     case 'Human':
-      return `${area('question', '실행 전 질문', c.question, 3, 1024)}${area('choices', '선택지 · 한 줄에 하나씩', c.choices, 4, 3100)}
+      return `${area('question', '질문', c.question, 3, 1024)}${area('choices', '선택지 · 한 줄에 하나씩', c.choices, 4, 3100)}
+        ${flag('duringRun','PC 실행 중 연결된 경로에서 질문',c)}
+        ${select('advisor','PC에서 직접 자문 요청',{advisor:c.advisor||'off'},{off:'사용자 답변만',antigravity:'Antigravity · ACP',gemini:'Gemini CLI · 조직 계정',panel:'별도 승인한 유료 API · 최대 4회'})}
+        <p class="note">자문을 선택하면 실행 도중 이 노드에 PC 명령이 표시됩니다. 전송할 문구와 각 응답을 직접 확인하세요. 최종 답변만 연결된 노드에 전달됩니다.</p>
+        <p class="note">실행 중 질문은 15분간 기다립니다. 휴대폰에서 시작할 때는 실행 전에 선택합니다.</p>
         <p class="note">선택지를 비워두면 직접 입력합니다. 답변을 조건 분기 또는 담당자의 답변 입력에 연결하세요. 실행 승인은 별도입니다.</p>`
+    case 'Merge':
+      return '<p>요청·답변·계획·검토 의견을 둘 이상 연결하세요. 패치·후보·검사·최종본 리뷰는 병합 결과를 계획 역할의 참고 결과에 연결하고 요청과 작업 폴더를 지정하세요. 종합 담당의 출력선은 비워 둡니다. 원래 필수 리뷰는 각각 승인 노드에 연결하세요.</p>'
     case 'Settings':
-      return `${area('context', '공유할 맥락', c.context, 4, 4096)}
+      return `${cb('settings-versions','공유 설정 저장·불러오기','history','tiny wide')}
+        ${c.settingPin?kv('고정 버전','v'+c.settingPin.version)+cb('settings-unpin','연결 해제 · 값 유지','link','tiny')+'<p>수정 후에는 새 버전으로 저장하거나 연결을 해제하세요.</p>':''}
+        ${select('settingsLayer','적용 순서',{settingsLayer:c.settingsLayer||'linked'},{project:'1 · 프로젝트 기본',recipe:'2 · 레시피 기본',linked:'3 · 연결 설정'})}
+        ${field('modelDefault','기본 모델 · 제공자=모델 ID',c.modelDefault||'','maxlength="160" placeholder="ollama=gemma4"')}
+        ${flag('optionalHooks','이 설정의 훅은 역할에서 제외 가능',c)}
+      ${area('context', '공유할 맥락', c.context, 4, 4096)}
         ${cb('memories', '프로젝트 기억 · ' + (c.memoryIds?.length || 0) + '개', 'history', 'tiny wide')}
         ${cb('resources', '설치 스킬과 훅 선택', 'layers', 'tiny wide')}
         ${area('skills', '스킬 이름 또는 ID · 한 줄에 하나씩', c.skills)}
@@ -453,14 +527,29 @@ function runNode(s, n) {
  }
  ${r.input.automation?.botId ? '<p class="note">봇이 시작한 실행입니다. 개인 봇에서 원래 규칙과 권한을 확인하고 실행하세요.</p>' : ''}
  ${mayRerun(r) ? cb('rerun', '이 노드부터 다시 실행', 'refresh', 'tiny wide', attr('id', n.id)) : ''}
+ ${reviewWave(s.graph,n.id)?'<p>검토 종합 담당 · '+['','작성자 수정 후','후보 선택과 검사 후','최종본 검토 후'][reviewWave(s.graph,n.id)]+' · 독립 승인 권한 없음</p>':''}
+ ${n.kind==='Merge'?mergePanel(s.graph,n.id,r.team):''}
+ ${x ? cb('checkpoint-context', '컨텍스트와 사용량', 'history', 'tiny wide', attr('id', n.id)) : ''}
  ${attemptEvidence(r, n)}
+ ${r.allowedActions?.includes('canvas_comment')&&(r.team.comments.some(c=>!c.stale)||r.team.reviews.some(v=>v.verdict==='changes_requested'))?cb('corrections','작성자별 수정 요청','refresh','tiny wide'):''}
+ ${n.kind==='Merge'?s.graph.edges.filter(l=>l.to===n.id+'.items').map(l=>l.from).sort().map(from=>{
+    const [id,key]=from.split('.'),source=r.team?.roles[id]
+    const text=key==='request'?r.input.goal:key==='answer'?r.team?.human?.[id]?.answer??r.input.answers?.[id]:source?.summary
+    return `<section class="card"><b>${e(from)}</b><p>${e(text||'결과 대기')}</p>${source?.findings?.length?fold('검토 의견',e(JSON.stringify(source.findings,null,2))):''}</section>`
+ }).join(''):''}
  ${x ? kv('호출', x.actualModel || x.model || x.provider) + kv('시도 ID', x.attemptId, true) + kv('시간', x.elapsedMs == null ? '대기' : (x.elapsedMs / 1000).toFixed(1) + '초') : ''}
  ${x?.summary ? `<p>${e(x.summary)}</p>` : ''}
  ${x?.reason ? `<p class="${x.state === 'skipped' ? 'note' : 'bad'}">${e(errorText(x.reason))}</p>` : ''}
  ${n.kind === 'Human' && r.input.answers?.[n.id] ? kv('입력한 답변', r.input.answers[n.id]) : ''}
+ ${n.kind==='Human'&&r.team?.human?.[n.id]?kv(n.config.question,r.team.human[n.id].answer??'답변 대기'):''}
+ ${n.kind==='Human'&&n.config.advisor==='gemini'&&r.team?.human?.[n.id]&&!r.team.human[n.id].answer?
+    cb('gemini-consult','Gemini CLI 자문 열기 · 이어서 질문','chat','tiny','data-id="'+e(n.id)+'"'):''}
+ ${n.config.advisor&&n.config.advisor!=='off'&&r.team?.human?.[n.id]&&!r.team.human[n.id].answer?
+  '<section class="card"><b>PC 터미널에서 자문 요청</b><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+
+    e('.\\daydream.cmd advise '+r.id+' '+n.id)+'</pre><p class="note">15분 안에 최종 답변을 선택하세요. 자문을 건너뛰고 직접 답할 수도 있습니다.</p></section>':''}
  ${n.kind === 'Check' && r.team.winner ? kv('첫 통과 후보', r.team.winner) : ''}
  ${['Check', 'Retry'].includes(n.kind) ? (r.team?.rounds || []).map((round, i) => fold('이전 후보 ' + (i + 1), checkInfo(round.check) + (round.patch ? fold('검사한 변경', diff(round.patch)) : ''))).join('') : ''}
- ${x?.patch ? fold('실제 변경', diff(x.patch), true) : ''}
+ ${x?.patch ? fold(s.graph.stopAt&&!ofKind(s.graph,'Check')?'역할별 변경안 · 후보 검사 전':'실제 변경', diff(x.patch), true) : ''}
  ${x?.findings?.length ? fold('리뷰 의견', json(x.findings), true) : ''}
  ${
    n.kind === 'Check'
@@ -482,12 +571,20 @@ function nodePanel(s) {
   const g = s.graph,
     n = find(g, s.selected)
   let html = nodeList(g, s.selected)
+  if(g.stopAt){
+    html+=kv('선택 출력',g.stopAt+' · 승인과 적용 없음')
+    if(!s.run)html+=cb('release-output','출력 제한 해제 · 초안 계속 편집','plus','tiny wide')+
+      '<p class="note">제외한 노드는 복원되지 않습니다. 실행 전 필수 노드와 연결을 채우세요.</p>'
+  }
   if (!n) return html + overview(s)
   if (s.run) return html + runNode(s, n)
   return (
     html +
     `<div class="row"><b class="inline">${icon(symbols[n.kind])}${e(kindsKO[n.kind])} <small class="micro">${e(n.kind)}</small></b>
  <div class="inline">${ci('duplicate', '노드 복제 · Ctrl+D', 'copy')}${ci('remove', '노드 삭제 · Delete', 'trash')}</div></div>
+ ${['Agent','Check','Merge','Approval','Apply'].includes(n.kind)?
+  cb('run-to',n.kind==='Approval'?'승인 직전까지 실행':'이 출력까지 실행','play','tiny wide',attr('id',n.id))+
+  '<p class="note">이 노드와 연결된 선행 노드만 새로 실행합니다. '+(n.kind==='Apply'?'원본 변경에는 승인이 필요합니다.':'승인과 적용은 제외합니다.')+'</p>':''}
  ${field('label', '표시 이름', n.label, 'maxlength="120"')}
  <div id="cv-node-issues">${nodeIssues(s)}</div>
  ${configuration(s, n)}
@@ -579,6 +676,9 @@ function changedFields(before, after) {
   const config = {
     dir: '작업 폴더',
     files: '코드 파일',
+    create: '새 파일',
+    remove: '삭제할 파일',
+    moves: '이동할 파일',
     tests: '테스트 파일',
     base: '기준',
     goal: '작업 지시',
@@ -586,12 +686,32 @@ function changedFields(before, after) {
     role: '역할',
     provider: '연결',
     model: '모델',
+    modelMode: '모델 선택 방식',
+    effort: '추론 강도',
+    outputTokens: '출력 한도',
+    localSteps: '로컬 도구 단계',
+    localCheck: '로컬 검사',
+    localDetail: '로컬 상세 결과',
     readOnly: '읽기 전용 제한',
     instruction: '추가 지시',
     required: '필수 검토',
     skills: '스킬',
     hooks: '훅',
     paths: '허용 경로',
+    readPaths: '읽기 범위',
+    sendPaths: '전송 범위',
+    groupId: '경쟁 후보 그룹',
+    groupAttempts: '그룹 재시도 한도',
+    inheritance: '설정 상속',
+    contextMode: '맥락 상속',
+    skillsMode: '스킬 상속',
+    memoryIdsMode: '기억 상속',
+    hooksMode: '선택 훅 상속',
+    optionalHooks: '훅 제외 허용',
+    modelDefault: '공유 기본 모델',
+    settingsLayer: '적용 순서',
+    settingPin: '공유 설정 버전',
+    autoDefault: '기본 설정 연결',
     mode: '후보 구성',
     minSuccess: '최소 성공 수',
     requireTest: '테스트 작성 필수',
@@ -609,14 +729,17 @@ function changedFields(before, after) {
     testId: '새 테스트',
     assertion: '단언',
     expected: '기대값',
+    proofRows: '파일별 회귀 조건',
+    testModule: '새 테스트 모듈',
   }
   function compare(a, b, names, prefix = '') {
     const show = (x) =>
-      (Array.isArray(x) ? x.join(', ') : x === true ? '예' : x === false ? '아니요' : x) || '없음'
+      Array.isArray(x) ? x.join(', ') || '없음' : x === true ? '예' : x === false ? '아니요' :
+        x?.version ? 'v' + x.version : x === 0 ? '0' : x || '없음'
     for (const [key, label] of Object.entries(names)) {
       if (JSON.stringify(a[key]) === JSON.stringify(b[key])) continue
       const detail = prefix + label
-      if (['goal', 'instruction', 'context', 'memoryIds'].includes(key)) {
+      if (['goal', 'instruction', 'context', 'memoryIds', 'proofRows', 'assertion', 'expected'].includes(key)) {
         lines.push(detail + ' 변경')
         continue
       }
@@ -673,7 +796,7 @@ export function traceView(r) {
 export function details(s) {
   if (s.tab === 'trace' && s.run) {
     const r = s.run
-    return `${decision(r, true)}${cb('exit', '집중 화면에서 자세히 보기', 'next', 'tiny wide')}<h3>실제 실행 순서</h3>${traceView(r)}
+    return `${decision(r, true)}${cb('checkpoints', '노드별 체크포인트', 'history', 'tiny wide')}${cb('exit', '집중 화면에서 자세히 보기', 'next', 'tiny wide')}<h3>실제 실행 순서</h3>${traceView(r)}
  ${fold('예상 순서', sequence(s.graph, s.analysis))}${fold('호스트 단계', json(s.analysis.internal))}`
   }
   if (s.tab === 'links') return links(s)
@@ -711,12 +834,19 @@ export function preview(g, plan, s, answers) {
     ws = ofKind(g, 'Workspace'),
     input = ofKind(g, 'Input')
   return `<h3>${e(g.name)} · ${scopeKO[g.scope]}</h3><p>${e(input.config.goal)}</p>
+ ${g.stopAt?'<p class="ask">'+e(g.stopAt)+'에서 종료 · 승인·적용 없음'+(!ofKind(g,'Check')?' · 후보 조립과 후보 검사 없음':'')+'</p>':''}
  ${kv('작업 폴더', ws.config.dir, true)}${kv('기준', ws.config.base + ' · ' + plan.baseHash, true)}
+ ${ws.config.create?.length ? kv('새 파일',ws.config.create.join(' · ')):''}
+ ${ws.config.remove?.length ? kv('삭제할 파일',ws.config.remove.join(' · ')):''}
+ ${ws.config.moves?.length ? kv('이동할 파일',ws.config.moves.join(' · ')):''}
+ ${costPreview(g,current)}
+ ${plan.hostPlan ? fold('호스트 기본 계획 v'+plan.hostPlan.version+' · 모델 호출 0회',json(plan.hostPlan)) : ''}
  <p>${counts({ ...plan, plannedCalls: current?.length ?? plan.plannedCalls })} · 동시 호출 최대 ${g.maxParallel}개</p>
  <p class="note">${e(route(g, a))}</p>
  ${g.nodes.some((n) => n.kind === 'Condition' || n.kind === 'Retry') ? `<p class="note">호출 예정 수는 현재 확인된 분기를 반영합니다. 실행 중 판정과 재시도에 따라 달라집니다. 전체 호출 한도는 ${g.maxCalls}회입니다.</p>` : ''}
  ${replayPlan(s, plan, routing)}${controlSummary(g, answers, routing)}
  ${s.last ? fold('직전 변경의 영향', changeSummary(s.last, g)) : ''}
+ ${plan.roles.some(r=>isPaid(r.provider))?'<p class="ask">별도 과금 API가 포함돼 있습니다. 배선에 따라 다른 담당자에게 입력·결과가 전달될 수 있습니다. 아래 모델과 전달 범위를 확인하세요. 실행 중 각 유료 호출 직전에 PC에서 다시 동의를 받습니다.</p>':''}
  ${providerNotices(plan.roles.filter((r) => !routing.skipped.has(r.id) && !plan.reuse?.includes(r.id) && !r.reason))}
  <h3>수신자와 전송 자료</h3>
  ${routing.skipped.size ? '<p class="note">건너뛰는 담당자에게는 입력을 보내지 않습니다.</p>' : ''}
@@ -727,13 +857,22 @@ export function preview(g, plan, s, answers) {
      return `<div class="review-route"><b>${e(title(n))} · ${e(providers[r.provider])} · ${e(r.model || '기본 모델')}</b>
  ${routing.skipped.has(r.id) ? badge('skipped') : plan.reuse?.includes(r.id) ? badge('reused') : routing.chosen.has(r.id) ? chip('branch', '선택한 경로') : ''}
  ${r.reason ? `<p class="ask">${e(errorText(r.reason))}</p>` : ''}
- ${kv('입력 파일', r.files?.join(' · ') || '없음')}${kv(
+ ${c.groupId?kv('후보 그룹',c.groupId):''}
+ ${r.settingsSources?.length?kv('설정 적용 순서',r.settingsSources.map(([id,layer])=>id+' ('+layer+')').join(' → ')+' → '+(c.inheritance||'inherit')):''}
+ ${r.settingOrigins?fold('항목별 최종 출처',json(r.settingOrigins),true):''}
+ ${c.readPaths?.length?kv('읽기 허용 범위',c.readPaths.join(' · ')):''}
+ ${c.sendPaths?.length?kv('모델 전송 범위',c.sendPaths.join(' · ')):''}
+ ${routing.skipped.has(r.id)||plan.reuse?.includes(r.id)?'':localScope(r.localBounds)}
+ ${kv('입력·출력 최대 범위', r.files?.join(' · ') || '없음')}
+ ${r.writePaths?.length?kv('변경 허용 경로',r.writePaths.join(' · ')):''}${kv(
    '입력 배선',
    g.edges
      .filter((l) => nodeId(l.to) === r.id)
      .map((l) => l.from)
      .join(' · '),
  )}
+ ${c.effort?kv('추론 강도',c.effort):''}${c.outputTokens?kv('최대 출력',c.outputTokens+'토큰'):''}
+ ${c.localSteps?kv('로컬 추가 작업','시도당 최대 '+c.localSteps+'회 · 추가 읽기'+(c.localCheck?' · 개별 승인 후 중간 검사와 재수정':'')+(c.localDetail?' · 실패 분류와 위치 전달':'')):''}
  ${kv('연결 권한', c.readOnly || ['plan', 'review'].includes(c.role) ? '읽기 전용' : '지정된 작업본에 변경안 작성')}
  ${c.role === 'review' ? kv('검토 대상', r.target || g.edges.find((l) => l.to === r.id + '.target')?.from || '미지정') + kv('리뷰 조건', c.required === false ? '참고 리뷰' : '리뷰 통과 필수') : ''}
  ${r.writePaths?.length && !c.readOnly ? kv('변경 허용', r.writePaths.join(' · ')) : ''}

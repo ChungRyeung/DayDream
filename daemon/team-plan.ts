@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { hostPlan } from './host-plan.ts'
+import { requireDependencies } from './change-dependencies.ts'
 import { relative } from 'node:path'
 import {
   Problem,
@@ -10,16 +12,18 @@ import {
   type Retry,
   type Role,
   type Prepare,
-  type lineComment,
+  type canvasLineComment,
 } from '../shared/contracts.ts'
 import { hashBody, sha } from '../shared/local.ts'
 import { approvedPath, collectSelection } from './workspace.ts'
 import { isLocal, resolveRoute } from './providers.ts'
-import { requireLocalInput, requiresLocalInference } from './provider-policy.ts'
+import {localBounds} from './local-models.ts'
+import { requireLocalInput, requiresLocalInference, requireVerifiedLocal } from './provider-policy.ts'
 import { resolveResources } from './resources.ts'
 import { selectionFor } from './sessions.ts'
 import type { Store } from './store.ts'
 import { sealCheck, sealRole } from './team-evidence.ts'
+import { testRunner } from '../web/graph.js'
 
 export function ensure(ok: unknown, code: string, status = 409): asserts ok {
   if (!ok) throw new Problem(status, code)
@@ -45,6 +49,24 @@ export async function binding(
   store?: Store,
 ) {
   const { profile, route } = await resolveRoute({ ...input, ...role }, simulate)
+  if (role.localSteps && !simulate) requireVerifiedLocal(profile,role.model)
+  if (role.effort)
+    ensure(
+      (role.provider === 'codex' || role.provider === 'claude') &&
+        !!role.model &&
+        (simulate || profile.efforts?.[role.model]?.includes(role.effort)),
+      'UNSUPPORTED_EFFORT',
+    )
+  if (role.outputTokens !== undefined)
+    ensure(
+      isLocal(role.provider) &&
+        Number.isInteger(role.outputTokens) &&
+        role.outputTokens >= 256 &&
+        role.outputTokens <= 4096,
+      'UNSUPPORTED_OUTPUT_LIMIT',
+    )
+  if (role.effort || role.outputTokens)
+    route.identity = hashBody([route.identity, role.effort, role.outputTokens])
   const resources = await resolveResources(
     input.dir,
     role.provider,
@@ -81,11 +103,8 @@ export function checkRecipe(input: RunInput) {
   if (recipe === 'plan-and-code' || recipe === 'local-to-review')
     ensure(isLocal(team.roles.plan!.provider), 'LOCAL_PLANNER_REQUIRED', 400)
   ensure(input.files.length > 0, 'FILE_REQUIRED', 400)
-  const test = /\.(?:test|spec)\.[cm]?[jt]s$/i
   ensure(
-    ![...input.files, ...(input.create ?? []), ...(input.moves?.map((m) => m.to) ?? [])].some((p) =>
-      test.test(p),
-    ),
+    ![...input.files, ...(input.create ?? []), ...(input.moves?.map((m) => m.to) ?? [])].some(testRunner),
     'TEST_ROLE_REQUIRED',
     400,
   )
@@ -126,9 +145,15 @@ export async function teamPlan(
   ensure(!relative(input.dir, preview.root) && input.expectedHash === preview.baseHash, 'BASE_CHANGED')
   ensure(!files.some((f) => looksSecret(f.content)), 'SECRET_DETECTED', 400)
   const choices: Record<string, Binding> = {}
-  const users: Record<string, Role> = opts.roles
+  const users = opts.roles
+  if(input.costPlan){
+    ensure(input.costPlan.rates.length===Object.keys(users).length &&
+      Object.entries(users).every(([id,r])=>input.costPlan!.rates.some(row=>
+        row.id===id && r.provider===row.provider && r.model===row.model)), 'COST_PLAN_CHANGED',409)
+  }
   if (parent && retry) {
     ensure(store, 'MISSING_EVIDENCE_STORE')
+    ensure(!parent.team?.instructionHash, 'SHARED_RULE_REPLAN_REQUIRED')
     for (const id of Object.keys(users)) {
       const previous = parent.team!.roles[id]
       // Retrying an author includes their old patch and inline comments as
@@ -153,10 +178,43 @@ export async function teamPlan(
     }
   }
   const paths = files.map((f) => f.path)
+  const delivery = new Map<string, string[]>()
+  for (const [id, r] of Object.entries(users)) {
+    if (!r.readPaths && !r.sendPaths && !r.writePaths) {
+      delivery.set(id, paths)
+      continue
+    }
+    ensure(!reviewRoles.includes(id) && !input.create?.length && !input.moves?.length && !input.remove?.length, 'OUT_OF_SCOPE', 400)
+    const read = r.readPaths ?? paths
+    const send = r.sendPaths ?? read
+    const inside = (subset: string[], outer: string[]) =>
+      new Set(subset).size === subset.length && subset.every(p => outer.includes(p))
+    ensure(inside(read, paths) && inside(send, read), 'OUT_OF_SCOPE', 400)
+    if (id === 'plan') ensure(!r.writePaths, 'OUT_OF_SCOPE', 400)
+    else {
+      const allowed = id === 'test' ? input.tests : input.files
+      const edits = r.writePaths ?? allowed
+      ensure(edits.length && inside(edits, allowed) && inside(edits, send), 'OUT_OF_SCOPE', 400)
+    }
+    delivery.set(id, paths.filter(p => send.includes(p)))
+  }
+  for(const [id,r] of Object.entries(users)){
+    if(!r.localSteps&&!r.localCheck&&!r.localDetail)continue
+    ensure(!!r.localSteps&&isLocal(r.provider)&&!!r.model&&['code','test','A','B'].includes(id)&&
+      !requiresLocalInference(input)&&
+      (!r.localDetail||r.localCheck),'LOCAL_TOOLS_PC_REQUIRED',403)
+    ensure(!r.localCheck||(input.tests.length>0&&input.tests.every(path=>delivery.get(id)?.includes(approvedPath(path)))),
+      'LOCAL_OUT_OF_SCOPE',403)
+  }
+  const planner = delivery.get('plan')
+  if (planner) for (const [id, sent] of delivery) {
+    if (id !== 'plan' && !reviewRoles.includes(id))
+      ensure(planner.every(p => sent.includes(p)), 'OUT_OF_SCOPE', 400)
+  }
   const unique = new Map<string, Promise<Binding>>()
   const entries = await Promise.all(
     Object.entries(users).map(async ([id, r]) => {
-      const plan = { ...r, id, files: paths, required: r.required !== false }
+      const plan = { ...r, id, files: delivery.get(id)!, required: r.required !== false }
       // A retry cannot silently revive a failed or cancelled competing author.
       if (
         parent &&
@@ -179,11 +237,16 @@ export async function teamPlan(
             prev.identity === b.route.identity && prev.resourceHash === b.resources.fingerprint,
             'RESOURCE_CHANGED',
           )
-        const readOnly = id === 'test' ? input.files : ['code', 'A', 'B'].includes(id) ? input.tests : paths
+        const writable = r.writePaths ?? (id === 'test' ? input.tests : ['code', 'A', 'B'].includes(id) ? input.files : [])
+        const readOnly = plan.files.filter(p => !writable.includes(p))
         return {
           ...plan,
           identity: b.route.identity,
           profile: b.route.profile,
+          localBounds:localBounds(b.profile,plan,files),
+          ...(b.profile.nativeSession && b.profile.nativeStamp && plan.model && !input.localOnly &&
+            !parent && !requiresLocalInference(input) && ['plan','code','test','A','B'].includes(id)
+            ? {nativeStamp:b.profile.nativeStamp} : {}),
           version: b.route.version,
           resourceHash: b.resources.fingerprint,
           readOnly,
@@ -246,6 +309,7 @@ export async function teamPlan(
     : undefined
   const details = {
     feedback,
+    hostPlan:hostPlan(input,entries,store,parent?.hostPlans?.at(-1)),
     recipe: input.recipe,
     goal: input.goal,
     scope: input.scope,
@@ -257,6 +321,7 @@ export async function teamPlan(
     operations: { create: input.create, moves: input.moves, remove: input.remove },
     localOnly: !!input.localOnly,
     estimatedCalls: available,
+    costPlan:input.costPlan,
     maxCalls: opts.maxCalls ?? 12,
     timeoutSec: opts.timeoutSec ?? 120,
     minSuccess: opts.minSuccess ?? 1,
@@ -266,7 +331,7 @@ export async function teamPlan(
     memo: retry?.memo,
     lineComments: comments,
     transfer:
-      '선택한 코드와 테스트 전문을 각 역할에 전달합니다. 계획과 변경 결과, 검사 근거는 후속 역할에 전달됩니다. 최종본의 추가 사용자 변경은 별도 확인합니다.',
+      '역할별 전송 목록에 포함된 파일을 전달합니다. 독립 검토자는 검토 대상 전체를 받습니다. 계획 담당의 범위가 좁으면 최종 종합에는 허용 파일과 검토 판정·발견 건수만 전달합니다. 최종본의 추가 사용자 변경은 별도 확인합니다.',
   }
   const planHash = hashBody([
     { ...input, planHash: undefined },
@@ -340,7 +405,7 @@ export function newTeam(plan: TeamPlan): Team {
   }
 }
 
-export function choice(run: Run, body: Prepare) {
+export function choiceTarget(run: Run, body: Prepare) {
   const t = run.team
   ensure(
     t &&
@@ -360,15 +425,16 @@ export function choice(run: Run, body: Prepare) {
     body.groupIds ??
     (!body.allGroups && candidate.id === t.selected ? t.selectedGroups : undefined) ??
     candidate.groups.map((g) => g.id)
+  return { candidate, groupIds }
+}
+export function choice(run: Run, body: Prepare) {
+  const { candidate, groupIds } = choiceTarget(run, body)
   ensure(
     new Set(groupIds).size === groupIds.length &&
       groupIds.every((id) => candidate.groups.some((g) => g.id === id)),
     'STALE_GROUP',
   )
-  ensure(
-    candidate.groups.every((g) => !g.required || groupIds.includes(g.id)),
-    'DEPENDENCY_REQUIRED',
-  )
+  requireDependencies(candidate.groups, groupIds)
   ensure(
     candidate.groups.some(
       (g) => groupIds.includes(g.id) && g.paths.some((p) => !run.input.tests.map(approvedPath).includes(p)),
@@ -402,16 +468,33 @@ export function retryRequest(run: Run, body: Retry) {
       body.assignment.required === undefined || body.assignment.required === role.required,
       'POLICY_CHANGED',
     )
-    input.team!.roles[body.role] = { ...body.assignment, required: role.required }
+    const original = input.team!.roles[body.role]!
+    const next = body.assignment
+    const effort = next.effort ?? original.effort
+    const outputTokens = next.outputTokens ?? original.outputTokens
+    // A remote or older client may send just the new model. Never interpret
+    // missing policy fields as permission to drop existing hooks or limits.
+    ensure(!effort || ['codex','claude'].includes(next.provider), 'UNSUPPORTED_EFFORT', 409)
+    ensure(!outputTokens || isLocal(next.provider), 'UNSUPPORTED_OUTPUT_LIMIT', 409)
+    if (original.hooks?.length)
+      ensure(!next.hooks || hashBody(original.hooks) === hashBody(next.hooks), 'POLICY_CHANGED', 409)
+    input.team!.roles[body.role] = {
+      ...next, required: role.required, effort, outputTokens,
+      hooks: original.hooks?.length ? original.hooks : next.hooks,
+      skills: next.skills ?? original.skills,
+      readPaths: original.readPaths, sendPaths: original.sendPaths, writePaths: original.writePaths,
+    }
   }
   return input
 }
-export function comment(store: Store, run: Run, b: ReturnType<typeof lineComment.parse>) {
+export function comment(store: Store, run: Run, b: ReturnType<typeof canvasLineComment.parse>) {
   ensure(
-    run.team && view(run).allowedActions.includes('comment') && run.stateVersion === b.stateVersion,
+    run.team && view(run).allowedActions.includes(run.input.graph?'canvas_comment':'comment') &&
+      run.stateVersion === b.stateVersion&&Object.hasOwn(run.team.roles,b.role),
     'STALE_RUN',
   )
   const r = run.team.roles[b.role]
+  if(run.input.graph)ensure((r.nodeRole==='code'||r.nodeRole==='test')&&r.state==='completed','STALE_PATCH')
   ensure(
     r?.patch && r.patchHash === b.patchHash && r.attemptId === b.attemptId && sha(r.patch) === b.patchHash,
     'STALE_PATCH',

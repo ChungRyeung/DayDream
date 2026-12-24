@@ -31,6 +31,7 @@ const bin = join(dirname(source), 'ac-jobwrap-bin')
 const system = process.env.SystemRoot ?? 'C:\\Windows'
 const env = { SystemRoot: system, WINDIR: system, TEMP: bin, TMP: bin, PATH: join(system, 'System32') }
 const fileLimit = 128 * 1024
+export const assetLimit = 8 * 1024 * 1024
 function error(code: string) {
   return Object.assign(new Error(code), { code })
 }
@@ -87,7 +88,7 @@ function assertText(value: string) {
     'INVALID_TEXT',
   )
 }
-function identity(parent: string, stat: BigIntStats, content: string) {
+function identity(parent: string, stat: BigIntStats, content: string | Buffer) {
   // BY_HANDLE_FILE_INFORMATION timestamps have a 100 ns resolution. File
   // identity includes its parent and file ID, not just matching contents.
   return parent + ':' + fileId(stat) + ':' + stat.mtimeNs / 100n + ':' + sha(content)
@@ -125,12 +126,19 @@ async function locate(root: string, path: string) {
 }
 
 export async function readDisk(root: string, path: string): Promise<DiskFile> {
+  return readRecord(root, path, false)
+}
+// Only this local operation uses base64. The identity always hashes the original bytes.
+export async function readAsset(root: string, path: string): Promise<DiskFile> {
+  return readRecord(root, path, true)
+}
+async function readRecord(root: string, path: string, raw: boolean): Promise<DiskFile> {
   const { parent, parentId, file } = await locate(root, path)
   const stat = await maybeStat(file)
   if (!stat) return { path, content: null, identity: parentId + ':absent' }
   check(stat.isFile() && stat.nlink === 1n && relative(file, await realpath(file)) === '', 'UNSAFE_PATH')
   check((stat.mode & 0o222n) !== 0n, 'READ_ONLY')
-  check(stat.size <= fileLimit, 'FILE_TOO_LARGE')
+  check(stat.size <= (raw ? assetLimit : fileLimit), 'FILE_TOO_LARGE')
   const h = await open(file, 'r')
   try {
     check(unchanged(stat, await h.stat({ bigint: true })), 'DISK_CHANGED')
@@ -143,7 +151,9 @@ export async function readDisk(root: string, path: string): Promise<DiskFile> {
         fileId(await lstat(parent, { bigint: true })) === parentId,
       'DISK_CHANGED',
     )
-    const content = bytes.subarray(0, result.bytesRead).toString('utf8')
+    const data = bytes.subarray(0, result.bytesRead)
+    if (raw) return { path, content: data.toString('base64'), identity: identity(parentId, stat, data) }
+    const content = data.toString('utf8')
     check(Buffer.from(content).equals(bytes.subarray(0, result.bytesRead)), 'INVALID_TEXT')
     assertText(content)
     return { path, content, identity: identity(parentId, stat, content) }
@@ -184,14 +194,14 @@ export function sameAttributes(a: DiskFile, b: DiskFile) {
     encode(a.attributes) === encode(b.attributes)
   )
 }
-export async function preflight(root: string, files: DiskFile[]) {
+export async function preflight(root: string, files: DiskFile[], raw = false) {
   if (!files.length) return []
   const input = [String(files.length)]
   for (const f of files) {
     const target = await locate(root, f.path)
     input.push(Buffer.from(target.file, 'utf16le').toString('base64'), f.identity)
   }
-  const result = await runManaged(await prepareEffects(), ['--preflight'], {
+  const result = await runManaged(await prepareEffects(), [raw ? '--asset-preflight' : '--preflight'], {
     cwd: bin,
     env,
     input: input.join('\n') + '\n',
@@ -234,6 +244,49 @@ function remaining(until: number) {
   return ms
 }
 
+export type MoveItem = {
+  suffix: string
+  type: 'D' | 'F'
+  identity: string
+  sha256?: string
+  attributes?: FileAttributes | null
+  directoryMetadata?: string
+  bytes: number
+}
+// No replacement flag, shell invocation, fallback to copy, or recursive delete.
+export async function relocate(
+  root: string, source: string, target: string, parents: Record<string,string>, items: MoveItem[],
+  publish?: Guard,
+) {
+  const src = await locate(root, source)
+  const dst = await locate(root, target)
+  check(src.parentId === parents[source] && dst.parentId === parents[target], 'DISK_CHANGED')
+  const encodePath = (file:string) => Buffer.from(file,'utf16le').toString('base64')
+  const input = [encodePath(src.file), encodePath(dst.file), src.parentId, dst.parentId, String(items.length)]
+  const folders = new Map<string, MoveItem>()
+  for (const item of items) {
+    const absolute = join(root, approvedPath(source + item.suffix))
+    if (item.type === 'D') folders.set(absolute,item)
+    input.push(encodePath(absolute), item.type, item.identity,
+      item.type === 'F' ? encode(item.attributes) : item.directoryMetadata ?? '-')
+  }
+  const result = await runManaged(await prepareEffects(), [publish ? '--relocate' : '--plan-move'], {
+    cwd: bin, env, input: input.join('\n') + '\n', timeoutMs: 30000, maxBytes: 256 * 1024,
+    beforeStart: publish,
+  })
+  if (result.code) throw error(failures[result.code] ?? 'EFFECT_FAILED')
+  if (publish) return
+  for (const line of result.stdout.trim().split(/\r?\n/).filter(Boolean)) {
+    const [path, metadata] = line.split('|')
+    const name = Buffer.from(path, 'base64').toString('utf16le')
+    const folder = folders.get(name)
+    check(folder && /^\d+:\d+:[a-f0-9]{64}$/.test(metadata), 'PREFLIGHT_FAILED')
+    folder.directoryMetadata = metadata
+    folders.delete(name)
+  }
+  check(!folders.size, 'PREFLIGHT_FAILED')
+}
+
 // The trusted helper performs one fixed native operation, not a shell or
 // user command. Its only way past the transaction barrier is this open pipe.
 // Wait for the child and any outstanding guard to finish before another
@@ -248,9 +301,10 @@ async function attempt(
   intent: Intent,
   until: number,
   attributes?: FileAttributes | null,
+  raw = false,
 ): Promise<DiskFile> {
   const budget = remaining(until)
-  const child = spawn(exe, [], { cwd: bin, env, windowsHide: true, stdio: 'pipe' })
+  const child = spawn(exe, raw ? ['--asset'] : [], { cwd: bin, env, windowsHide: true, stdio: 'pipe' })
   let commitSent = false
   let planned: DiskFile | undefined
   let failed: unknown
@@ -285,7 +339,7 @@ async function attempt(
           ? id === parentId + ':absent'
           : /^\d+:\d+:\d+:\d+:-?\d+:[a-f0-9]{64}$/.test(id) &&
               id.startsWith(parentId + ':') &&
-              id.endsWith(':' + sha(content)),
+              id.endsWith(':' + sha(raw ? Buffer.from(content, 'base64') : content)),
         'DISK_CHANGED',
       )
       await guard()
@@ -304,7 +358,7 @@ async function attempt(
     [
       Buffer.from(file, 'utf16le').toString('base64'),
       before.identity,
-      content === null ? '-' : Buffer.from(content).toString('base64'),
+      content === null ? '-' : raw ? content : Buffer.from(content).toString('base64'),
       encode(before.attributes),
       encode(attributes),
       '',
@@ -328,8 +382,24 @@ export async function replaceDisk(
   onAttempt?: () => void,
   attributes?: FileAttributes | null,
 ): Promise<DiskFile> {
-  check(content !== before.content, 'NO_CHANGES')
   if (content !== null) assertText(content)
+  return replaceRecord(root, before, content, guard, intent, false, onAttempt, attributes)
+}
+export async function replaceAsset(
+  root: string, before: DiskFile, content: string | null, guard: Guard, intent: Intent,
+  attributes?: FileAttributes | null,
+) {
+  if (content !== null) {
+    const bytes = Buffer.from(content, 'base64')
+    check(bytes.length <= assetLimit && bytes.toString('base64') === content, 'INVALID_BINARY')
+  }
+  return replaceRecord(root, before, content, guard, intent, true, undefined, attributes)
+}
+async function replaceRecord(
+  root: string, before: DiskFile, content: string | null, guard: Guard, intent: Intent,
+  raw: boolean, onAttempt?: () => void, attributes?: FileAttributes | null,
+): Promise<DiskFile> {
+  check(content !== before.content, 'NO_CHANGES')
   const until = performance.now() + 15000
   const helper = await prepareEffects()
   const retry = [100, 250, 600, 1500, 3000]
@@ -338,12 +408,12 @@ export async function replaceDisk(
       remaining(until)
       onAttempt?.()
       await guard()
-      const current = await readDisk(root, before.path)
+      const current = await readRecord(root, before.path, raw)
       check(current.identity === before.identity && current.content === before.content, 'DISK_CHANGED')
       const { file, parentId } = await locate(root, before.path)
       check(before.identity.startsWith(parentId + ':'), 'DISK_CHANGED')
-      const plan = await attempt(helper, file, parentId, before, content, guard, intent, until, attributes)
-      const actual = await readDisk(root, before.path).catch(() => {
+      const plan = await attempt(helper, file, parentId, before, content, guard, intent, until, attributes, raw)
+      const actual = await readRecord(root, before.path, raw).catch(() => {
         throw error('EFFECT_UNKNOWN')
       })
       check(plan.identity === actual.identity && actual.content === content, 'EFFECT_UNKNOWN')

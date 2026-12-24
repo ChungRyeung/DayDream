@@ -14,6 +14,8 @@ export function graphSeal(run: Run) {
     r.nodeRole,
     r.provider,
     r.model,
+    ...(r.effort || r.outputTokens ? [r.effort, r.outputTokens] : []),
+    ...(r.localSteps?[r.localSteps,r.localCheck,r.localDetail]:[]),
     r.identity,
     r.profile,
     r.resourceHash,
@@ -53,6 +55,13 @@ export function assertCanvas(store: Store, run: Run, policy: string) {
   )
     throw new Problem(409, 'INVALID_GRAPH')
   const seal = store.read<{ seal: string; policy: string; repository: string }>('canvas-seal', run.id)
+  for (const [node, q] of Object.entries(run.team.human ?? {})) {
+    if (
+      q.answer &&
+      store.read<string>('canvas-answer', q.questionId) !== hashBody([run.id, run.graphHash, node, q.answer])
+    )
+      throw new Problem(409, 'SNAPSHOT_CHANGED')
+  }
   if (
     seal.policy !== policy ||
     graphSeal(run) !== seal.seal ||
@@ -66,6 +75,8 @@ export function canvasEvidence(run: Run, final: TextFile[], checks: Check) {
   return hashBody([
     run.graphHash,
     run.snapshotHash,
+    ...(team.human ? [team.human] : []),
+    ...(team.instructionHash ? [team.instructionVersion, team.instructionHash] : []),
     team.selected,
     team.winner,
     team.selectedGroups,

@@ -1,4 +1,15 @@
+import {beginOrigin,guardOrigin} from './origin.ts'
+import {withHookReview,previousHooks,setHookUse,type Drift} from './hook-drift.ts'
+import { canDisableHooks,teamGrant,permitTeamHooks } from './team-hooks.ts'
+import { chooseAttempt, protectedWorkRoot,rememberWorkRoots } from './attempt-space.ts'
 import { roleProof, recordReply } from './run-evidence.ts'
+import { hostPlan } from './host-plan.ts'
+import { assertProjectRequest, projectFor } from './project-policy.ts'
+import { checkPolicy as registeredRuntime } from './checks.ts'
+import { nativeSession } from './native-session.ts'
+import { localTrace } from './local-trace.ts'
+import { localLoop } from './local-loop.ts'
+import { recordToolOutput } from './tool-output.ts'
 import { FlowExecution } from './flow-run.ts'
 import type { CanvasPlan } from './flow-plan.ts'
 import { TeamExecution } from './team-run.ts'
@@ -7,6 +18,7 @@ import { requiresLocalInference, requireVerifiedLocal } from './provider-policy.
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { registerAttemptGit } from './gc.ts'
+import { rememberEdit } from './edit-notices.ts'
 import { Writer } from './journal.ts'
 import { Ownership, registryPath } from './ownership.ts'
 import { pathsFor, prepareReview, sensitivePath } from './review.ts'
@@ -16,6 +28,7 @@ import { monitor } from './monitor.ts'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import {
   active,
+  handoffPaths,
   clean,
   looksSecret,
   Problem,
@@ -25,7 +38,10 @@ import {
 } from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
 import { preview, snapshot, propose, type TextFile } from './workspace.ts'
-import { checkArgs, checkSlot, compareChecks, pairedSlot } from './checks.ts'
+import {reserveEstimate} from './budget.ts'
+import { checkCommand, checkSlot, compareChecks, pairedSlot, requireCheckBoundary } from './checks.ts'
+import { testRunner, workspaceTests } from '../web/graph.js'
+import { reviewWave } from '../web/review-merge.js'
 import { lockSelected } from './dependencies.ts'
 import { dispatch, resolveRoute } from './providers.ts'
 import { Sessions, resourceSelection, type Plan } from './sessions.ts'
@@ -59,7 +75,7 @@ function sources(input: Selection) {
   }
 }
 function validate(home: string, input: Selection) {
-  if (!isAbsolute(input.dir) || overlaps(home, input.dir) || overlaps(input.dir, home))
+  if (!isAbsolute(input.dir) || protectedWorkRoot(input.dir)||overlaps(home, input.dir) || overlaps(input.dir, home))
     throw new Problem(400, 'OVERLAPPING_WORKSPACE')
   if (overlaps(registryPath, input.dir) || overlaps(input.dir, registryPath))
     throw new Problem(400, 'OVERLAPPING_WORKSPACE')
@@ -67,8 +83,8 @@ function validate(home: string, input: Selection) {
     [...(input.remove ?? []), ...(input.moves ?? []).map((m) => m.from)].some((p) => !input.files.includes(p))
   )
     throw new Problem(400, 'OUT_OF_SCOPE')
-  if (input.tests.some((p) => !/\.(?:test|spec)\.[cm]?[jt]s$/i.test(p)))
-    throw new Problem(400, 'NODE_TEST_REQUIRED')
+  if (input.tests.some((p) => !testRunner(p))) throw new Problem(400, 'NODE_TEST_REQUIRED')
+  if (new Set(input.tests.map(testRunner)).size > 1) throw new Problem(400, 'MIXED_TEST_RUNNERS')
 }
 export async function inspectInput(home: string, input: Selection) {
   validate(home, input)
@@ -77,6 +93,15 @@ export async function inspectInput(home: string, input: Selection) {
 }
 export function validateRun(home: string, input: RunInput) {
   validate(home, input)
+  assertProjectRequest(input)
+  const policy=projectFor(input.dir)
+  if (policy?.enabled&&(registeredRuntime(policy.tests)!==policy.environment ||
+      (policy.runner&&policy.tests.length&&hashBody(checkCommand(policy.tests))!==hashBody(policy.command))))
+    throw new Problem(409,'PROJECT_REVISION_CHANGED')
+  if (input.tests.length && testRunner(input.tests[0]) !== 'node') {
+    try {requireCheckBoundary(input)} catch {throw new Problem(403,'OFFLINE_CHECK_REQUIRED')}
+    if (input.scope !== 'read_only') checkCommand(normalized(input.tests))
+  }
   if (looksSecret(input.goal)) throw new Problem(400, 'SECRET_DETECTED')
 }
 function fingerprint(run: Run, command: string[], binding?: string) {
@@ -98,6 +123,8 @@ type Workflow = {
   selection?: ReturnType<typeof choice> & { full: boolean }
 }
 type Slot = {
+  gateTail?:Promise<void>
+  drift?:Drift
   team?: TeamExecution
   controller: AbortController
   decide?: (outcome: string) => void
@@ -120,6 +147,7 @@ export class Engine {
     return this.writerInstance
   }
   constructor(store: Store, home: string, model?: RequestModel, registryDir = registryPath) {
+    rememberWorkRoots(store)
     this.store = store
     this.home = home
     this.model = model
@@ -137,6 +165,8 @@ export class Engine {
           store: this.store,
           canvas: workflow?.canvas,
           approveHooks: async (fingerprint) => {
+            const pin=teamGrant(this.store,run)
+            if(pin.trusted) return permitTeamHooks(this.store,run,pin,'trust')
             const timeout = 10 * 60000
             slot.controller.signal.throwIfAborted()
             const hookRequest = {
@@ -151,25 +181,52 @@ export class Engine {
             })
             const choice = await this.wait(slot, timeout)
             slot.controller.signal.throwIfAborted()
-            if (choice !== 'allow_once') throw new Problem(409, 'HOOK_DECISION_EXPIRED')
+            permitTeamHooks(this.store,run,pin,choice)
           },
           model: this.model,
           locks: this.localSlots,
           signal: slot.controller.signal,
-          authorize: (stage, binding, patch, sensitive) =>
-            this.authorize(slot, run.id, stage, binding, patch, sensitive),
+          authorize: (stage, binding, patch, sensitive, localDraft, decisionSignal) =>
+            this.exclusiveDecision(slot,()=>this.authorize(slot, run.id, stage, binding, patch, sensitive, localDraft,decisionSignal)),
           registry: () => this.writer.registry.check(run.input.dir),
         },
         workflow?.plan,
       )
     this.slots.set(run.id, slot)
     slot.done = Promise.resolve()
-      .then(() => {
+      .then(()=>beginOrigin(this.store,run))
+      .then(() => withHookReview(this.store,run,[
+        ...(plan?.resources.hooks??[]),
+        ...Object.values(workflow?.canvas?.choices??workflow?.plan?.choices??{}).flatMap(b=>b.resources.hooks)
+      ],change=>this.exclusiveDecision(slot,async()=>{
+        const current=this.store.get(run.id)
+        if(current.state!=='running'||slot.decide)throw new Problem(409,'HOOK_REPLAN_REQUIRED')
+        const timeout=600000
+        slot.drift=change
+        try{
+          this.store.advance(run.id,{state:'waiting_hook_approval',phase:'hook_changed',
+            hookRequest:{id:randomUUID(),fingerprint:change.fingerprint,expiresAt:new Date(Date.now()+timeout).toISOString()}})
+          const action=await this.wait(slot,timeout)
+          if(action!=='allow_once'&&!(action==='disable'&&change.canDisable))throw new Problem(409,'HOOK_DECISION_EXPIRED')
+          slot.controller.signal.throwIfAborted()
+          const scan=await scanResources(run.input.dir,change.after.target,this.store)
+          if(!scan.hooks.some(h=>h.executable&&h.id===change.after.id&&h.fingerprint===change.after.fingerprint))
+            throw new Problem(409,'HOOK_CHANGED')
+          setHookUse(change,action==='disable')
+          this.store.save('hook-review',run.id+'/'+change.fingerprint,
+            {at:new Date().toISOString(),id:change.before.id,old:change.before.fingerprint,
+              observed:change.after.fingerprint,choice:action==='disable'?'skip':'pinned'})
+        }finally{slot.drift=undefined}
+      }),() => {
         if (slot.team) {
           const s = workflow?.selection
           return s ? slot.team.prepare(s.candidate, s.groupIds, s.full) : slot.team.start()
         }
         return manual ? this.prepare(run, slot, manual.full) : this.execute(run, slot, plan)
+      }))
+      .then(async result=>{
+        if(!this.store.get(run.id).receiptId)await guardOrigin(this.store,run)
+        return result
       })
       .catch((err) => {
         const code = codeOf(err)
@@ -184,9 +241,12 @@ export class Engine {
           this.store.advance(run.id, {
             delivery: current.delivery === 'queued' ? 'blocked' : 'unknown',
             phase: 'delivery_stopped',
+            failurePhase: current.phase,
           })
         if (code === 'JOB_UNKNOWN')
           this.store.advance(run.id, { state: 'unknown', phase: 'quarantined', reason: code })
+        else if ((code==='REPO_TAMPERED'||code==='ORIGIN_REVIEW_REQUIRED')&&!current.receiptId)
+          this.store.holdOrigin(run.id, code)
         else if (cancelled)
           this.store.advance(run.id, {
             state: 'cancelled',
@@ -205,6 +265,7 @@ export class Engine {
             state: 'review_blocked',
             phase: 'review_blocked',
             reason: code,
+            failurePhase: current.phase,
             review: undefined,
           })
         else if (current.patchHash)
@@ -212,10 +273,17 @@ export class Engine {
             state: 'proposal_ready',
             phase: 'complete',
             check: { status: 'unverified', reason: code },
+            failurePhase: current.phase,
           })
-        else this.store.advance(run.id, { state: 'failed', phase: 'failed', reason: code })
+        else
+          this.store.advance(run.id, {
+            state: 'failed',
+            phase: 'failed',
+            reason: code,
+            failurePhase: current.phase,
+          })
       })
-        .finally(() => slot.team?.live.close())
+      .finally(() => slot.team?.live.close())
       .catch(() => {
         // No new model requests after losing durable storage.
         this.stopped = true
@@ -280,18 +348,30 @@ export class Engine {
       phase: 'decision_' + outcome,
     })
   }
-  private wait(slot: Slot, ms: number) {
+  private async exclusiveDecision(slot:Slot,work:()=>Promise<void>){
+    const before=slot.gateTail
+    const gate=Promise.withResolvers<void>()
+    slot.gateTail=gate.promise
+    try{
+      await before
+      slot.controller.signal.throwIfAborted()
+      if(slot.decide)throw new Problem(409,'STALE_DECISION')
+      await work()
+    }finally{gate.resolve()}
+  }
+  private wait(slot: Slot, ms: number, signal=slot.controller.signal) {
     return new Promise<string>((resolve) => {
       const timer = setTimeout(() => finish('expired'), ms)
       const abort = () => finish('cancelled')
       function finish(value: string) {
         clearTimeout(timer)
-        slot.controller.signal.removeEventListener('abort', abort)
+        signal.removeEventListener('abort', abort)
         delete slot.decide
         resolve(value)
       }
       slot.decide = finish
-      slot.controller.signal.addEventListener('abort', abort, { once: true })
+      if(signal.aborted)abort()
+      else signal.addEventListener('abort', abort, { once: true })
     })
   }
   private async gate(slot: Slot, run: Run) {
@@ -325,25 +405,35 @@ export class Engine {
     })
   }
   async hookInfo(r: Run) {
+    const original=previousHooks(this.store,r.id)
+    const drift=this.slots.get(r.id)?.drift
     const proofs = r.team ? roleProof(this.store, r.id) : {}
     const c = r.team ? undefined : this.sessions.context(r)
     const latest = await scanResources(r.input.dir, r.route?.provider, this.store)
     const selected = (c?.hooks ?? []).map((h) => {
       const definition = latest.hooks.find((x) => x.id === h.id)
-      return { ...h, definition, changed: definition?.fingerprint !== h.fingerprint }
+      return { ...h, definition,original:original.find(x=>x.id===h.id),changed: definition?.fingerprint !== h.fingerprint }
     })
+    const byProvider=new Map<string,typeof latest.hooks>()
+    for(const role of Object.values(r.team?.roles??{})){
+      if(role.hooks?.length&&!byProvider.has(role.provider))
+        byProvider.set(role.provider,(await scanResources(r.input.dir,role.provider,this.store)).hooks)
+    }
     return {
+      drift,
+      canDisable:drift?drift.canDisable:canDisableHooks(r),
+      canTrust:!drift&&!r.input.automation,
       runId: r.id,
       stateVersion: r.stateVersion,
       request: r.hookRequest,
-      selected: r.input.graph
+      selected: r.team
         ? Object.values(r.team!.roles).flatMap(
             (role) =>
               role.hooks?.map((token) => {
                 const frozen = Object.hasOwn(proofs, role.id)
                   ? proofs[role.id].hooks.find((h) => h.id === token || h.name === token)
                   : undefined
-                const definition = latest.hooks.find((h) =>
+                const definition = (byProvider.get(role.provider)??latest.hooks).find((h) =>
                   frozen ? h.id === frozen.id : h.id === token || h.name === token,
                 )
                 return {
@@ -352,16 +442,17 @@ export class Engine {
                   id: token,
                   name: token,
                   ...frozen,
+                  original:original.find(x=>x.id===(frozen?.id??token)&&x.target===role.provider),
                   definition,
                   changed: frozen ? definition?.fingerprint !== frozen.fingerprint : undefined,
                 }
               }) ?? [],
           )
         : selected,
-      graphRoles: r.input.graph
+      graphRoles: r.team
         ? Object.values(r.team!.roles).map(({ id, provider, hooks }) => ({ id, provider, hooks }))
         : undefined,
-      trust: c ? this.sessions.grant(c) : undefined,
+      trust: c ? this.sessions.grant(c) : r.team ? teamGrant(this.store,r) : undefined,
       events: r.hookEvents ?? [],
       configured: latest.hooks
         .filter((h) => !h.executable)
@@ -391,20 +482,23 @@ export class Engine {
     )
       throw new Problem(409, 'STALE_DECISION')
     if (body.decision === 'cancel') return this.cancel(id, body.stateVersion)
-    if (run.input.graph && body.decision !== 'allow_once') throw new Problem(409, 'ALLOW_ONCE_REQUIRED')
+    const drift=this.slots.get(id)?.drift
+    if(body.decision==='disable'&&!(drift?drift.canDisable:canDisableHooks(run)))
+      throw new Problem(409,'HOOK_REQUIRED')
+    if ((drift||run.input.automation) && body.decision==='trust') throw new Problem(409, 'ALLOW_ONCE_REQUIRED')
     return this.store.step(id, {
       state: 'running',
       phase: 'hook_' + body.decision,
       hookRequest: { ...req, outcome: body.decision },
     })
   }
-  private async runHooks(slot: Slot, run: Run, plan: Plan) {
+  private async runHooks(slot: Slot, run: Run, plan: Plan,phase='sessionOpen',granted?:string) {
     if (!plan.resources.hooks.length) return
     const { id, input } = run
     const signal = slot.controller.signal
     const c = this.sessions.validateDispatch(run, await resourceSelection(input, this.store))
-    let choice = 'trusted'
-    if (!this.sessions.grant(c).trusted) {
+    let choice = granted ?? 'trusted'
+    if (!granted && !this.sessions.grant(c).trusted) {
       const timeout = 10 * 60000
       signal.throwIfAborted()
       const hookRequest = {
@@ -418,8 +512,8 @@ export class Engine {
       if (!['trust', 'allow_once', 'disable'].includes(choice))
         throw new Problem(409, 'HOOK_DECISION_EXPIRED')
     }
-    const hooks = [...plan.resources.hooks].sort((a, b) => a.order - b.order)
-    const events: NonNullable<Run['hookEvents']> = []
+    const hooks = plan.resources.hooks.filter(h=>h.event===phase).sort((a, b) => a.order - b.order)
+    const events: NonNullable<Run['hookEvents']> = [...(this.store.get(id).hookEvents??[])]
     for (const hook of hooks) {
       await this.gate(slot, run)
       const current = await resourceSelection(input, this.store)
@@ -440,6 +534,7 @@ export class Engine {
       if (result.status === 'failed' || result.status === 'blocked')
         throw new Problem(409, 'HOOK_' + result.status.toUpperCase())
     }
+    return choice
   }
   private async authorize(
     slot: Slot,
@@ -448,28 +543,38 @@ export class Engine {
     binding: string,
     reviewPatch: string,
     sensitive: boolean,
+    localDraft?: {role:string;detail:boolean;commands?:string[]},
+    decisionSignal?:AbortSignal,
   ) {
     const run = this.store.get(id)
-    const command =
-      stage === 'review'
+    const command = localDraft?.commands ??
+      (stage === 'review'
         ? [
             'Send final files for review',
             ...(run.input.graph
               ? Object.values(run.team!.roles)
                   .filter(
                     (r) =>
-                      r.nodeRole === 'review' &&
                       r.reason !== 'BRANCH_NOT_SELECTED' &&
-                      /\.(final|finalChecks)$/.test(r.target ?? ''),
+                      ((r.nodeRole === 'review' && /\.(final|finalChecks)$/.test(r.target ?? '')) ||
+                        (r.nodeRole==='plan' && reviewWave(run.input.graph!,r.id)===3)),
                   )
                   .map((r) => r.id)
               : ['review', 'coverage']
             ).flatMap((k) => (run.team?.roles[k] ? [run.team.roles[k].provider] : [])),
           ]
-        : [process.execPath, ...checkArgs(normalized(run.input.tests))]
-    if (stage !== 'review' && pathsFor(run.input).some(lockSelected)) {
+        : checkCommand(normalized(run.input.tests)))
+    if(!localDraft?.commands && stage!=='review' && run.input.graph &&
+      workspaceTests(run.input).length!==run.input.tests.length){
+      command.push('→ 신규 테스트 포함',...checkCommand(normalized(workspaceTests(run.input))))
+      sensitive=true
+    }
+    if(!localDraft?.commands)requireCheckBoundary(run.input)
+    if (stage !== 'review' && run.input.tests.length && testRunner(run.input.tests[0]) !== 'node')
+      sensitive = true
+    if (!localDraft?.commands&&stage !== 'review' && pathsFor(run.input).some(lockSelected)) {
       command.unshift(
-        '오프라인 준비 · package-lock.json v3의 선택된 file: 패키지만 복사 · 설치 스크립트와 네트워크 사용 안 함 →',
+        'package-lock.json 오프라인 준비 · 선택한 로컬 의존성 또는 PC에서 승인한 격리 이미지 캐시 사용 · 설치 스크립트와 네트워크 차단 →',
       )
       sensitive = true
     }
@@ -481,17 +586,25 @@ export class Engine {
       binding,
       stage,
       reviewPatch,
+      localDraft,
       sensitive,
       expiresAt: new Date(Date.now() + timeout).toISOString(),
     }
     slot.controller.signal.throwIfAborted()
     this.store.advance(id, {
       state: 'waiting_tool_approval',
-      phase: stage === 'review' ? 'review_permission' : 'check_permission',
+      phase: command[0]==='paid.node'?'paid_permission':stage === 'review' ? 'review_permission' : 'check_permission',
       tool,
     })
-    const outcome = await this.wait(slot, timeout)
+    const waiting=decisionSignal?AbortSignal.any([slot.controller.signal,decisionSignal]):slot.controller.signal
+    const outcome = await this.wait(slot, timeout,waiting)
     slot.controller.signal.throwIfAborted()
+    if(localDraft&&(outcome==='cancelled'||outcome==='expired')){
+      const current=this.store.get(id)
+      if(current.state==='waiting_tool_approval'&&current.tool?.id===tool.id)
+        this.store.advance(id,{state:'running',phase:'local_check_closed',tool:undefined})
+    }
+    waiting.throwIfAborted()
     if (outcome !== 'allow_once')
       throw new Problem(409, outcome === 'expired' ? 'CHECK_EXPIRED' : 'CHECK_DENIED')
   }
@@ -506,22 +619,28 @@ export class Engine {
     const { id, input, attemptId } = run
     const files = normalized(input.files)
     const tests = normalized(input.tests)
-    const attemptDir = join(this.home, 'attempts', attemptId)
+    const attemptDir = await chooseAttempt(this.store,run)
     const step = (update: Partial<Run>, patch?: string) => {
       signal.throwIfAborted()
       return this.store.advance(id, update, patch)
     }
+    const host = plan?.host ?? hostPlan(input,[{id:'single',files}],this.store)
     step({
       state: 'running',
       phase: 'snapshot',
+      hostPlans:host ? [host] : undefined,
       plan: [
         input.goal,
         '기준 ' + input.base + ' ' + input.expectedHash,
         '전송 및 제안 범위 ' + files.join(', '),
-        tests.length ? '승인 후 node:test ' + tests.join(', ') : '검사 미지정',
+        tests.length
+          ? '승인 후 ' +
+            (testRunner(tests[0]) === 'node' ? 'node:test' : testRunner(tests[0])) +
+            ' ' +
+            tests.join(', ')
+          : '검사 미지정',
       ],
     })
-    await mkdir(join(this.home, 'attempts'), { recursive: true })
     await mkdir(attemptDir)
     await writeFile(join(attemptDir, '.ac-attempt'), attemptId, { flag: 'wx' })
     const repository = await repositoryIdentity(input.dir, pathsFor(input))
@@ -531,7 +650,7 @@ export class Engine {
       expectedHash: input.expectedHash,
       cacheRoot: join(this.home, 'cache'),
     }
-    const snap = await snapshot(setup)
+    const snap = await snapshot({...setup,worktreeOwner:{store:this.store,runId:run.id}})
     step({
       workspace: {
         head: plan?.preview.head ?? null,
@@ -540,6 +659,7 @@ export class Engine {
         prepareMs: snap.preparationMs,
         cache: snap.cache,
         cacheBytes: snap.cacheBytes,
+        privateWorktree: snap.privateWorktree,
       },
     })
     registerAttemptGit(this.store, run)
@@ -547,8 +667,14 @@ export class Engine {
     await mkdir(cwd)
     if (!plan && !this.model) throw new Problem(409, 'PLAN_REQUIRED')
     const sent = plan?.sent ?? snap.files.filter((f) => files.includes(f.path))
-    if (sent.length !== files.length || sent.some((f) => looksSecret(f.content)))
+    // A continuation edits the resulting paths of the prior candidate. Only
+    // the host still applies the original file operations to a clean snapshot.
+    const carriedOps=!!plan?.carriedOperations
+    const expected=carriedOps?handoffPaths(input):files
+    if (sent.length !== expected.length || new Set(sent.map(f=>f.path)).size!==sent.length ||
+        sent.some((f) => !expected.includes(f.path)||looksSecret(f.content)))
       throw new Error('UNSAFE_INPUT')
+    let singleGrant:string|undefined
     let answer: Proposal,
       watchedChanges = false
     const watched = monitor(input.dir, pathsFor(input))
@@ -556,7 +682,7 @@ export class Engine {
       await this.gate(slot, run)
       if (plan?.provider === 'manual') {
         const folder = join(attemptDir, 'handoff')
-        const draft = [...sent, ...(snap.create ?? []).map((path) => ({ path, content: '' }))]
+        const draft = carriedOps?sent:[...sent, ...(snap.create ?? []).map((path) => ({ path, content: '' }))]
         this.sessions.validateDispatch(run, await resourceSelection(input, this.store))
         await writeCopy(folder, draft)
         this.sessions.validateDispatch(run)
@@ -570,32 +696,57 @@ export class Engine {
           copy.push(textFile(path, f.content))
         }
         await verifyCopy(folder, copy)
+        rememberEdit(this.store,run,'manual',folder,copy)
         this.sessions.validateDispatch(run)
         const edits = copy
           .filter((f) => !snap.remove?.includes(f.path))
           .map((f) => ({ ...f, path: snap.moves?.find((m) => m.from === f.path)?.to ?? f.path }))
         answer = { edits, summary: '수동 인계 사본을 수집했습니다.' }
       } else {
-        if (plan) await this.runHooks(slot, run, plan)
+        const grant=plan?await this.runHooks(slot,run,plan):undefined
+        if(plan && grant) {
+          singleGrant=grant
+          await this.runHooks(slot,run,plan,'beforeModel',grant)
+        }
         await this.gate(slot, run)
+        const project=projectFor(input.dir)
+        const trace=localTrace(this.store,id,attemptId)
+        let initial=true
         const request: ProviderRequest = {
           cwd,
           files: sent,
+          readOnly: project?.enabled && project.writePaths
+            ? sent.filter(f=>!project.writePaths!.includes(f.path)).map(f=>f.path) : undefined,
           model: input.model,
           localOnly: requiresLocalInference(input) || input.localOnly,
           instruction: plan?.instruction ?? input.goal,
+          onLocalMemory:phase=>{if(!signal.aborted)step({phase})},
+          onLocalTurn:event=>{
+            if(initial&&event.kind==='sending'){
+              if(plan?.context.localView&&hashBody(event.view)!==hashBody(plan.context.localView))
+                throw new Problem(409,'PLAN_CHANGED')
+              initial=false
+            }
+            trace(event)
+          },
           signal,
-          create: snap.create,
-          remove: snap.remove,
-          moves: snap.moves,
+          create: carriedOps?undefined:snap.create,
+          remove: carriedOps?undefined:snap.remove,
+          moves: carriedOps?undefined:snap.moves,
           beforeSend: async () => {
             if (plan) {
               if ((await preview(sources(input))).baseHash !== input.expectedHash)
                 throw new Problem(409, 'BASE_CHANGED')
               const latest = await resourceSelection(input, this.store)
               if (this.store.get(id).paused) await this.gate(slot, run)
+              if(input.localSteps){
+                assertProjectRequest(input,this.store)
+                if(this.store.get(id).editLease?.status==='requested')throw new Problem(409,'HANDOFF_RESULT_UNAVAILABLE')
+              }
               this.sessions.validateDispatch(run, latest)
             }
+            await guardOrigin(this.store,run)
+            slot.controller.signal.throwIfAborted()
             step({ phase: 'submission_pending', delivery: 'dispatching', repository })
           },
           onReply: (usage, actualModel) => {
@@ -629,8 +780,68 @@ export class Engine {
             requireVerifiedLocal(plan.profile, request.model)
           }
           if (this.model) await request.beforeSend!()
-          answer = await (this.model ? this.model(request) : dispatch(plan!.profile, request))
+          if (input.nativeCodex)
+            request.native = nativeSession(this.store, run, signal, () => this.sessions.validateDispatch(run))
+          const account={planHash:input.planHash??run.contextHash??run.id,calls:0,costLedger:run.costLedger}
+          const totals={input_tokens:0,output_tokens:0}
+          const guard=async()=>{
+            await this.gate(slot,run)
+            if(!plan||this.model||this.store.get(id).editLease?.status==='requested')
+              throw new Problem(409,'LOCAL_TOOLS_PC_REQUIRED')
+            requireVerifiedLocal(plan.profile,input.model)
+            assertProjectRequest(input,this.store)
+            if((await preview(sources(input))).baseHash!==input.expectedHash)
+              throw new Problem(409,'BASE_CHANGED')
+            this.sessions.validateDispatch(run,await resourceSelection(input,this.store))
+            await this.gate(slot,run)
+          }
+          const invoke=async(req:ProviderRequest)=>{
+            if(account.calls&&plan&&grant)await this.runHooks(slot,run,plan,'beforeModel',grant)
+            if(input.localSteps)await guard()
+            let settle:ReturnType<typeof reserveEstimate>
+            if(input.costPlan) {
+              if(input.costPlan.rates.length!==1) throw new Problem(409,'COST_PLAN_CHANGED')
+              settle=reserveEstimate(run,account,{
+                id:'single',attemptId:run.attemptId,provider:plan?.provider??input.provider??'',model:input.model,
+              },'role')
+              step({costLedger:account.costLedger,phase:'cost_reserved'})
+            }
+            account.calls++
+            let delivered:Proposal|undefined,reported:unknown,reportedModel:string|undefined
+            if(input.localSteps)req.onReply=(usage,model)=>{
+              reported=usage
+              reportedModel=model
+              const u=usage as typeof totals
+              totals.input_tokens+=u.input_tokens
+              totals.output_tokens+=u.output_tokens
+              request.onReply?.({...totals},model)
+            }
+            try{
+              delivered=await (this.model ? this.model(req) : dispatch(plan!.profile,req))
+            }finally{
+              if(settle){
+                const actual=this.store.get(id)
+                settle(delivered?.usage??(input.localSteps?reported:actual.usage),
+                  delivered?.actualModel??(input.localSteps?reportedModel:actual.actualModel))
+                if(!signal.aborted)step({costLedger:account.costLedger,phase:'cost_settled'})
+              }
+            }
+            if(plan&&grant)await this.runHooks(slot,run,plan,'afterModel',grant)
+            return delivered!
+          }
+          if(input.localSteps){
+            const result=await localLoop(this.store,run,attemptDir,snap,request,tests,carriedOps,{
+              guard,invoke,
+              approve:(binding,patch,commands)=>this.authorize(slot,id,'candidate',binding,patch,true,{role:'single',detail:!!input.localDetail,commands}),
+              checkHook:async phase=>{
+                if(plan&&grant)await this.runHooks(slot,run,plan,phase,grant)
+              },
+              phase:phase=>step({phase}),
+            })
+            answer={...result,usage:{...totals}}
+          }else answer=await invoke(request)
         } finally {
+          request.native?.close()
           if (lock) this.localSlots.delete(lock)
         }
       }
@@ -645,14 +856,28 @@ export class Engine {
     if (lease?.status === 'requested') {
       signal.throwIfAborted()
       const edits = new Map(answer.edits.map((f) => [f.path, f]))
+      // Mirror the already reviewed manifest. The lease may edit destination
+      // bytes only. Deletes and the old side of a move remain the host's job.
+      const initial = new Map<string,string>()
+      for(const f of sent) {
+        if(snap.remove?.includes(f.path))continue
+        const path=snap.moves?.find(m=>m.from===f.path)?.to??f.path
+        initial.set(path,f.content)
+      }
+      for(const path of snap.create??[]) {
+        if(carriedOps&&initial.has(path))continue
+        if(!edits.has(path)) throw new Problem(409,'HANDOFF_RESULT_UNAVAILABLE')
+        initial.set(path,'')
+      }
       if (
         answer.question ||
+        !initial.size ||
         edits.size !== answer.edits.length ||
-        answer.edits.some((f) => !files.includes(f.path) || looksSecret(f.content))
+        answer.edits.some((f) => !initial.has(f.path) || looksSecret(f.content))
       )
         throw new Problem(409, 'HANDOFF_RESULT_UNAVAILABLE')
       const folder = join(attemptDir, 'handoff')
-      const draft = sent.map((f) => textFile(f.path, edits.get(f.path)?.content ?? f.content))
+      const draft = Array.from(initial, ([path,content])=>textFile(path,edits.get(path)?.content??content))
       this.sessions.validateDispatch(run, await resourceSelection(input, this.store))
       await writeCopy(folder, draft)
       await verifyCopy(folder, draft)
@@ -676,6 +901,7 @@ export class Engine {
         copy.push(textFile(path, file.content))
       }
       await verifyCopy(folder, copy)
+      rememberEdit(this.store,run,'single',folder,copy)
       this.sessions.validateDispatch(run, await resourceSelection(input, this.store))
       step({
         phase: 'handoff_collected',
@@ -705,13 +931,13 @@ export class Engine {
       step({ state: 'stopped', phase: 'needs_clarification', reason: 'needs_clarification' })
       return
     }
-    const allowed = new Set([...files, ...(snap.create ?? []), ...(snap.moves ?? []).map((m) => m.to)])
+    const allowed = new Set(handoffPaths(input))
     if (answer.edits.some((f) => !allowed.has(f.path) || looksSecret(f.content)))
       throw new Error('UNSAFE_EDIT')
     const carried = sent.filter(
       (f) =>
         !answer.edits.some((e) => e.path === f.path) &&
-        snap.files.some((x) => x.path === f.path && x.content !== f.content),
+        allowed.has(f.path) && (carriedOps || snap.files.some((x) => x.path === f.path && x.content !== f.content)),
     )
     const { patch, candidate, changed, patchHash, candidateHash } = await propose(snap, [
       ...carried,
@@ -761,20 +987,45 @@ export class Engine {
       )
         throw new Error('CHECK_INPUT_CHANGED')
       step({ phase: 'checking_base' })
-      const pair = locked ? pairedSlot(this.store, attemptDir, tests, signal) : undefined
+      const mode = requireCheckBoundary(input)
+      const pair = locked
+        ? pairedSlot(this.store, attemptDir, tests, signal, [trees.baseHash, trees.candidateHash],mode)
+        : undefined
       const base = pair
         ? await pair(snap.files)
-        : await checkSlot(join(attemptDir, 'check-base'), snap.files, tests, signal)
+        : await checkSlot(
+            join(attemptDir, 'check-base'),
+            snap.files,
+            tests,
+            signal,
+            undefined,
+            mode,
+            this.store,
+            trees.baseHash,
+          )
       if (!base?.length) return compareChecks(base)
+      recordToolOutput(this.store,run,'single','base',trees.baseHash,base,snap.files)
       await this.gate(slot, run)
       step({ phase: 'checking_candidate' })
       const after = pair
         ? await pair(candidate)
-        : await checkSlot(join(attemptDir, 'check-candidate'), candidate, tests, signal)
+        : await checkSlot(
+            join(attemptDir, 'check-candidate'),
+            candidate,
+            tests,
+            signal,
+            undefined,
+            mode,
+            this.store,
+            trees.candidateHash,
+          )
+      if(after?.length)recordToolOutput(this.store,run,'single','candidate',trees.candidateHash,after,candidate)
       return compareChecks(base, after)
     }
     await this.gate(slot, run)
+    if(plan && singleGrant && tests.length && !question) await this.runHooks(slot,run,plan,'beforeCheck',singleGrant)
     const report = await check()
+    if(plan && singleGrant && tests.length && !question) await this.runHooks(slot,run,plan,'afterCheck',singleGrant)
     await this.gate(slot, run)
     const original = await preview(sources(input)).then(
       (x) => (x.baseHash === input.expectedHash ? ('unchanged' as const) : ('changed' as const)),

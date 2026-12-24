@@ -79,6 +79,48 @@ test('P6-1 · canvas run, test consent, hooks, reject + retract, one approval, r
   assert.equal(await content(), original, show())
   assert.equal(writes.at(-1), '/receipts/' + receipt + '/undo')
 })
+test('TUI reviews a stopped canvas question and launches the exact reply only after confirmation', async (t) => {
+  const { engine, api, make, store, board, command, show, run, writes } = await setup(t)
+  const model = engine.model!
+  const reply = '배송비는 한 번만 더하세요'
+  const delivered: string[] = []
+  engine.model = async request => {
+    if (request.instruction.includes(reply)) delivered.push(request.task || 'code')
+    else if (!request.task) return { summary: '', edits: [], question: '배송비 처리는?' }
+    return model(request)
+  }
+  const graph = make()
+  const { planHash } = await api('flows/plan', { graph })
+  const { id } = await api('flows/run', { graph, planHash, allowSend: true })
+  const deadline = Date.now() + 25000
+  while (engine.slots.has(id) && Date.now() < deadline) {
+    const live = await api('runs/' + id + '/live')
+    const q = live.questions?.[0]
+    if (q) await api('runs/' + id + '/live', { revision: live.revision, action: 'deferRole',
+      role: q.role, attempt: q.attempt, questionId: q.questionId })
+    await pause(40)
+  }
+  await board.refresh(true)
+  assert.equal(run()?.state, 'stopped', show())
+  assert.match(show(), /캔버스 답변 검토/)
+  run()!.team!.roles.fix.provider = 'openai-api'
+  await command('e')
+  assert.match(board.s.message, /PC 웹 캔버스/)
+  assert.equal(board.s.draft, undefined)
+  await board.refresh(true)
+  await command('e', reply, '\r')
+  assert.match(show(), /캔버스 답변과 부분 재실행 검토/)
+  assert.match(show(), /수신자 · fix/)
+  assert.match(show(), new RegExp(reply))
+  assert.deepEqual(writes, [])
+  assert.equal(store.get(id).state, 'stopped')
+  await Promise.all([board.input('y'), board.input('y')])
+  assert.deepEqual(writes, ['/flows/run'])
+  assert.equal(store.get(id).state, 'superseded')
+  assert.equal(run()?.parentId, id, show())
+  while (!delivered.length && Date.now() < deadline) await pause(40)
+  assert.deepEqual(delivered, ['code'])
+})
 test('P6-1 · answer, retract and toggle the exact bot rule through the PC API', async (t) => {
   const { dir, api, client, writes, board, show, command, input } = await setup(t)
   const b = await api('bots', {

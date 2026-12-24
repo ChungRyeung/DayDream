@@ -103,6 +103,55 @@ for (const large of [false, true])
     },
   )
 
+test('private worktree preparation isolates simultaneous cache hits and holds an interrupted attempt', async (t) => {
+  const { root, dir, run, selection, cacheRoot, baseHash } = await fixture(t)
+  const source = async () =>
+    Promise.all([
+      readFile(join(dir, '.git', 'config')),
+      readFile(join(dir, '.git', 'index')),
+      gitPlumbing(dir, ['worktree', 'list', '--porcelain']),
+      gitPlumbing(dir, ['for-each-ref']),
+      gitPlumbing(dir, ['stash', 'list']),
+    ])
+  const original = await source()
+  await run()
+  const start = async (name: string) => {
+    const attemptDir = join(root, name)
+    await mkdir(attemptDir)
+    return snapshot({ ...selection, cacheRoot, expectedHash: baseHash, attemptDir }, true)
+  }
+  const [a, b] = await Promise.all([start('private-1'), start('private-2')])
+  for (const s of [a, b]) {
+    assert.equal(s.cache, 'hit')
+    assert.ok(s.privateWorktree)
+    assert.equal(await readFile(join(s.baseDir, 'approved.txt'), 'utf8'), 'selected content')
+    await assert.rejects(lstat(join(s.baseDir, '.git')), { code: 'ENOENT' })
+    await assert.rejects(lstat(join(s.candidateDir, '.git', 'worktrees')), { code: 'ENOENT' })
+    await assert.rejects(lstat(join(s.candidateDir, '.env')), { code: 'ENOENT' })
+  }
+  const attemptDir = join(root, 'held')
+  await mkdir(join(attemptDir, 'wt'), { recursive: true })
+  const manual = join(attemptDir, 'wt', 'manual.txt')
+  await writeFile(manual, 'preserve')
+  await writeFile(join(attemptDir, '.ac-private-worktree'), 'unknown')
+  await assert.rejects(
+    snapshot({ ...selection, cacheRoot, expectedHash: baseHash, attemptDir }, true),
+    /PRIVATE_WORKTREE_HELD/,
+  )
+  assert.equal(await readFile(manual, 'utf8'), 'preserve')
+  await writeFile(join(dir, '.gitattributes'), '* text eol=crlf\n')
+  const attributed = { ...selection, files: [...selection.files, '.gitattributes'] }
+  const path = join(root, 'attributes')
+  await mkdir(path)
+  const fallback = await snapshot(
+    { ...attributed, expectedHash: (await preview(attributed)).baseHash, attemptDir: path },
+    true,
+  )
+  assert.equal(fallback.privateWorktree, undefined)
+  assert.equal(await readFile(join(fallback.baseDir, 'approved.txt'), 'utf8'), 'selected content')
+  assert.deepEqual(await source(), original)
+})
+
 test('cache tampering, source change, and overlapping roots never restore stale data', async (t) => {
   const { cacheRoot, dir, run, selection } = await fixture(t)
   assert.equal((await run()).cache, 'miss')

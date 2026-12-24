@@ -194,6 +194,18 @@ try {
   }))
   assert.equal(result.active.length, 2)
   assert.ok(result.active.every((t) => t.interactive && t.attached && !t.taskSent && t.attemptMatched))
+  assert.equal(await page.locator('body.dd-split #canvas:not([inert])').count(),1)
+  for(const turn of live.console.turns){
+    const tile=page.locator('.cv-node[data-node="'+turn.role+'"]')
+    await click(tile.locator('.cv-node-head'))
+    assert.equal(await pane(turn.role).getAttribute('aria-current'),'true')
+    assert.equal(await pane(turn.role).getAttribute('data-call'),turn.call)
+    assert.equal(await pane(turn.role).getAttribute('data-attempt'),turn.attempt)
+    const other=turn.role==='fix'?'spec':'fix'
+    await click(pane(other).locator('.part-heading'))
+    assert.equal(await page.locator('.cv-node.selected').getAttribute('data-node'),other)
+  }
+  result.sameCanvas=true
   assert.equal(store.get(id).team.roles.plan.actualModel, 'gemma4:12b')
   result.plan = 'gemma4:12b'
   await page.locator('[data-studio="workflow"]').click()

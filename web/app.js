@@ -1,26 +1,33 @@
-import { e, tasks, split, errorText, button, ib, json, fold, providers } from './ui.js'
+import { isPaid, e, tasks, split, errorText, button, ib, json, fold, providers } from './ui.js'
+import { confirmTeamAnswer, dependentChoices } from './consult.js'
 import {
+  catalogNote,
   fresh,
   normalize,
   detected,
   compose,
   launchPane,
+  pricedRoles,
   buildInput,
+  plannedOperations,
   launchPreview,
   defaultModelFor,
+  modelAdviceRequest,
   probeRoles,
 } from './launch.js'
-import { intent, pendingCard } from './pc-outbox.js'
-import { rail, aside, focus } from './views.js'
+import { intent, pendingCard, rememberPending, forgetPending, originalRequest } from './pc-outbox.js'
+import { rail, aside, focus, lifecycleView, effectTitle } from './views.js'
 import { inspector } from './inspector.js'
 import { runAction, roleSkills } from './actions.js'
 
 import { canvasEditor } from './canvas.js'
 import { remotePanel } from './pc-remote.js'
 import { skillPanel } from './skills.js'
+import { backupPanel } from './backup-policy.js'
 import { botPanel } from './bots.js'
 import { createStudio } from './studio.js'
 import { ttyHeaders, ttyPicker } from './tty-picker.js'
+import { recentEvents, watchChanges } from './run-events.js'
 
 const $ = (q) => document.querySelector(q)
 const ticket = location.hash.slice(1)
@@ -57,6 +64,7 @@ const s = {
   freeze: false,
 }
 let features = new Set()
+let stream, appliedCursor = 0, recent = []
 let token = sessionStorage.canvasToken,
   busy = false,
   polling = false,
@@ -71,6 +79,8 @@ const toast = (msg) => {
   timer = setTimeout(() => (notice.textContent = ''), 4000)
 }
 function signedOut() {
+  forgetPending()
+  stream?.abort()
   studio.reset()
   sessionStorage.removeItem('canvasToken')
   token = null
@@ -87,10 +97,10 @@ function offline(message) {
   banner.hidden = !message
   banner.textContent = message ?? ''
 }
-async function request(path, body, record = false, interactive = []) {
+async function request(path, body, record = false, interactive = [], retry) {
   if (record && s.offline) throw Error('연결 상태와 이전 요청을 먼저 확인하세요.')
   const headers = { 'X-Canvas': token, ...ttyHeaders(path, body, interactive) }
-  const key = crypto.randomUUID()
+  const key = retry?.key ?? crypto.randomUUID()
   if (body) {
     headers['Content-Type'] = 'application/json'
     headers['Idempotency-Key'] = key
@@ -98,7 +108,11 @@ async function request(path, body, record = false, interactive = []) {
   const serialized = body ? JSON.stringify(body) : undefined
   const journal = record ? await intent(key, path, serialized) : null
   if (journal) {
-    await request('/ui/outbox', journal)
+    if (retry) headers['X-Canvas-Retry'] = retry.nonce
+    else {
+      await request('/ui/outbox', journal)
+      if (!interactive.length) rememberPending(journal,serialized)
+    }
     headers['X-Canvas-Recorded'] = '1'
   }
   let response, value
@@ -118,6 +132,8 @@ async function request(path, body, record = false, interactive = []) {
   }
   if (response.status === 401) signedOut()
   if (journal && response.status < 500 && response.status !== 401) {
+    if (value?.error === 'RETRY_UNPROVEN') throw Error('요청 상태가 변경되었습니다. 미확인 요청을 다시 여세요.')
+    forgetPending(key)
     try {
       await request('/ui/outbox/ack', { key, hash: journal.hash })
     } catch {
@@ -130,14 +146,29 @@ async function request(path, body, record = false, interactive = []) {
 const get = (path) => request(path)
 // These writes use the same durable receipts as runs, without closing the canvas editor.
 const recordedEdits = new Set([
+  '/files/apply',
+  '/file-groups/apply',
+  '/file-groups/resume',
+  '/file-groups/undo',
+  '/file-groups/stop',
+  '/setting-versions',
+  '/setting-defaults/bind',
+  '/backups/rule',
+  '/backups/change',
   '/flows',
   '/flows/memory/pin',
   '/flows/memory/forget',
   '/subflows',
   '/subflows/copy',
 ])
-const post = (path, body) => request(path, body, recordedEdits.has(path))
+const post = (path, body) => request(path, body, recordedEdits.has(path)||
+  (path==='/project/index/register'&&!!body?.confirm))
 const remote = remotePanel({ modal, dialog, get, post })
+let nextBackupNotice=0
+const backups=backupPanel({get,post,dialog,modal,toast:(message)=>toast(message),refresh:async()=>{
+  nextBackupNotice=0
+  await refresh(true)
+}})
 const skills = skillPanel({
   modal,
   dialog,
@@ -166,10 +197,18 @@ const bots = botPanel({
   },
 })
 const editor = canvasEditor($('#canvas'), {
+  usageRuns:()=>s.runs,
   get,
   post,
   mutate,
-  openStudio: () => studio.open(true),
+  previewDraft,
+  openStudio: (role) => studio.open(true,role),
+  pick: (id,role) => {
+    if(id!==s.run?.id)return
+    rememberRole(role)
+    studio.follow(id,role)
+  },
+  leave: () => studio.hide(),
   modal,
   dialog,
   toast,
@@ -180,8 +219,8 @@ const editor = canvasEditor($('#canvas'), {
     select(id)
     paint()
   },
-  focus: (id) => {
-    if (id && s.run && tasks(s.run)[id]) chooseRole(id)
+  focus: (id, tab = 0) => {
+    if (id && s.run && Object.hasOwn(tasks(s.run), id)) chooseRole(id, tab)
     paint()
   },
 })
@@ -192,6 +231,26 @@ const studio = createStudio({
   toast,
   runs: () => s.runs,
   current: () => s.run,
+  selection: () => editor.isOpen() ? editor.selection() : s.role,
+  drafting: () => (editor.isOpen() && !editor.runId()) || (!s.run && hasDraft()),
+  pick: (id,role) => {
+    if (!s.runs.some(r=>r.id===id)) return
+    if (id!==s.run?.id || (editor.isOpen() && !editor.runId())) {
+      select(id)
+      if (s.run.input.graph) editor.follow(s.run,editor.lastNode(id)||s.role)
+      else if (editor.isOpen()) editor.hide()
+      paint()
+    }
+    if(role) {
+      rememberRole(role)
+      editor.follow(s.run,role)
+    }
+  },
+  events: data => editor.events(data),
+  dock: on => {
+    if(!on) dockDetails(false)
+    editor.dock(on)
+  },
   focus: (id) => {
     editor.hide()
     sessionStorage.acCanvas = 'focus'
@@ -201,8 +260,31 @@ const studio = createStudio({
     $('#decision-card')?.focus()
     $('#decision-card')?.scrollIntoView({ block: 'start' })
   },
-  canvas: () => (editor.isOpen() ? undefined : editor.open()),
+  canvas: () => {
+    if(editor.isOpen() && !editor.runId())return
+    if(s.run?.input?.graph)return editor.follow(s.run,editor.runId()===s.run.id ? editor.selection()||s.role : s.role)
+    return !s.run && hasDraft()?editor.importDraft(s.d):editor.open()
+  },
 })
+function hasDraft(){
+  return [s.d.dir,s.d.goal,s.d.files,s.d.tests].some(v=>v?.trim())
+}
+function dockDetails(on,tab=s.tab){
+  const host=on?$('#canvas'):shell
+  const pane=$('#pane')
+  if(pane.parentElement!==host)host.append(pane)
+  document.body.classList.toggle('dd-details',on)
+  if(on && s.run){
+    chooseRole(s.role,tab)
+    paint()
+    requestAnimationFrame(()=>editor.center())
+  }
+}
+function rememberRole(role) {
+  if(!role || !s.run || !Object.hasOwn(tasks(s.run),role) || role===s.role) return
+  chooseRole(role,document.body.classList.contains('dd-details')?s.tab:1)
+  paint()
+}
 async function mutate(path, body, message = '요청을 처리했습니다.', open = false, interactive = []) {
   const result = await request(path, body, true, interactive)
   modal.close()
@@ -291,7 +373,7 @@ async function detail() {
   const r = s.run,
     tab = s.tab
   if (s.freeze && tab === 1) return
-  const key = [r.id, r.stateVersion, r.latestCursor, s.role, tab].join('/')
+  const key = [r.id, r.stateVersion, r.latestCursor, s.role, tab,s.diffMode].join('/')
   if (cacheKey === key) return
   cacheKey = key
   const ticket = ++detailId
@@ -299,9 +381,13 @@ async function detail() {
   let data = {}
   try {
     if (tab === 0) {
+      const scope=s.diffMode
+      if (['staged','unstaged','all'].includes(scope)) {
+        try { data.git=await get(path+'git/'+scope) } catch(err){data.gitError=errorText(err.message)}
+      }
       if (r.patchHash) data.patch = (await get(path + 'diff')).patch
       if (r.review && r.state === 'waiting_approval') data.final = await get(path + 'final')
-    } else if (tab === 1) data.events = await get(path + 'events?after=0')
+    } else if (tab === 1) data.events = await recentEvents(get, r, recent)
     else if (tab === 5) data.hooks = await get(path + 'hooks')
     else data.context = await get(path + 'context')
   } catch (err) {
@@ -310,6 +396,7 @@ async function detail() {
   if (ticket !== detailId || s.run?.id !== r.id || s.run.stateVersion !== r.stateVersion || s.tab !== tab)
     return
   if (data.error) cacheKey = ''
+  if (data.events) recent = data.events
   s.detail = data
   render($('#pane'), inspector(s))
 }
@@ -344,7 +431,7 @@ function select(id) {
           tab >= 0 &&
           tab < 6 &&
           [0, 1, 2].includes(mode) &&
-          ['role', 'candidate', 'collected', 'final'].includes(diffMode)
+          ['role', 'candidate', 'collected', 'final','staged','unstaged','all','run'].includes(diffMode)
         )
           Object.assign(s, { role, tab, mode, diffMode })
       } catch {
@@ -354,12 +441,38 @@ function select(id) {
   }
 }
 async function readDashboard() {
-  const [runs, questions, pending] = await Promise.all([
-    get('/runs'),
+  let backupNotice=s.backupNotice
+  if(Date.now()>=nextBackupNotice&&features.has('backup')){
+    nextBackupNotice=Date.now()+60000
+    try {backupNotice=await get('/backups/notice')}catch { /* optional advisory */ }
+  }
+  const [{ runs, cursor }, questions, pending, lifecycle] = await Promise.all([
+    get('/runs/snapshot'),
     features.has('personal_bots') ? get('/ui/questions') : [],
     features.has('web_outbox') ? get('/ui/outbox') : [],
+    features.has('pc_lifecycle') ? get('/lifecycle').catch(()=>s.lifecycle) : undefined,
   ])
-  return { runs, questions, pending }
+  return { runs, cursor, questions, pending, backupNotice,lifecycle }
+}
+async function subscribe() {
+  let wake
+  while (token) {
+    stream = new AbortController()
+    try {
+      await watchChanges(token, appliedCursor, (id) => {
+        if (id <= appliedCursor || wake) return
+        wake = setTimeout(() => {
+          wake = undefined
+          void refresh()
+        }, 100)
+      }, stream.signal)
+    } catch {
+      // Recover a missing or invalid cursor from a fresh, authenticated snapshot.
+    }
+    if (!token) return
+    await new Promise((resolve) => setTimeout(resolve, 1800))
+    await refresh()
+  }
 }
 async function showOutbox() {
   s.pending = await get('/ui/outbox')
@@ -374,12 +487,26 @@ async function refresh(force = false) {
     const { runs } = dashboard
     if (now !== revision) return
     const wasOffline = s.offline
+    let editNoticeChanged=false
+    if(features.has('web_outbox')){
+      const edits=await get('/ui/edit-notices'+(s.run?'?selected='+encodeURIComponent(s.run.id):'')).catch(()=>null)
+      if(now!==revision)return
+      if(edits&&edits.revision!==s.editNotices?.revision){
+        editNoticeChanged=true
+        s.editNotices=edits
+        if(edits.rows.length)toast('제출 뒤 바뀌거나 확인이 필요한 편집 사본 '+edits.rows.length+'개 · 폴더 탭에서 확인하세요.')
+      }
+    }
+    const before=s.lifecycle?.items?.[0]?.id
+    const next=dashboard.lifecycle?.items?.[0]
+    if(s.lifecycle && dashboard.lifecycle?.notify && next && next.id!==before)
+      toast(effectTitle(next)+' · '+next.paths+'개 경로 · PC 적용 정책과 기록')
     Object.assign(s, dashboard)
-    studio.sync()
-    let changed = force || wasOffline
+    let changed = force || wasOffline || editNoticeChanged
     if (s.run) {
       const run = runs.find((x) => x.id === s.run.id)
       if (!run) {
+        if(editor.runId())editor.hide()
         select()
         changed = true
       } else if (
@@ -392,6 +519,7 @@ async function refresh(force = false) {
         changed = true
       }
     }
+    studio.sync()
     offline()
     if (sessionStorage.canvasPending && !modal.open) {
       const { key } = JSON.parse(sessionStorage.canvasPending)
@@ -428,6 +556,7 @@ async function refresh(force = false) {
         void detail()
       }
     }
+    appliedCursor = dashboard.cursor
   } catch (err) {
     if (now === revision && token) offline('실행 기록을 불러올 수 없습니다. ' + errorText(err.message))
   } finally {
@@ -463,18 +592,32 @@ function projectList() {
       .join('') || '<p>실행한 프로젝트가 없습니다.</p>',
   )
 }
+function keyControls(refs) {
+  if (!refs.length) return ''
+  return '<article class="card"><b>별도 과금 API 키 연결</b><p class="note">PC에 등록한 암호화 파일의 별칭만 표시합니다. 변경 시 이전 전송 계획은 무효화됩니다. 데몬을 다시 시작하면 연결이 해제됩니다.</p>' +
+    refs.map(({ provider, aliases, revision, index }) =>
+      `<div class="row"><label>${e(providers[provider])}<select aria-label="${e(providers[provider])} 키 선택"><option value="">연결 해제</option>${aliases.map((name, i) => `<option value="${i}"${i === index ? ' selected' : ''}>${e(name)}</option>`).join('')}</select></label><button type="button" data-act="key-reference" data-id="${e(provider)}" data-key="${e(revision)}">변경 적용</button></div>` +
+      (aliases.length ? '' : '<p class="ask">키 폴더와 별칭 설정을 확인하세요.</p>'),
+    ).join('') + '</article>'
+}
 async function probe(d, show) {
   const result = await probeRoles(d, post, show)
   detected(d, result)
   d.project = result.project
   if (show) {
+    const refs = d.localOnly ? [] : await get('/providers/key-reference')
     dialog(
       '제공자 연결 상태',
-      '<article class="card"><b>작업본 격리 · 독립 사본</b><p>승인된 파일만 별도로 구성합니다. Git worktree는 공유 참조와 설정에 대한 쓰기 차단을 확인하지 못해 보류 중입니다.</p></article>' +
+      keyControls(refs) +
+      '<article class="card"><b>작업본 격리 · 독립 사본</b><p>승인된 파일만 별도로 구성합니다. 원본 저장소와 연결되는 Git worktree는 사용하지 않습니다.</p><p>' +
+        (result.project?.privateWorktree
+          ? '비공개 worktree 준비가 켜져 있습니다. 선택한 파일 중 .gitattributes가 있으면 독립 복사로 진행합니다. 임시 worktree는 AI 호출 전에 해제합니다.'
+          : '실험 기능을 사용하려면 PC에서 DAYDREAM_PRIVATE_WORKTREE=1로 설정하고 데몬을 다시 시작하세요. 커밋이 있는 Git 프로젝트에서 비공개 사본으로 기준본을 준비합니다.') +
+        '</p></article>' +
         result.profiles
           .map(
             (p) =>
-              `<article class="card"><div class="row"><b>${e(providers[p.provider] || p.provider)}</b><span class="${p.available ? 'ok' : 'ask'}">${p.available ? (p.provider === 'openai-api' ? '별도 과금 · 인증 미검증' : '사용 가능') : '확인 필요'}</span></div><p>${e(p.reasons.map(errorText).join(' · '))}</p><p class="note">${p.lastReply ? '마지막 응답 · ' + e([p.lastReply.version, p.lastReply.model, p.lastReply.kind, new Date(p.lastReply.at).toLocaleString('ko-KR')].filter(Boolean).join(' · ')) : '이 프로필에서 확인한 응답 기록이 없습니다.'}</p>${fold('모델과 연결 정보', json(p))}</article>`,
+              `<article class="card"><div class="row"><b>${e(providers[p.provider] || p.provider)}</b><span class="${p.available ? 'ok' : 'ask'}">${p.available ? (isPaid(p.provider) ? '별도 과금 · 인증 미검증' : '사용 가능') : '확인 필요'}</span></div><p>${e(p.reasons.map(errorText).join(' · '))}</p><p class="note">${p.lastReply ? '마지막 응답 · ' + e([p.lastReply.version, p.lastReply.model, p.lastReply.kind, new Date(p.lastReply.at).toLocaleString('ko-KR')].filter(Boolean).join(' · ')) : '이 프로필에서 확인한 응답 기록이 없습니다.'}</p>${catalogNote(p)}${p.models?.length ? '<p class="note">'+e(p.models.join(' · '))+'</p>' : ''}${fold('모델과 연결 정보', json(p))}</article>`,
           )
           .join(''),
     )
@@ -482,6 +625,57 @@ async function probe(d, show) {
     openPane()
     toast('현재 연결과 설치된 자료를 확인했습니다.')
   }
+}
+// Both the main composer and the separate canvas API draft use this same
+// planning, consent and recorded submission path.
+async function previewDraft(d, reference) {
+  const snapshot = structuredClone(d)
+  const ops=plannedOperations(snapshot)
+  if (!d.dir.trim() || !d.goal.trim() || (!split(d.files).length && !ops.create?.length))
+    throw Error('폴더, 코드 파일과 작업 지시를 입력하세요.')
+  if (
+    d.recipe !== 'local-to-review' &&
+    (d.recipe !== 'single' || d.scope === 'applicable') &&
+    !split(d.tests).length
+  )
+    throw Error('검증할 테스트 파일을 한 개 이상 입력하세요. 예시로 main.test.mjs, test_main.py, main.vitest.test.ts가 있습니다.')
+  const info = await post('/preview', {
+    dir: d.dir.trim(),
+    ...ops,
+    files: split(d.files),
+    tests: split(d.tests),
+    base: d.base,
+  })
+  const body = buildInput(snapshot, info)
+  reference?.guard(body)
+  const plan = await post('/plan', body)
+  const planHash = plan.planHash ?? plan.context?.planHash
+  if (!planHash) throw Error('전송 계획의 지문을 확인할 수 없습니다.')
+  const paid = isPaid(body.provider)
+  const picker = ttyPicker('/runs', body, plan)
+  let submitted = false
+  dialog(
+    reference ? '단일 실행 전송 전 검토 · 제안만 받기' : '전송 전 검토',
+    picker.html + (info.projectPolicy?fold('적용할 프로젝트 설정 · 버전 '+info.projectPolicy.revision,json(info.projectPolicy),true):'') + launchPreview(body, plan, info),
+    paid ? '과금에 동의하고 1회 실행' : '확인하고 실행',
+    async () => {
+      reference?.guard(body)
+      if (paid && !modal.querySelector('#paid-consent')?.checked)
+        throw Error('별도 API 과금에 동의해야 실행할 수 있습니다.')
+      if (paid && submitted) throw Error('DIRECT_RESULT_UNKNOWN')
+      const selected = picker.selected(modal)
+      submitted = true
+      const result = await mutate(
+        '/runs',
+        { ...body, planHash, ...(paid ? { allowPaid: true } : {}) },
+        '실행을 시작했습니다.',
+        !reference,
+        selected,
+      )
+      if (result?.id) reference?.remember(result.id)
+      return result
+    },
+  )
 }
 async function dispatch(el) {
   const { act, id, key, role, tab, mode, path } = el.dataset
@@ -493,22 +687,122 @@ async function dispatch(el) {
     cv: 'canvas',
     canvas: 'canvas',
     'canvas-run': 'canvas',
+    'canvas-checkpoints': 'canvas',
   }[act]
   if (required && !features.has(required)) throw Error('이 설치 구성에서 사용할 수 없는 기능입니다.')
   switch (act) {
+    case 'run-budget': {
+      const {editBudget}=await import('./budget.js')
+      return editBudget(pricedRoles(d),{dialog,modal},value=>{
+        d.costPlan=value
+        paint()
+      })
+    }
+    case 'clear-budget':
+      delete d.costPlan
+      return paint()
+    case 'project-costs': {
+      const {projectCosts}=await import('./budget.js')
+      if(s.run)return dialog('폴더 및 실행 비용',projectCosts(s.run,s.runs))
+      return
+    }
+    case 'live-role':
+      if(!$('#studio').hidden)return studio.follow(s.run?.id,s.role)
+      return studio.open(true,s.role)
+    case 'answer-live': {
+      const run=s.run, agent=run?.team?.roles[role]
+      if(!agent?.questionId)return
+      const url='/runs/'+run.id+'/live'
+      const current=await get(url)
+      const q=current.questions?.find(q=>q.questionId===agent.questionId&&q.attempt===agent.attemptId&&q.role===role)
+      if(!q)return toast('이 질문은 실시간 응답 대상이 아닙니다. 실행 종료 후 재시도에서 답변하세요.')
+      const draft='qa/'+q.questionId
+      dialog('진행 중인 역할에 답변',`<p>${e(role)} · ${e(providers[agent.provider])} · ${e(agent.model||'기본 모델')}</p>
+        <p class="ask prose">${e(q.question)}</p>
+        <label>답변<textarea autofocus rows="5" maxlength="1536" id="qa-reply">${e(s.drafts.get(draft)||'')}</textarea></label>
+        <p>${e(new Date(q.expiresAt).toLocaleTimeString())}까지 답변할 수 있습니다. 기본값은 이 담당자에게만 새 시도로 전송합니다.</p>
+        <label>반영 범위<select id="qa-scope">
+        <option value="role">질문한 역할에만 답변</option>${dependentChoices(q)}
+        ${q.resumeCodex?'<option value="resume-codex">같은 역할의 Codex 저장 대화를 재개하고 답변 전송</option>':''}
+        ${current.sharedAllowed ? '<option value="shared">공통 요구사항 변경 · 전체 역할 다시 배정</option>' : ''}</select></label>`,'답변하고 계속',async()=>{
+        const text=$('#qa-reply').value.trim()
+        if(!text)return $('#qa-reply').focus()
+        const choice=$('#qa-scope').value
+        const resumeCodex=choice==='resume-codex'
+        const scope=resumeCodex?'role':['shared','role'].includes(choice)?choice:'dependent'
+        const latest=await get(url)
+        const active=latest.questions?.find(x=>x.questionId===q.questionId&&x.attempt===q.attempt)
+        if(!active) throw Error('STALE_QUESTION')
+        if(resumeCodex&&!active.resumeCodex)throw Error('저장 대화 연결이 해제되었거나 기한이 만료됐습니다.')
+        const option=active.options?.find(o=>o.digest===choice)
+        if(scope!=='role') {
+          if(scope==='dependent'?!option:!latest.sharedAllowed)throw Error('SHARED_RULE_UNAVAILABLE')
+          if(!confirmTeamAnswer(latest,text,option))return
+        }
+        if(resumeCodex&&!active.resumeCodex)throw Error('NATIVE_RESUME_BLOCKED')
+        await post(url,{revision:latest.revision,action:'answerRole',role,attempt:q.attempt,questionId:q.questionId,text,scope,audience:option?.digest,
+          ...(resumeCodex?{resumeCodex:true}:{})})
+        s.drafts.delete(draft)
+        modal.close()
+        toast('답변을 접수했습니다. 다음 호출의 배정 상태는 협업 흐름에서 볼 수 있습니다.')
+      })
+      $('#qa-reply').oninput=ev=>s.drafts.set(draft,ev.target.value)
+      return
+    }
+    case 'desktop-code':
+    case 'desktop-shell': {
+      const r=s.run, kind=act==='desktop-code'?'code':'shell'
+      if(!r||r.team||r.state!=='waiting_handoff')return
+      return dialog('PC 편집 사본 열기',`<p>${e(r.input.goal)}</p><p>원본과 분리된 편집 사본에서 엽니다. 직접 실행하는 명령은 PC 계정의 권한을 사용합니다. 저장한 변경은 별도로 제출하세요.</p>`,kind==='code'?'VS Code 열기':'PowerShell 열기',async()=>{
+        await post('/runs/'+r.id+'/desktop',{attempt:r.attemptId,kind})
+        modal.close()
+      })
+    }
     case 'studio':
-      return studio.open()
+      if(!s.run&&!editor.isOpen())await refresh(true)
+      return studio.open(!!s.run?.team,editor.isOpen()?editor.selection():s.role)
     case 'refresh-detail':
       cacheKey = ''
       return detail()
     case 'outbox':
       return showOutbox()
+    case 'saved-result': {
+      const row=s.pending.find(item=>item.key===id)
+      if(!row?.hasOriginal)return showOutbox()
+      const {receipt}=await get('/requests/'+id)
+      const original=row.target?.file||row.target?.group?receipt.result?.snapshot:receipt.result
+      return dialog('요청 당시 기록',pendingCard(row,false)+
+        (original?json(original):'<p>이전 형식의 요청에는 결과 사본이 없습니다. 영수증에서 현재 상태를 확인하세요.</p>')+
+        button('outbox','미확인 요청으로 돌아가기','','tiny'))
+    }
+    case 'backups':
+      return backups(el)
+    case 'pc-files': {
+      const {filePanel}=await import('./file-operations.js')
+      const folders=[s.run?.input?.dir,s.d?.dir,...s.runs.map(r=>r.input.dir)].filter(Boolean)
+      return filePanel(el,{get,post,dialog,modal,toast,folders:[...new Set(folders)]})
+    }
     case 'open-request':
       modal.close()
       await refresh(true)
       select(id)
       paint()
       return
+    case 'retry-request': {
+      const row = s.pending.find(item=>item.key===id)
+      if (!row) return showOutbox()
+      const original = await originalRequest(row)
+      return dialog('동일한 요청을 다시 보낼까요?',pendingCard(row,false) +
+        '<p>이 탭의 원래 내용과 요청 키를 그대로 사용합니다. 모델 호출이나 승인 등 원래 작업의 효과가 발생할 수 있습니다.</p><details><summary>요청 내용 보기</summary><pre>'+e(JSON.stringify(original,null,2))+'</pre></details>',
+        '같은 요청 한 번 전송',async()=>{
+          const {key,path,hash}=row
+          const {nonce}=await post('/ui/outbox/retry',{key,path,hash,confirm:true})
+          await request(path,original,true,[],{key,nonce})
+          modal.close()
+          await refresh(true)
+          toast('원래 요청의 응답을 받았습니다.')
+        })
+    }
     case 'ack-request': {
       const row = s.pending.find((item) => item.key === id)
       if (!row) return showOutbox()
@@ -519,6 +813,7 @@ async function dispatch(el) {
         '대조 완료',
         async () => {
           await post('/ui/outbox/ack', { key: row.key, hash: row.hash })
+          forgetPending(row.key)
           modal.close()
           await refresh(true)
         },
@@ -534,9 +829,16 @@ async function dispatch(el) {
     case 'cv':
       return editor.action(el)
     case 'canvas':
+      if(s.run?.input?.graph)return editor.follow(s.run,s.role)
+      if(!s.run && hasDraft())
+        return editor.importDraft(s.d)
       return editor.open()
     case 'canvas-run':
       return editor.open(s.run)
+    case 'canvas-checkpoints':
+      if (!s.run?.input?.graph || s.run.id !== el.dataset.checkpoint) throw Error('실행 기록을 다시 선택하세요.')
+      await editor.open(s.run)
+      return editor.action(el)
     case 'close':
       modal.close()
       return
@@ -567,9 +869,23 @@ async function dispatch(el) {
     case 'projects':
       projectList()
       return
+    case 'lifecycle':
+      return dialog('PC 적용 정책과 기록',lifecycleView(await get('/lifecycle')))
+    case 'effect-open':
+      modal.close()
+      select(id)
+      break
     case 'open':
       select(id)
       break
+    case 'open-context': {
+      const target = s.runs.find(r => r.id === id)
+      if (!target?.hostSessionId || target.hostSessionId !== s.run?.hostSessionId)
+        throw Error('이 세션에서 해당 실행을 찾을 수 없습니다.')
+      select(id)
+      chooseRole(s.role, 3)
+      break
+    }
     case 'to-decision':
       $('#decision-card')?.focus()
       $('#decision-card')?.scrollIntoView({ block: 'start' })
@@ -597,7 +913,11 @@ async function dispatch(el) {
       if (s.hidden || s.mobile) openPane()
       else s.hidden = true
       break
+    case 'split-diff':
+    case 'split-log':
+      return dockDetails(true,el.dataset.act==='split-diff'?0:1)
     case 'hide-pane':
+      if(document.body.classList.contains('dd-details'))return dockDetails(false)
       s.hidden = !s.mobile
       s.section = 'main'
       break
@@ -606,12 +926,39 @@ async function dispatch(el) {
       break
     case 'role':
       chooseRole(role, tasks(s.run)[role]?.patch ? 0 : 1)
+      if(document.body.classList.contains('dd-details')){
+        editor.follow(s.run,role)
+        studio.follow(s.run.id,role)
+      }
       break
+    case 'first-error': {
+      const row=el.closest('.candidate')?.querySelector('[data-failed-case]')
+      if(!row) return
+      const open=row.closest('details')
+      if(open)open.open=true
+      row.focus({preventScroll:true})
+      row.scrollIntoView({block:'center'})
+      if(!s.mobile) {
+        const owner=role==='combined'?Object.keys(tasks(s.run)).find(k=>tasks(s.run)[k].nodeRole==='code'):
+          role==='C+T'?'code':role
+        chooseRole(owner,0,'candidate')
+        paint()
+        const current=[...document.querySelectorAll('[data-act="first-error"]')].find(b=>b.dataset.role===role)
+          ?.closest('.candidate')?.querySelector('[data-failed-case]')
+        if(current) {
+          const panel=current.closest('details')
+          if(panel)panel.open=true
+          current.focus({preventScroll:true})
+          current.scrollIntoView({block:'center'})
+        }
+      }
+      return
+    }
     case 'candidate':
       chooseRole(
         role === 'combined'
           ? Object.keys(tasks(s.run)).find((k) => tasks(s.run)[k].nodeRole === 'code')
-          : role,
+          : role==='C+T'?'code':role,
         0,
         'candidate',
       )
@@ -623,6 +970,7 @@ async function dispatch(el) {
       return
     case 'diff-mode':
       s.diffMode = key
+      cacheKey = ''
       break
     case 'unchanged':
       s.collapse = !s.collapse
@@ -635,8 +983,20 @@ async function dispatch(el) {
       if (d.recipe !== key) {
         d.recipe = key
         for (const k of Object.keys(d.roles)) if (!d.roles[k].touched) delete d.roles[k]
-        if (key !== 'single') delete d.checkpoint
+        if (key !== 'single') {
+          delete d.checkpoint
+          delete d.pointOps
+          delete d.restorePoint
+          delete d.restoreTitle
+        }
       }
+      break
+    case 'detach-point':
+      delete d.checkpoint
+      delete d.pointOps
+      delete d.restorePoint
+      delete d.restoreTitle
+      toast('복원 지점을 해제했습니다. 작업 폴더의 기준 파일로 시작합니다.')
       break
     case 'sample': {
       const info = await get('/ui/defaults')
@@ -649,63 +1009,59 @@ async function dispatch(el) {
         resources: null,
         base: 'current',
         checkpoint: undefined,
+        pointOps: undefined,
+        newPaths:'',renamePaths:'',removePaths:'',lineEdit:false,readLines:'',
+        restorePoint: undefined,
+        restoreTitle: undefined,
       })
       toast('예제 작업을 불러왔습니다.')
       break
+    }
+    case 'project-index': {
+      const { pickProjectFiles } = await import('./project-index.js')
+      const dir=d.dir.trim()
+      return pickProjectFiles({post,dialog,modal}, d, ({files,tests})=>{
+        if(s.run || s.d!==d || dir!==d.dir.trim()) throw Error('PLAN_CHANGED')
+        d.files=files.join('\n')
+        d.tests=tests.join('\n')
+        paint()
+        toast('초안에 코드 '+files.length+'개와 테스트 '+tests.length+'개를 담았습니다.')
+      })
     }
     case 'project':
       if (!d.dir.trim()) throw Error('작업 폴더를 먼저 입력하세요.')
       d.project = await post('/project', { dir: d.dir.trim() })
       toast('폴더를 확인했습니다.')
       break
+    case 'key-reference': {
+      const value = el.closest('.row').querySelector('select').value
+      await post('/providers/key-reference', { provider: id, index: value === '' ? null : Number(value), revision: key })
+      await probe(d, true)
+      toast(value === '' ? 'API 키 연결을 해제했습니다.' : '키 연결을 변경했습니다. 새 실행 계획을 확인하세요.')
+      break
+    }
     case 'connections':
     case 'probe':
       await probe(d, act === 'connections')
       break
     case 'role-skills':
       return roleSkills(d, role, { dialog, post, paint })
-    case 'preview': {
-      const snapshot = structuredClone(s.d)
-      if (!d.dir.trim() || !d.goal.trim() || !split(d.files).length)
-        throw Error('폴더, 코드 파일과 작업 지시를 입력하세요.')
-      if (
-        d.recipe !== 'local-to-review' &&
-        (d.recipe !== 'single' || d.scope === 'applicable') &&
-        !split(d.tests).length
-      )
-        throw Error('검증할 .test.mjs 파일을 한 개 이상 입력하세요.')
-      const info = await post('/preview', {
-        dir: d.dir.trim(),
-        files: split(d.files),
-        tests: split(d.tests),
-        base: d.base,
+    case 'model-advice': {
+      const {adviseModel}=await import('./model-advice.js')
+      const options=modelAdviceRequest(d,role)
+      const signature=JSON.stringify(options)
+      return adviseModel({dialog,modal},{...options,dir:d.dir,runs:s.runs},replacement=>{
+        if(s.run||d!==s.d||signature!==JSON.stringify(modelAdviceRequest(d,role)))
+          throw Error('PLAN_CHANGED')
+        Object.assign(d.roles[role],replacement,{touched:true})
+        paint()
+        toast('선택한 모델을 역할 초안에 반영했습니다.')
       })
-      const body = buildInput(snapshot, info)
-      const plan = await post('/plan', body)
-      const planHash = plan.planHash ?? plan.context?.planHash
-      if (!planHash) throw Error('전송 계획의 지문을 확인할 수 없습니다.')
-      const paid = body.provider === 'openai-api'
-      const picker = ttyPicker('/runs', body, plan)
-      dialog(
-        '전송 전 검토',
-        picker.html + launchPreview(body, plan, info),
-        paid ? '과금에 동의하고 1회 실행' : '확인하고 실행',
-        () => {
-          if (paid && !modal.querySelector('#paid-consent')?.checked)
-            throw Error('별도 API 과금에 동의해야 실행할 수 있습니다.')
-          return mutate(
-            '/runs',
-            { ...body, planHash, ...(paid ? { allowPaid: true } : {}) },
-            '실행을 시작했습니다.',
-            true,
-            picker.selected(modal),
-          )
-        },
-      )
-      return
     }
+    case 'preview':
+      return previewDraft(d)
     default:
-      return runAction(s, el, { select, paint, dialog, get, post, mutate, toast })
+      return runAction(s, el, { select, paint, dialog, get, post, mutate, toast, replan:editor.replan })
   }
   paint()
 }
@@ -759,10 +1115,21 @@ document.addEventListener('input', (ev) => {
   const target = role ? d.roles[role] : d
   target[field] = value
   if (role) target.touched = true
+  if(role&&['provider','model'].includes(field)){delete target.localSteps;delete target.localCheck;delete target.localDetail}
+  if(['recipe','dir'].includes(field))for(const r of Object.values(d.roles)){
+    if(r){delete r.localSteps;delete r.localCheck;delete r.localDetail}
+  }
+  if (field==='provider'||field==='model'){delete target.effort;delete target.nativeCodex}
+  if(['dir','recipe','provider','model'].includes(field)){delete d.localSteps;delete d.localCheck;delete d.localDetail}
   if (field === 'provider') {
+    delete target.outputTokens
     target.model = defaultModelFor(value)
     target.skills = ''
     target.hooks = ''
+  }
+  if (['dir','localOnly','recipe'].includes(field)&&d.roles.single?.nativeCodex) {
+    delete d.roles.single.nativeCodex
+    if (!ev.isComposing) paint()
   }
   if (field === 'localOnly') {
     d.detected = false
@@ -772,7 +1139,12 @@ document.addEventListener('input', (ev) => {
     d.resources = null
     d.project = null
     const previousCheckpoint = d.checkpoint
+    d.newPaths=d.renamePaths=d.removePaths=d.readLines=''
+    d.lineEdit=false
     delete d.checkpoint
+    delete d.pointOps
+    delete d.restorePoint
+    delete d.restoreTitle
     if (previousCheckpoint || Object.values(d.roles).some((r) => r.skills || r.hooks)) {
       for (const role of Object.values(d.roles)) {
         role.skills = ''
@@ -788,6 +1160,10 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('change', (ev) => {
   if (ev.target.id === 'role') {
     chooseRole(ev.target.value, s.tab)
+      if(document.body.classList.contains('dd-details')){
+        editor.follow(s.run,s.role)
+        studio.follow(s.run.id,s.role)
+      }
     paint()
   }
 })
@@ -837,6 +1213,8 @@ async function boot() {
     Object.assign(s, await readDashboard())
     select(sessionStorage.canvasSelection)
     paint()
+    appliedCursor = s.cursor
+    void subscribe()
     shell.hidden = false
     $('#auth').hidden = true
     if (sessionStorage.canvasPending) void refresh(true)
@@ -845,6 +1223,11 @@ async function boot() {
     const page = sessionStorage.acCanvas
     if (features.has('canvas') && (page === 'edit' || (page === 'run' && s.run?.input?.graph)))
       await editor.open(page === 'run' ? s.run : null).catch((err) => toast(errorText(err.message)))
+    if(page==='run' && editor.runId()===s.run?.id && s.run?.input?.graph) {
+      const selected=editor.lastNode(s.run.id)||s.role
+      editor.follow(s.run,selected)
+      if(sessionStorage.ddDock===s.run.id) studio.open(true,selected)
+    }
   } catch (err) {
     if (!token) return signedOut()
     $('#auth-text').textContent =

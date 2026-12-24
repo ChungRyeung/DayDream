@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, open } from 'node:fs/promises'
+import { lstat, open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { SaxesParser } from 'saxes'
@@ -7,6 +7,7 @@ import type { Case, Check } from '../shared/contracts.ts'
 import { hashBody, sha } from '../shared/local.ts'
 import { checkPolicy, compareChecks, validCases } from './checks.ts'
 import { checkedDirectory, type TextFile } from './workspace.ts'
+import { diagnostic } from './tool-output.ts'
 
 // Only files explicitly staged into a private slot are readable by the
 // checker. Hash the whole slot, including every selected dependency/config.
@@ -119,7 +120,7 @@ function totals(records: Case[]) {
   }
   return { passed, failed, skipped, tests: records.length }
 }
-function readPytest(body: string, exit: number): Case[] {
+function readPytest(body: string, exit: number, seen: Set<string>): Case[] {
   const report = JSON.parse(body)
   const counts = report.summary
   requireReport(
@@ -133,6 +134,7 @@ function readPytest(body: string, exit: number): Case[] {
   const rows: Case[] = []
   for (const t of report.tests) {
     const id = requiredString(t.nodeid)
+    seen.add(id.split('::')[0].replaceAll('\\', '/'))
     requireReport(t.setup?.outcome !== 'failed' && t.teardown?.outcome !== 'failed')
     if (['skipped', 'xfailed', 'xpassed'].includes(t.outcome)) rows.push({ id, status: 'skipped' })
     else if (t.outcome === 'passed') {
@@ -153,6 +155,7 @@ function readPytest(body: string, exit: number): Case[] {
           t.call.longrepr,
         ]),
       })
+      diagnostic(rows.at(-1)!,{category:crash.message,path:crash.path,line:crash.lineno})
     }
   }
   const n = totals(rows)
@@ -165,12 +168,16 @@ function readPytest(body: string, exit: number): Case[] {
   )
   return rows
 }
-function readVitest(body: string, exit: number): Case[] {
+function readVitest(body: string, exit: number, seen: Set<string>): Case[] {
   const r = JSON.parse(body)
   requireReport(Array.isArray(r.testResults) && r.success === (exit === 0) && !r.wasInterrupted)
   const rows: Case[] = []
   for (const file of r.testResults) {
     const name = requiredString(file.name)
+      .replaceAll('\\', '/')
+      .replace(/^<slot>\//, '')
+    requireReport(!seen.has(name))
+    seen.add(name)
     requireReport(Array.isArray(file.assertionResults) && file.assertionResults.length)
     let failed = false
     for (const a of file.assertionResults) {
@@ -183,7 +190,10 @@ function readVitest(body: string, exit: number): Case[] {
           id,
           status: 'failed',
           cause: hashBody([a.location, a.failureMessages.map(requiredString)]),
+          ...(a.failureMessages.length === 1 && /AssertionError:\s*DAYDREAM_EQUALITY_FAILED\b/.test(a.failureMessages[0])
+            ? {equalityFailure:true as const} : {}),
         })
+        diagnostic(rows.at(-1)!,{category:a.failureMessages[0],path:name,line:a.location?.line})
         failed = true
       }
     }
@@ -198,12 +208,13 @@ function readVitest(body: string, exit: number): Case[] {
   )
   return rows
 }
-function readJunit(body: string): Case[] {
+function readJunit(body: string, seen: Set<string>): Case[] {
   const parser = new SaxesParser()
   const rows: Case[] = []
   const hierarchy: string[] = []
   const suites: { first: number; name: string }[] = []
   let current: Case | undefined
+  let source:{path?:string;line?:number}|undefined
   let detail: string | undefined
   const text = (value: string) => {
     if (detail !== undefined) detail += value
@@ -221,6 +232,8 @@ function readJunit(body: string): Case[] {
       suites.push({ first: rows.length, name: a.name ?? '' })
     } else if (name === 'testcase') {
       requireReport(parent === 'testsuite' && !current)
+      if (a.file) seen.add(a.file.replaceAll('\\', '/'))
+      source={path:a.file,line:a.line&&/^\d+$/.test(a.line)?Number(a.line)+1:undefined}
       const scope =
         a.classname ||
         suites
@@ -231,7 +244,12 @@ function readJunit(body: string): Case[] {
     } else if (name === 'failure' || name === 'skipped') {
       requireReport(parent === 'testcase' && current?.status === 'passed')
       current.status = name === 'failure' ? 'failed' : 'skipped'
-      if (name === 'failure') detail = [a.type ?? '', a.message ?? '', ''].join('\n')
+      if (name === 'failure') {
+        detail = [a.type ?? '', a.message ?? '', ''].join('\n')
+        diagnostic(current,{category:a.type??a.message,...source})
+        if (/^(?:AssertionError:\s*)?DAYDREAM_EQUALITY_FAILED\b/.test(a.message ?? ''))
+          current.equalityFailure = true
+      }
     } else if (name === 'properties' || name === 'system-out' || name === 'system-err') {
       requireReport(parent === 'testsuite' || parent === 'testcase')
     } else requireReport(name === 'property' && parent === 'properties')
@@ -266,21 +284,35 @@ function readJunit(body: string): Case[] {
   return rows
 }
 
-export async function newReport(dir: string, format: Format) {
+export async function newReport(dir: string, format: Format, expected?: string[]) {
   const root = await checkedDirectory(dir)
   const parent = await lstat(root, { bigint: true })
   const filename = join(root, 'ac-' + randomUUID() + (format === 'junit' ? '.xml' : '.json'))
   const created = Date.now()
   let spent = false
+  const sameRoot = async () => {
+    requireReport((await checkedDirectory(root)) === root)
+    const current = await lstat(root, { bigint: true })
+    requireReport(parent.dev === current.dev && parent.ino === current.ino)
+  }
   return {
     filename,
+    async retire() {
+      await sameRoot()
+      try {
+        const entry = await lstat(filename)
+        requireReport(entry.isFile() && entry.nlink === 1)
+        await unlink(filename)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      }
+    },
     async read(exit: number): Promise<Case[] | undefined> {
       if (spent) return
       spent = true
       try {
-        if (![0, 1].includes(exit) || (await checkedDirectory(root)) !== root) return
-        const current = await lstat(root, { bigint: true })
-        if (parent.dev !== current.dev || parent.ino !== current.ino) return
+        if (![0, 1].includes(exit)) return
+        await sameRoot()
         const stat = await lstat(filename, { bigint: true })
         if (
           !stat.isFile() ||
@@ -311,12 +343,14 @@ export async function newReport(dir: string, format: Format) {
         let body = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, -1))
         for (const path of [root, root.replaceAll('\\', '/'), pathToFileURL(root).href])
           body = body.replaceAll(format === 'junit' ? path : JSON.stringify(path).slice(1, -1), '<slot>')
+        const seen = new Set<string>()
         const rows =
           format === 'junit'
-            ? readJunit(body)
+            ? readJunit(body, seen)
             : format === 'pytest'
-              ? readPytest(body, exit)
-              : readVitest(body, exit)
+              ? readPytest(body, exit, seen)
+              : readVitest(body, exit, seen)
+        if (expected && (seen.size !== expected.length || expected.some((p) => !seen.has(p)))) return
         if (!validCases(rows) || exit !== Number(rows.some((c) => c.status === 'failed'))) return
         return rows
       } catch {

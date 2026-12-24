@@ -70,6 +70,7 @@ async function fixture(t: TestContext, { failPlan = false } = {}) {
     const app = createServer(engine, 'test', () => assert.fail())
     return {
       app,
+      engine,
       store,
       async close() {
         await engine.stop()
@@ -115,7 +116,25 @@ async function fixture(t: TestContext, { failPlan = false } = {}) {
       process.exitCode = status
     }
   }
-  return { graph, api, cli, dir, file, restart, calls: () => calls, runs: () => server.store.list() }
+  // Simulate the final asynchronous origin check after publishing a
+  // selection, without a timer or dependence on the filesystem's speed.
+  async function finishingSlot(runId: string, changeVersion = false) {
+    const { slots } = server.engine
+    await slots.get(runId)?.done
+    slots.set(runId, {
+      controller: new AbortController(),
+      get done() {
+        return Promise.resolve().then(() => {
+          if (changeVersion) server.store.tx(() => {
+            const { state, team } = server.store.get(runId)
+            server.store.updateTeam(runId, { state, team, phase: 'selection_updated' })
+          })
+          slots.delete(runId)
+        })
+      },
+    })
+  }
+  return { graph, api, cli, dir, file, restart, finishingSlot, calls: () => calls, runs: () => server.store.list() }
 }
 
 test('flow saves are atomic, versioned and recover the exact original receipt after restart', async (t) => {
@@ -246,7 +265,7 @@ test('CLI watches a saved graph and keeps test and final approval as separate de
 })
 
 test('CLI selects and prepares a custom candidate node for final approval', async (t) => {
-  const { dir, file, cli, calls } = await fixture(t)
+  const { dir, file, cli, calls, finishingSlot, api } = await fixture(t)
   const graph = template('best-of-n', {
     dir,
     files: ['x.mjs'],
@@ -266,6 +285,16 @@ test('CLI selects and prepares a custom candidate node for final approval', asyn
   assert.equal(calls(), 2)
   assert.equal((await cli('diff', id, '--candidate', winner)).kind, 'candidate')
   assert.equal((await cli('checks', id, '--candidate', winner)).check.status, 'passed')
+  await finishingSlot(id)
+  assert.equal((await cli('prepare', id, '--candidate', winner, '--preview')).selectionAllowed, true)
+  assert.equal(calls(), 2)
+  await finishingSlot(id, true)
+  const stale = await api('/runs/' + id + '/prepare', {
+    candidate: winner, stateVersion: result.stateVersion, full: false,
+  }, 409)
+  assert.equal(stale.error, 'STALE_SELECTION')
+  assert.equal(calls(), 2)
+  await finishingSlot(id)
   const done = await cli('prepare', id, '--candidate', winner)
   assert.equal(done.state, 'waiting_approval', done.reason)
   assert.equal(calls(), 3)

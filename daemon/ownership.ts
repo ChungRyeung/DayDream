@@ -33,7 +33,10 @@ function describe(root: string) {
   return { root, lineage, repo }
 }
 export type Area = ReturnType<typeof describe>
-type Marker = { owner: string; receipt: string; epoch: string; area: Area }
+// A group keeps the project fenced between independently recoverable receipts.
+// Only daemon code holding the exact parent epoch can reserve one child.
+export type GroupLease = {id:string;epoch:string}
+type Marker = { owner: string; receipt: string; epoch: string; area: Area; parent?:GroupLease }
 function overlaps(a: Area, b: Area) {
   return (
     inside(a.root, b.root) ||
@@ -61,17 +64,26 @@ export class Ownership {
       'CREATE TABLE IF NOT EXISTS checkpoints(owner TEXT,id TEXT,revision INTEGER,digest TEXT,PRIMARY KEY(owner,id))',
     )
     for (const row of this.db.prepare('SELECT * FROM checkpoints WHERE owner=?').iterate(this.owner)) {
-      const r = store.read<{ version: number }>('receipt', String(row.id))
+      const id = String(row.id)
+      const r = id.startsWith('batch-')
+        ? store.read<{version:number}>('file-group',id.slice(6))
+        : store.read<{ version: number }>(id.startsWith('file-') ? 'file-receipt' : 'receipt', id)
       if (r.version < Number(row.revision) || (r.version === row.revision && row.digest !== hashBody(r)))
         throw new Problem(503, 'UNSAFE_DOWNGRADE')
     }
   }
   remember(r: { id: string; version: number }) {
+    this.rememberAs(r.id,r)
+  }
+  rememberGroup(r:{id:string;version:number}) {
+    this.rememberAs('batch-'+r.id,r)
+  }
+  private rememberAs(key:string,r:{version:number}){
     this.db
       .prepare(
         'INSERT INTO checkpoints VALUES(?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET revision=excluded.revision,digest=excluded.digest WHERE excluded.revision>=revision',
       )
-      .run(this.owner, r.id, r.version, hashBody(r))
+      .run(this.owner, key, r.version, hashBody(r))
   }
   close() {
     this.db.close()
@@ -86,17 +98,24 @@ export class Ownership {
         return m
       })
   }
-  check(root: string, except?: string) {
+  check(root: string, except?: string, parent?:GroupLease) {
     const area = describe(root)
-    if (this.markers().some((m) => m.receipt !== except && overlaps(m.area, area)))
+    const markers=this.markers()
+    if(parent){
+      const hold=markers.find(m=>m.receipt===parent.id)
+      if(!parent.id.startsWith('batch-')||!hold||hold.parent||hold.epoch!==parent.epoch||
+        hold.owner!==this.owner||hashBody(area)!==hashBody(hold.area))
+        throw new Problem(423,'OWNERSHIP_UNCONFIRMED')
+    }
+    if (markers.some((m) => m.receipt !== except && m.receipt !== parent?.id && overlaps(m.area, area)))
       throw new Problem(423, 'WORKSPACE_LOCKED')
     return area
   }
-  reserve(root: string, id: string) {
+  reserve(root: string, id: string, parent?:GroupLease) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const area = this.check(root)
-      const m = { area, owner: this.owner, receipt: id, epoch: randomUUID() }
+      const area = this.check(root,undefined,parent)
+      const m = { area, owner: this.owner, receipt: id, epoch: randomUUID(), ...(parent?{parent}:{}) }
       this.db.prepare('INSERT INTO owners VALUES (?,?,?)').run(id, JSON.stringify(m), hashBody(m))
       this.db.exec('COMMIT')
       return m.epoch
@@ -111,11 +130,13 @@ export class Ownership {
       !m ||
       m.epoch !== epoch ||
       m.owner !== this.owner ||
-      hashBody(m.area) !== hashBody(this.check(root, id))
+      hashBody(m.area) !== hashBody(this.check(root, id,m.parent))
     )
       throw new Problem(423, 'OWNERSHIP_UNCONFIRMED')
   }
   release(id: string, epoch: string) {
+    if(id.startsWith('batch-')&&this.markers().some(m=>m.parent?.id===id))
+      throw new Problem(423,'WORKSPACE_LOCKED')
     const m = this.markers().find((x) => x.receipt === id)
     if (!m || m.owner !== this.owner || m.epoch !== epoch) throw new Problem(423, 'OWNERSHIP_UNCONFIRMED')
     this.db.prepare('DELETE FROM owners WHERE id=? AND digest=?').run(id, hashBody(m))

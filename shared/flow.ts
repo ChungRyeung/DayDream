@@ -10,6 +10,14 @@ export const flowInput = z.strictObject({
   graph: graphSchema,
   flowId: z.uuid().optional(),
   version: z.number().int().positive().optional(),
+  corrections: z.strictObject({
+    stateVersion:z.number().int().positive(),
+    items:z.array(z.strictObject({
+      ref:z.string().regex(/^[a-f0-9]{64}$/),
+      role:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/),
+    })).min(1).max(64),
+    includePatch:z.boolean(),
+  }).optional(),
   answers: z.record(z.string().max(40), z.string().trim().min(1).max(2048)).optional(),
   rerun: z
     .strictObject({ parentId: z.uuid(), from: z.array(z.string().min(1).max(40)).min(1).max(64) })

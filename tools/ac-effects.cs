@@ -22,6 +22,7 @@ internal static class Effects {
     const int InvalidExit = 34, UnknownExit = 35, FailedExit = 36;
     const int TooLate = 37;
     const long UnixEpoch = 116444736000000000L;
+    static int ByteLimit = 131072;
     static readonly IntPtr Zero = IntPtr.Zero;
 
     [DllImport("ktmw32.dll", SetLastError=true)]
@@ -42,6 +43,8 @@ internal static class Effects {
     }
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool SetFileInformationByHandle(Handle file, int kind, ref BasicInfo data, int length);
+    [DllImport("kernel32.dll", SetLastError=true, EntryPoint="SetFileInformationByHandle")]
+    static extern bool RenameByHandle(Handle file, int kind, byte[] data, int length);
     [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
     static extern bool MoveFileTransactedW(string from, string to, IntPtr progress, IntPtr data, uint flags, Handle tx);
     [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
@@ -86,7 +89,7 @@ internal static class Effects {
         // TxF may set Archive on commit even when a staged file has it
         // cleared. Such a file cannot be faithfully restored by this writer.
         Check((info[0] & ~(Archive|NotContentIndexed)) == 0 && (info[0] & Archive)!=0 &&
-              info[10] == 1 && info[8] == 0 && info[9] <= 131072, InvalidExit);
+              info[10] == 1 && info[8] == 0 && info[9] <= ByteLimit, InvalidExit);
         byte[] bytes = new byte[info[9]];
         using (var borrowed = new Handle(file.DangerousGetHandle(),false))
         using (var stream = new FileStream(borrowed,FileAccess.Read)) {
@@ -191,7 +194,7 @@ internal static class Effects {
 
     static string Line() {
         string value = Console.ReadLine();
-        Check(value!=null && value.Length<=180000, InvalidExit);
+        Check(value!=null && value.Length<=(ByteLimit==131072?180000:11200000), InvalidExit);
         return value;
     }
     static int Apply(Handle tx, string path, string parent) {
@@ -206,7 +209,7 @@ internal static class Effects {
 
         if (!remove) {
             var bytes=Convert.FromBase64String(encoded);
-            Check(bytes.Length<=131072,InvalidExit);
+            Check(bytes.Length<=ByteLimit,InvalidExit);
             planned=Stage(tx,temporary,parent,bytes,wanted,out metadata);
         }
         // Ordinary shared reads (including the daemon's final scope check)
@@ -274,10 +277,86 @@ internal static class Effects {
             } finally { foreach(var p in pins)p.Dispose(); }
         }
     }
+    static string DecodePath() {
+        string path=Encoding.Unicode.GetString(Convert.FromBase64String(Line()));
+        Check(Path.GetFullPath(path)==path,InvalidExit);
+        return path;
+    }
+    static string Protection(string path) {
+        var acl=System.IO.Directory.GetAccessControl(path);
+        string descriptor=acl.GetSecurityDescriptorSddlForm(
+            AccessControlSections.Owner|AccessControlSections.Group|AccessControlSections.Access);
+        return Hash(Encoding.UTF8.GetBytes(descriptor));
+    }
+    // Do not publish a directory containing a new, missing or substituted item.
+    // All names in this table came from the approved, bounded local manifest.
+    static string InspectMember(string path, Handle h, string[] expected) {
+        var info=Info(h);
+        if (expected[0]=="D") {
+            Check((info[0]&~(Archive|NotContentIndexed))==0x10 && FileId(info)==expected[1], ChangedExit);
+            return info[0]+":"+(((long)info[2]<<32)|info[1])+":"+Protection(path);
+        }
+        Check(expected[0]=="F" && Identify(h,"-")=="-:"+expected[1] && Metadata(h)==expected[2], ChangedExit);
+        RegularFileOnly(path);
+        return "-";
+    }
+    static void InspectTree(string path, Handle h, Dictionary<string,string[]> items, bool publish) {
+        string[] expected;
+        Check(items.TryGetValue(path,out expected),ChangedExit);
+        items.Remove(path);
+        string actual=InspectMember(path,h,expected);
+        if (expected[0]!="D") return;
+        if (publish) Check(expected[2]==actual, ChangedExit);
+        else Console.WriteLine(Convert.ToBase64String(Encoding.Unicode.GetBytes(path))+"|"+actual);
+        foreach (var entry in System.IO.Directory.EnumerateFileSystemEntries(path)) {
+            Check(items.ContainsKey(entry),ChangedExit);
+            using (var child=CreateFileW(entry,Read,ShareRead,Zero,Open,Reparse|Directory,Zero)) {
+                Require(!child.IsInvalid);
+                InspectTree(entry,child,items,publish);
+            }
+        }
+    }
+    static void Relocate(bool publish,List<Handle> pins) {
+        string source=DecodePath(), target=DecodePath();
+        string from=PinParent(source,pins), to=PinParent(target,pins);
+        Check(from==Line() && to==Line() && from.Split(':')[0]==to.Split(':')[0],ChangedExit);
+        Check(Protection(Path.GetDirectoryName(source))==Protection(Path.GetDirectoryName(target)),InvalidExit);
+        int count=Int32.Parse(Line());
+        Check(count>0 && count<=256,InvalidExit);
+        var items=new Dictionary<string,string[]>(StringComparer.Ordinal);
+        for (int i=0;i<count;i++) {
+            string entry=DecodePath();
+            Check(entry==source || entry.StartsWith(source+"\\",StringComparison.Ordinal),InvalidExit);
+            items.Add(entry,new string[]{Line(),Line(),Line()});
+        }
+        using (var h=CreateFileW(source,Read|Delete,ShareRead,Zero,Open,Reparse|Directory,Zero)) {
+            Require(!h.IsInvalid);
+            var matches=System.IO.Directory.GetFileSystemEntries(Path.GetDirectoryName(source),Path.GetFileName(source));
+            Check(matches.Length==1 && matches[0]==source,ChangedExit);
+            InspectTree(source,h,items,publish);
+            Check(items.Count==0, ChangedExit);
+            using(var other=CreateFileW(target,0,ShareRead|ShareWrite,Zero,Open,Reparse|Directory,Zero)) {
+                Check(other.IsInvalid && Marshal.GetLastWin32Error()==Missing,ChangedExit);
+            }
+            if (!publish) return;
+            // FILE_RENAME_INFO, x64. Zero ReplaceIfExists, null RootDirectory.
+            // Rename the opened object in one operation, never copy and delete.
+            byte[] name=Encoding.Unicode.GetBytes(target);
+            byte[] data=new byte[20+name.Length+2];
+            Buffer.BlockCopy(BitConverter.GetBytes(name.Length),0,data,16,4);
+            Buffer.BlockCopy(name,0,data,20,name.Length);
+            Require(RenameByHandle(h,3,data,data.Length));
+        }
+    }
     static int Main(string[] args) {
         var pins=new List<Handle>();
         try {
-            if (args.Length==1 && (args[0]=="--preflight" || args[0]=="--probe")) {
+            if (args.Length==1 && (args[0]=="--asset" || args[0]=="--asset-preflight" ||
+                 args[0]=="--relocate" || args[0]=="--plan-move")) ByteLimit=8*1024*1024;
+            if (args.Length==1 && (args[0]=="--relocate" || args[0]=="--plan-move")) {
+                Relocate(args[0]=="--relocate",pins); return 0;
+            }
+            if (args.Length==1 && (args[0]=="--preflight" || args[0]=="--asset-preflight" || args[0]=="--probe")) {
                 Preflight(args[0]=="--probe"); return 0;
             }
             string path=Encoding.Unicode.GetString(Convert.FromBase64String(Line()));

@@ -194,6 +194,13 @@ function getGraph(store: Store, c: Trigger) {
   const source = { dir: ws.dir, files: [...ws.files, ...(ws.tests ?? [])], base: ws.base }
   return { name, source, body: { graph, flowId: c.flowId, version: c.version } }
 }
+// Per-launch input spans change when the watched source changes. Preserve
+// the role's model, limits and paths in the grant, not preview measurements.
+export function roleAuthority(role: CanvasPlan['summary']['roles'][number]) {
+  if (!('localBounds' in role) || !role.localBounds) return role
+  const {localBounds,...rest}=role
+  return {...rest,localBounds:{...localBounds,files:localBounds.files.map(({path})=>({path}))}}
+}
 // Permission covers the exact allowlisted paths and their future contents.
 // Re-validate bytes separately at every dispatch, including secret detection.
 function authority(config: Trigger, plan: CanvasPlan) {
@@ -209,7 +216,7 @@ function authority(config: Trigger, plan: CanvasPlan) {
     scope: input.scope,
     localOnly: input.localOnly,
     repository: plan.repository,
-    roles: s.roles,
+    roles: s.roles.map(roleAuthority),
     limits: [s.maxCalls, s.maxParallel, s.timeoutSec],
     policy: policy(),
     platform: process.platform,

@@ -12,6 +12,15 @@ const startText = {
 const sensitive =
   /-----BEGIN |(?:access|refresh|session|id|auth)?[_-]?token["'\s]*[:=]|(?:password|passwd|secret|api[_-]?key|cookie|authorization|시크릿|비밀번호)["'\s]*[:=]|(?:[A-Za-z\d_-]{12,128}\.){2}[A-Za-z\d_-]{8,}|(?:^|\s)Bearer\s+\S+|<\/?(?:think|thinking|analysis|reasoning)(?:\s|>)|\b(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}/i
 
+export function safeAssistantFragment(value:string) {
+  // Also inspect JSON-escaped keys and values, including truncated escape sequences.
+  const decoded=value.replace(/\\u([0-9a-f]{4})/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)))
+    .replace(/\\(["\\/])/g,'$1').replace(/\\[ntr]/g,' ')
+  return value.isWellFormed() && clean(value)===value &&
+    [value,decoded].every(v=>!looksSecret(v)&&!sensitive.test(v)&&
+      !/(?:sk-|gh[pousr]_|github_pat_|xai-|AIza)[\w-]{4,}|["'](?:thinking|reasoning|analysis)["']\s*:/i.test(v))
+}
+
 // Only these public event names cross the observer boundary. No stdout,
 // diagnostic fields, session identifiers, tool payloads or partial JSON.
 function status(provider: Source, event: Record<string, unknown>): string | undefined {
@@ -59,7 +68,7 @@ export function providerProgress(source: Source, req: ProviderRequest) {
     start() {
       if (started) return
       started = true
-      emit('start', startText[source])
+      emit('start', source === 'codex' && req.native ? 'Codex · App Server' : startText[source])
     },
     onJsonLine: callback
       ? (event: Record<string, unknown>) => {

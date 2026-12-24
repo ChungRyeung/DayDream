@@ -53,16 +53,23 @@ test('Offline doctor verifies ChatGPT login and selected CLI flags, with no key 
   assert.ok(!JSON.stringify([profile, conflict, key]).includes('private'))
 })
 
-test('explicit Codex model list uses only visible models shipped with the CLI', async () => {
+test('Codex prioritizes visible CLI models, never combines hidden entries with bundled models', async () => {
   const base = probe('Logged in using ChatGPT')
+  const calls: boolean[] = []
+  let fail = false
   const catalog: typeof runManaged = async (exe, args, opts) => {
     if (args[0] === 'debug') {
-      assert.deepEqual(args.slice(0, 3), ['debug', 'models', '--bundled'])
+      const bundled = args.includes('--bundled')
+      calls.push(bundled)
+      if (!bundled && fail) return { code: 1, stdout: '', stderr: '' }
       return {
         code: 0,
         stdout: JSON.stringify({
           models: [
-            { slug: 'host-a', visibility: 'list' },
+            { slug: bundled ? 'offline' : 'host-a', visibility: 'list' },
+            { slug: bundled ? 'offline' : 'host-a', visibility: 'list' },
+            { slug: '--bad', visibility: 'list' },
+            { slug: 'sk-abcdefghijfghijklmnop', visibility: 'list' },
             { slug: 'hidden', visibility: 'hide' },
           ],
         }),
@@ -75,6 +82,13 @@ test('explicit Codex model list uses only visible models shipped with the CLI', 
   }
   const p = await inspectCodex(catalog, 'codex.exe', 'X', {})
   assert.deepEqual(p.models, ['host-a'])
+  assert.equal(p.modelSource, 'codex-cli')
+  fail = true
+  const offline = await inspectCodex(catalog, 'codex.exe', 'X', {})
+  assert.deepEqual(offline.models, ['offline'])
+  assert.equal(offline.modelSource, 'codex-bundled')
+  await inspectCodex(catalog, 'codex.exe', 'X', { AC_CODEX_CATALOG: 'bundled' })
+  assert.deepEqual(calls, [false, false, true, true])
 })
 const files = [{ path: 'src/한글.ts', content: 'const n = 0\r\n' }]
 const expected = [{ ...files[0], content: 'const n = 1\r\n' }]

@@ -1,0 +1,79 @@
+.dd-grip { display: none }
+.dd-split #canvas {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--dd-canvas,48%);
+  overflow: hidden;
+}
+.dd-split #cv-head {
+  padding: 8px;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.dd-split #cv-head .cv-exit span,
+.dd-split #cv-head .cv-sep,
+.dd-split #cv-head [data-act=studio],
+.dd-split .st-top .st-pc { display:none }
+.dd-split #cv-head .cv-title { min-width: 200px; max-width: 245px }
+.dd-split #cv-head .cv-exit,.dd-split #cv-head .cv-version { flex-shrink:0 }
+.dd-split #cv-head .cv-top-actions [data-cv=exit],.dd-split #cv-head .cv-top-actions [data-act=skills],
+.dd-split #cv-head .cv-top-actions [data-act=bots],.dd-split #cv-head .cv-top-actions [data-act=remote] { display:none }
+.dd-split #canvas > #pane { height:39dvh; border-top:1px solid var(--line); overflow:auto; background:var(--base) }
+.dd-split #canvas > #pane .bar { flex:none }
+.dd-split .cv-top-actions { min-width: 0; overflow-x: auto; scrollbar-width: thin }
+.dd-split .cv-top-actions > * { flex-shrink: 0 }
+.dd-split .cv-top-actions [data-cv=panel] { order: -2 }
+.dd-split .cv-top-actions [data-cv=exit] { order: -1 }
+.dd-split #cv-panel { position:absolute;inset:0 0 0 auto; width:min(360px,92%);box-shadow:-10px 0 35px #0003 }
+.dd-split #studio:not([hidden]) {
+  left: var(--dd-canvas,48%);
+  padding-left: 8px;
+}
+.dd-split .dd-grip {
+  display: block;
+  position: absolute;
+  left: 0;
+  width: 8px;
+  height: 100%;
+  background: var(--line);
+  touch-action: none;
+  cursor: col-resize;
+  z-index: 1;
+}
+.dd-grip:hover,.dd-grip:focus-visible { background: var(--primary) }
+.dd-split .st-top { gap: 6px; padding: 8px; flex-wrap: nowrap; overflow: auto }
+.dd-split .st-top h1 { display:none }
+.dd-split .st-top .st-pick { flex:1; min-width: 0; gap: 5px }
+.dd-split .st-pick > button { flex: none }
+.dd-split #studio .st-pick select { flex:1; min-width:95px; width:auto }
+.dd-split .st-work { display:flex; flex-direction: column; overflow: auto }
+.dd-split .st-left { padding: 0 8px; min-height:0; flex: 1 }
+.dd-split .st-work:not(.st-wide) .st-left { min-height:300px; flex: 1 0 50% }
+.dd-split .st-work:not(.st-wide) .st-panel { min-height:350px; flex: 1 0 50%; border-top:1px solid var(--line) }
+.dd-split .st-divider { display:none }
+.dd-split .st-tabs { overflow:auto; flex-shrink: 0; gap: 6px }
+.dd-split .st-hint { line-height:1.45 }
+#studio .dd-current {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.dd-current .part-heading { color:var(--primary) }
+.dd-current > header { background: color-mix(in srgb, var(--primary) 13%, #101317) }
+.part-heading, .st-managed .st-head { cursor:pointer }
+@container studio (min-width:640px) {
+  .part-grid:not(.part-focus) { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@container studio (max-width:639px) {
+  .part-grid:not(.part-focus) { grid-template-columns:minmax(0,1fr) }
+}
+@media (max-width:840px) {
+  .dd-split #canvas {width:100%; height: var(--dd-canvas,48%)}
+  .dd-split #studio:not([hidden]) {left:0;top:var(--dd-canvas,48%);padding:8px 0 0}
+  .dd-split .dd-grip {top:0;width:100%;height:8px;cursor:row-resize}
+  .dd-split #cv-foot,.dd-split .st-hint {display:none}
+  .dd-split #canvas { grid-template-rows:auto auto minmax(0,1fr) }
+  .dd-split #canvas > #pane { height: 24dvh; position:absolute; inset:auto 0 0; z-index:9 }
+  .dd-split .st-top {flex-shrink:0}
+  .dd-split #studio .st-pick button { font-size:11px; padding:6px }
+  .dd-split .st-pick button svg {display:none}
+}

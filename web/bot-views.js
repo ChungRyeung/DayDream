@@ -111,6 +111,10 @@ function itemView(item, b) {
  ${
    q
      ? `<div class="bt-question"><b>${icon('help')} ${e(q.text)}</b>
+ ${q.guidance ? note('확인이 필요한 이유 · '+q.guidance.blocked,'ask') : ''}
+ ${q.guidance && q.choices.length ? q.choices.map((answer,i)=>`<div class="bt-response">
+   ${reply && !retract ? act('choice',(i===0?'추천 · ':'')+answer,'',i===0?'tiny primary':'tiny',key,`data-index="${i}"`) : '<b>'+e((i===0?'추천 · ':'')+answer)+'</b>'}
+   <p>${e(q.guidance.impacts[i])}</p></div>`).join('') : ''}
  ${
    retract
      ? actions(
@@ -121,7 +125,7 @@ function itemView(item, b) {
        ? `${
            q.choiceOnly
              ? `<label>내 답변<select name="answer" required>${opt('', '답변을 선택하세요', '')}${q.choices.map((x) => opt(x, x)).join('')}</select></label>`
-             : `<div class="bt-actions">${(q.choices ?? []).map((x, i) => act('choice', x, '', 'tiny', key, `data-index="${i}"`)).join('')}</div>
+              : `<div class="bt-actions">${q.guidance ? '선택한 내용을 고치거나 직접 입력하세요.' : (q.choices ?? []).map((x, i) => act('choice', x, '', 'tiny', key, `data-index="${i}"`)).join('')}</div>
    <label><span class="sr">내 답변</span><textarea name="answer" rows="2" maxlength="2048" placeholder="선택하거나 직접 답변을 쓰세요"></textarea></label>`
          }
    <div class="bt-row">${note('10초 뒤 답변을 전달합니다. 연결된 작업이 시작될 수 있습니다.')}${act('reply', '답변 전송', 'send', 'primary', key)}</div>`
@@ -141,6 +145,30 @@ function itemView(item, b) {
  )}
  </article>`
 }
+function activity(items) {
+  if (!items.length) return ''
+  const now = Date.now()
+  const report = (days) => {
+    const recent = items.filter((i) => Date.parse(i.createdAt) >= now - days * 86400000)
+    const runs = new Map(recent.filter((i) => i.runId).map((i) => [i.runId, i]))
+    const count = (test) => recent.filter(test).length
+    const totals = { calls: 0, input: 0, output: 0, unknown: 0 }
+    for (const { activity } of runs.values()) {
+      if (!activity) continue
+      totals.calls += activity.calls
+      for (const k of ['input', 'output', 'unknown']) totals[k] += activity.usage?.[k] ?? 0
+    }
+    const number = (value) => value.toLocaleString('ko-KR')
+    return heading('최근 ' + days + '일') + actions(
+      chip('list', '생성 ' + recent.length) + chip('timer', '자동화 연결 ' + count((i) => i.ruleId)) +
+      chip('tick', '현재 완료 ' + count((i) => i.status === 'done')) +
+      chip('flow', '실행 ' + runs.size)
+    ) + (totals.calls ? note('팀 호출 ' + number(totals.calls) + '회 · 보고된 토큰 입력 ' + number(totals.input) +
+      ' / 출력 ' + number(totals.output) + (totals.unknown ? ' · 집계 불가 ' + number(totals.unknown) + '회' : '')) : '')
+  }
+  return fold('업무 통계 · 최근 7일과 30일', report(7) + report(30) +
+    note('업무 생성일 기준입니다. 연결된 실행은 한 번씩 세고 팀이 보고한 사용량만 합산합니다.'))
+}
 export function home(b, filter) {
   const entries = b.items
     .filter((i) => !filter || i.status === filter)
@@ -154,6 +182,7 @@ export function home(b, filter) {
      return `<button type="button" data-act="bots" data-bot="filter" data-key="${id}" aria-pressed="${filter === id}"><span>${label}</span><strong class="${id === 'needs_response' && n ? 'ask' : ''}">${n}</strong></button>`
    })
    .join('')}</div>
+ ${activity(b.items)}
  ${b.files.conflicts?.length ? actions(note('봇 폴더에 외부 변경이 있습니다.', 'ask') + act('files', '파일 비교', 'file', 'tiny')) : ''}
  ${
    !b.items.length
@@ -179,6 +208,8 @@ export function task(b, chat) {
      ? note('봇의 역할, 장기 기억, 활성 스킬과 입력한 내용을 ' + providerName(b) + '에 전달합니다.')
      : `${field('question', '작업 전 확인할 질문 (선택)', '', 'maxlength="1024"')}
  ${area('choices', '추천 답변 (한 줄에 하나씩 최대 8개)', '', 2, 'placeholder="예정대로 진행&#10;문서부터 검토"')}
+ ${area('blocked','질문으로 작업이 멈춘 이유 · 선택','',2,'maxlength="512"')}
+ ${area('impacts','추천 답변별 예상 영향 · 답변과 같은 순서로 한 줄씩','',3,'placeholder="기존 일정 유지&#10;검토가 끝날 때까지 시작 보류"')}
  <label>연결할 자동화<select name="ruleId">${opt('', '연결 안 함', '')}${rules.map((r) => opt(r.id, r.name)).join('')}</select></label>
  ${note('연결한 자동화는 필요한 답변이 확정되면 실행됩니다. 먼저 자동화 탭에서 규칙을 승인하세요.')}`
  }`,

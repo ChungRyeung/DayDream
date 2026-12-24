@@ -1,3 +1,5 @@
+import { isPaid, paidByProfile, paidProfiles } from '../shared/contracts.ts'
+import { reviewWave } from '../web/review-merge.js'
 import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -12,7 +14,6 @@ import {
   roleId,
   teamInput,
   version,
-  type Role,
   type TeamInput,
   id,
   runInput,
@@ -26,6 +27,7 @@ import {
 import { hashBody } from '../shared/local.ts'
 import { acknowledge, connect, pending, up } from './client.ts'
 import { launchUi } from './ui.ts'
+import { teamControl } from './team-control.ts'
 import { executeFlow, parseFlowCommand } from './flow.ts'
 import { executeBot } from './bot.ts'
 import { commandGuide, commands, exits } from './commands.ts'
@@ -51,6 +53,10 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
   .\\daydream.cmd flow plan <ID 또는 파일.json> [--version N]         수신자·실행 순서 확인
   .\\daydream.cmd flow run <ID 또는 파일.json> [--version N] [--preview|--send|--confirm 지문] [--watch]
   .\\daydream.cmd up | status | doctor [--dir "프로젝트"] | down
+  .\\daydream.cmd doctor --provider antigravity --acp [--capabilities-only | --resume-check]
+    AC_AGY_EXE에 공식 agy.exe 절대 경로 지정 · 기능만 조회하거나 빈 세션 확인
+  .\\daydream.cmd open <실행 ID> --brief --provider claude|gemini|antigravity [--file 상대경로] [--include-goal]
+    직접 편집 대기 중인 사본의 인계 자료를 PC 터미널에만 표시합니다. --file 반복 가능
   .\\daydream.cmd up --remote-origin https://기기.네트워크.ts.net [--remote-port 8766]
   .\\daydream.cmd pair                         터미널에서 QR 발급과 6자리 대조 후 휴대폰 연결
   .\\daydream.cmd token rotate                 확인 후 모든 원격 기기와 대기 QR 회수
@@ -65,11 +71,12 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
     --scope proposal_only|applicable    기본값 proposal_only. 적용 가능 실행은 검사 필수
     --create 새파일 --remove 기존파일 --move 원본=새파일    삭제·이동 원본은 --file에도 지정
     --target "목표 테스트 이름"         기존 실패가 있어도 목표 통과를 확인한 뒤 별도 승인
-    --provider codex|claude|gemini|ollama|lmstudio|manual 또는 --profile 프로필ID
-    선택 기능 · --provider openai-api 또는 --profile openai.responses.paid.v1
+    --provider codex|claude|gemini|ollama|lmstudio|isolated|manual 또는 --profile 프로필ID
+    선택 기능 · --provider openai-api|anthropic-api|gemini-api|xai-api 또는 --profile 프로필ID
       single과 명시 모델 전용 · 별도 API 과금 · 최대 출력 4096토큰 · 금액 미확인
       --preview로 확인 후 --confirm 지문 또는 대화형 별도 동의 필요
     --model 모델명 [--local-only]       로컬 서버는 모델 필수. 로그인 CLI의 기본 모델은 생략
+    --local-steps 2~6 [--local-check [--local-detail]]   단일 로컬 실행에서 추가 읽기 허용. 중간 검사는 매번 승인 필요
     --skill 이름이나ID --hook 이름이나ID   여러 번 지정 가능. --choose 대화형 선택
     --base commit|current|selected      기본값은 Git HEAD, 커밋이 없으면 current
     --base checkpoint --checkpoint 실행ID    선택한 수정안만 새 세션에서 다시 검토
@@ -85,7 +92,7 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
                      직접 지정 시 --code AI --test-agent AI
     best-of-n        --a AI --b AI [--min-success 1|2]
     local-to-review  --plan 로컬모델 --review AI --coverage AI    읽기 전용, --test 생략 가능
-    AI는 codex|claude|gemini[:모델] 또는 ollama:모델|lmstudio:모델. 로컬 전용은 --local-only
+    AI는 codex|claude|gemini[:모델] 또는 ollama:모델|lmstudio:모델|isolated:모델. 로컬 전용은 --local-only
     [--plan AI] [--review AI] [--coverage AI] [--advisory review|coverage] [--role-skill 역할=ID]
     [--max-calls 횟수] [--timeout-sec 초] [--max-cost-usd 금액] [--preview | --confirm 지문 | --send]
   .\\daydream.cmd proceed <실행 ID>           최소 성공 수를 충족한 뒤 남은 후보 중단 요청
@@ -97,7 +104,25 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
   .\\daydream.cmd watch <실행 ID> [--submission 제출ID] --context     .\\daydream.cmd context <세션 ID>
   .\\daydream.cmd context <세션 ID> --pin "규칙" [--hours 24] | --forget 기억ID | --exclude 자료 | --reset
   .\\daydream.cmd send <세션 ID> "추가 지시" [--next] [--send] [--watch]
+    --next       현재 응답 뒤에 순서대로 전달할 지시 예약 (최대 8개)
+    --source-turn 실행ID   같은 세션에서 이전 지시 원문을 선택해 다시 첨부
+  .\\daydream.cmd context <세션 ID> --withdraw 요청키   전송 대기 중인 지시 취소
   .\\daydream.cmd answer <질문 ID> "답변" [--send] [--watch]
+  .\\daydream.cmd live <실행 ID> [answer|shared|defer <질문 ID>]    팀·캔버스 진행과 응답
+  .\\daydream.cmd isolate <실행 ID> shell|agent [--role 역할] [--file 경로]    편집 사본의 오프라인 격리 실행
+  .\\daydream.cmd isolate <실행 ID> agent --role 역할 --workflow [--file 경로]    PC에서 로컬 역할 인계·격리·제출
+  .\\daydream.cmd consult <실행 ID> gemini --model 모델 [--file 경로]    조직용 CLI 상담·이어서 질문
+  .\\daydream.cmd consult <실행 ID> antigravity [--file 경로]    PC 전용 ACP 단일 상담
+  .\\daydream.cmd advise <실행 ID> <노드 ID>                   PC에서 자문 후 답변 선택
+  .\\daydream.cmd advise <실행 ID> role:<로컬 역할>             보류한 담당자에게 자문 예약
+  .\\daydream.cmd deps-pin pytest|vitest --dir 폴더             격리 의존성 승인 지문 표시
+  .\\daydream.cmd files binary <후보> <대상> --dir 폴더 [--preview]    PC 전용 바이너리 생성·교체
+  .\\daydream.cmd files remove <대상> --dir 폴더 [--preview]           PC 전용 바이너리 삭제
+  .\\daydream.cmd files move <원본> <목적지> --dir 폴더 [--preview]   폴더·파일 이동, 대소문자 변경
+  .\\daydream.cmd files list | files inspect <파일 영수증 ID>
+  .\\daydream.cmd worktree list | worktree release <실행 ID> [--preview]    중단된 비공개 Git 작업본 정리
+  .\\daydream.cmd files undo|recover|keep <파일 영수증 ID> [--preview]
+    파일 쓰기는 PC 대화형 승인 또는 --confirm <계획 지문>이 필요합니다.
   .\\daydream.cmd pause <실행 ID> | resume <실행 ID>
   .\\daydream.cmd open <실행 ID> [single] [--shell | --code]   직접 편집권이 있는 수동 사본
   .\\daydream.cmd open <실행 ID> --takeover    모델 응답 종료 후 PC 편집 요청
@@ -107,11 +132,19 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
   .\\daydream.cmd decide <권한 ID> [--preview | --allow-once | --deny]
     검사 정의 변경은 --review-changes, 추가 리뷰 전송은 --confirm <미리보기 지문>으로 확인
   .\\daydream.cmd export <실행 ID> --kind patch|report --to <새 .patch 또는 .json 파일>
-  .\\daydream.cmd prepare <실행 ID> [--candidate 후보ID] [--group ID ... | --all-groups] [--full]
+  .\\daydream.cmd prepare <실행 ID> [--candidate 후보ID] [--group ID ... | --all-groups] [--full] [--preview]
+    --preview는 선택한 경로와 제외한 경로, 누락된 필수 묶음과 의존 이유를 보여줍니다.
   .\\daydream.cmd diff <실행 ID> --final     .\\daydream.cmd approve <실행 ID> [--candidate 후보] [--post-test|--no-post-test]
   .\\daydream.cmd reject <실행 ID> [--retract]   반려 후 10초 안에 철회 가능
   .\\daydream.cmd receipt <영수증 ID>         .\\daydream.cmd undo <실행 ID> [--receipt ID] [--partial --group <그룹 ID>]
   .\\daydream.cmd recover <영수증 ID> [--preview | --keep-current]
+  .\\daydream.cmd database inspect              데몬 중지 후 읽기 전용 조회
+  .\\daydream.cmd run single --dir 경로 --file 파일 --preview
+    첫 프로젝트 등록 검토 후 --project-confirm 지문으로 등록만 수행
+  .\\daydream.cmd database resume --confirm 지문   전환 중단 시 현재 DB 유지
+  .\\daydream.cmd database recover <영수증 ID> [--keep-current] [--confirm 지문]
+  .\\daydream.cmd skill-root list --dir 작업폴더
+  .\\daydream.cmd skill-root add|remove 검색폴더 --dir 작업폴더 [--preview | --confirm 지문]
   .\\daydream.cmd export <실행 ID> --kind backup --receipt <영수증 ID> --to <새 .json 파일>
   .\\daydream.cmd gc [--days 3] [--dry-run]
   변경 명령은 PC 확인을 요구합니다. --preview로 확인 지문을 조회할 수 있습니다.
@@ -137,11 +170,11 @@ async function confirm(question: string) {
   return (await prompt(question + ' [y/N] ')).toLowerCase() === 'y'
 }
 const fileName = (name: string) => name.replace(/^\.[\\/]/, '').replaceAll('\\', '/')
-function parseAssignment(value: string, skills?: string[]): Role {
+function parseAssignment(value: string, skills?: string[]) {
   const split = value.indexOf(':')
   const provider = split < 0 ? value : value.slice(0, split)
   const model = split < 0 ? undefined : value.slice(split + 1)
-  if (['ollama', 'lmstudio'].includes(provider) && !model) throw new Error('MODEL_REQUIRED')
+  if (['ollama', 'lmstudio','isolated'].includes(provider) && !model) throw new Error('MODEL_REQUIRED')
   return assignment.parse({ provider, model, skills })
 }
 function describeTeam(run: Run) {
@@ -194,7 +227,7 @@ function describeTeam(run: Run) {
     )
     if (r.summary) lines.push('  ' + r.summary)
     if (r.question && run.input.graph)
-      lines.push('  ' + r.question + '\n  캔버스에서 해당 지시를 보완해 새 실행을 시작하세요.')
+      lines.push('  ' + r.question + '\n  .\\daydream.cmd tui에서 실행을 선택한 뒤 Ctrl+B e로 답변 검토 · 제한된 작업은 PC 웹 캔버스에서 확인하세요.')
     else if (r.question)
       lines.push(
         '  [응답 필요] ' +
@@ -231,6 +264,8 @@ function describeTeam(run: Run) {
           [
             g.id,
             g.required ? '필수' : '',
+            g.reason,
+            ...(g.requires??[]).map(edge=>'함께 선택 '+edge.id+' ('+edge.reason+')'),
             c.id === t.selected && t.selectedGroups?.includes(g.id) ? '선택' : '',
             ...g.paths,
           ]
@@ -331,8 +366,10 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     allowPositionals: true,
     options: {
       'no-open': { type: 'boolean' },
+      'project-confirm': {type:'string'},
       shell: { type: 'boolean' },
       'edit-in-code': { type: 'boolean' },
+      workflow: { type: 'boolean' },
       takeover: { type: 'boolean' },
       'remote-origin': { type: 'string' },
       'remote-port': { type: 'string' },
@@ -365,14 +402,24 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       retract: { type: 'boolean' },
       dir: { type: 'string' },
       provider: { type: 'string' },
+      acp: { type: 'boolean' },
+      'capabilities-only': { type: 'boolean' },
+      brief: {type:'boolean'},
+      'include-goal': {type:'boolean'},
+      'resume-check': { type: 'boolean' },
       model: { type: 'string' },
       profile: { type: 'string' },
       'local-only': { type: 'boolean' },
+      'local-steps': { type: 'string' },
+      'local-check': { type: 'boolean' },
+      'local-detail': { type: 'boolean' },
       skills: { type: 'boolean' },
       choose: { type: 'boolean' },
       skill: { type: 'string', multiple: true },
       hook: { type: 'string', multiple: true },
       session: { type: 'string' },
+      'source-turn': { type: 'string' },
+      withdraw: { type: 'string' },
       checkpoint: { type: 'string' },
       context: { type: 'boolean' },
       submission: { type: 'string' },
@@ -422,6 +469,132 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   if (v.help || cmd === 'help') {
     if (v.json) print({ version, commands, exitCodes: exits, usage: help })
     else console.log(help)
+    return
+  }
+  if(v['project-confirm']!==undefined&&(cmd!=='run'||arg!=='single'||v.checkpoint||
+    !/^[a-f0-9]{64}$/.test(v['project-confirm'])))throw Error('INVALID_COMMAND')
+  if(cmd==='skill-root'){
+    if(!arg||!['add','remove','list'].includes(arg)||rest.length!==(arg==='list'?0:1)||
+      Object.keys(v).some(k=>!['dir','json','preview','confirm'].includes(k))||
+      (v.preview&&v.confirm)||(arg==='list'&&v.confirm))throw Error('INVALID_COMMAND')
+    const {api,send}=await getClient()
+    const path='/skills/roots', body={dir:resolve(v.dir??'.'),action:arg,path:rest[0]?resolve(rest[0]):undefined}
+    const result=await api<{fingerprint?:string}>(path,body)
+    if(arg==='list'||v.preview||(!v.confirm&&(!terminal().interactive||v.json)))return print(result)
+    if(!result.fingerprint||(v.confirm!==undefined&&v.confirm!==result.fingerprint))throw Error('STALE_CONFIRMATION')
+    if(!v.confirm) {
+      print(result)
+      if(!await confirm('이 프로젝트의 스킬 검색 경로만 변경할까요?'))return
+    }
+    return print(await send(path,{...body,confirm:result.fingerprint}))
+  }
+  if (cmd==='database') {
+    if(!arg||!['inspect','resume','recover'].includes(arg)||
+       Object.keys(v).some(k=>!['json','keep-current','confirm'].includes(k))||
+       (arg!=='recover'&&(rest.length||v['keep-current']))||
+       (arg==='recover'&&(rest.length!==1||!id.safeParse(rest[0]).success))||
+       (arg==='inspect'&&v.confirm!==undefined)||(arg==='resume'&&!v.confirm))
+      throw Error('INVALID_COMMAND')
+    const {recoveryOnly}=await import('../daemon/recovery-only.ts')
+    return print(await recoveryOnly(rest[0],!!v['keep-current'],v.confirm))
+  }
+  if(cmd==='worktree'){
+    if(!arg||!['list','release'].includes(arg)||rest.length!==(arg==='list'?0:1)||
+      Object.keys(v).some(k=>!['json','preview','confirm'].includes(k))||
+      (v.preview&&v.confirm!==undefined)||(arg==='list'&&(v.preview||v.confirm!==undefined)))
+      throw Error('INVALID_COMMAND')
+    const {api,send}=await getClient()
+    if(arg==='list')return print(await api('/worktrees'))
+    const url='/worktrees/'+id.parse(rest[0])+'/release'
+    const plan=await api<{fingerprint:string}>(url,{})
+    if(v.preview||(v.confirm===undefined&&(v.json||!terminal().interactive)))return print(plan)
+    if(!plan.fingerprint||(v.confirm!==undefined&&v.confirm!==plan.fingerprint))throw Error('STALE_CONFIRMATION')
+    if(v.confirm===undefined) {
+      print(plan)
+      if(!await confirm('이 시도의 비공개 Git 작업본과 소유권이 확인된 임시 복사본을 정리할까요?'))return
+    }
+    return print(await send(url,{confirm:plan.fingerprint}))
+  }
+  if(cmd==='files'){
+    if(!arg||!['binary','move','remove','list','inspect','undo','recover','keep'].includes(arg)||
+      Object.keys(v).some(k=>!['dir','json','preview','confirm'].includes(k))||
+      (v.preview&&v.confirm!==undefined))throw Error('INVALID_COMMAND')
+    const initial=['binary','move','remove'].includes(arg)
+    const read=['list','inspect'].includes(arg)
+    if(initial!==!!v.dir || (read&&(v.preview||v.confirm!==undefined)) ||
+      rest.length!==(arg==='list'?0:arg==='binary'||arg==='move'?2:1) ||
+      (!initial&&arg!=='list'&&!/^file-[a-f0-9-]{36}$/.test(rest[0])))throw Error('INVALID_COMMAND')
+    const {api,send}=await getClient()
+    if(read)return print(await api('/files'+(arg==='inspect'?'/'+rest[0]:'')))
+    const input=initial?{kind:arg,root:resolve(v.dir!),from:fileName(rest[0]),to:rest[1]?fileName(rest[1]):undefined}
+      :{kind:arg,id:rest[0]}
+    const result=await api<{fingerprint:string}>('/files/preview',input)
+    if(v.preview||(v.confirm===undefined&&(v.json||!terminal().interactive)))return print(result)
+    if(!result.fingerprint||(v.confirm!==undefined&&v.confirm!==result.fingerprint))throw Error('STALE_CONFIRMATION')
+    if(v.confirm===undefined){
+      print(result)
+      const question=arg==='keep'?'현재 디스크 상태와 임시 경로를 그대로 두고 복구 잠금을 해제할까요?':
+        arg==='undo'||arg==='recover'?'표시한 파일 작업을 원래 상태로 되돌릴까요?':
+          '이 계획의 모든 경로를 이번 한 번만 승인하고 원본을 변경할까요?'
+      if(!await confirm(question))return
+    }
+    try { return print(await send('/files/apply',{input,confirm:result.fingerprint})) }
+    catch(error) {
+      if(!v.json)console.error('files list로 파일 영수증을 확인하세요. partial 상태는 files recover <ID>로 복구할 수 있습니다.')
+      throw error
+    }
+  }
+  if(cmd==='advise'){
+    if(!arg||rest.length!==1||Object.keys(v).length||!terminal().interactive)throw Error('INVALID_COMMAND')
+    const {advise}=await import('./advise.ts')
+    return advise((await getClient()).api,id.parse(arg),rest[0],prompt,confirm)
+  }
+  if(cmd==='consult'){
+    if(!arg||rest.length!==1||!['gemini','antigravity'].includes(rest[0])||
+      Object.keys(v).some(k=>!['model','file'].includes(k))||
+      (rest[0]==='gemini'?!v.model:v.model!==undefined)||!terminal().interactive)throw Error('INVALID_COMMAND')
+    const {consult}=await import('./official-handoff.ts')
+    return consult((await getClient()).api,id.parse(arg),rest[0],v.model,v.file??[],prompt,confirm)
+  }
+  if(cmd==='deps-pin'){
+    if((arg!=='pytest'&&arg!=='vitest')||rest.length||Object.keys(v).some(k=>k!=='dir'))
+      throw Error('INVALID_COMMAND')
+    const {dependencyPreview}=await import('../daemon/offline-checks.ts')
+    return print(await dependencyPreview(resolve(v.dir??'.'),arg))
+  }
+  if(v.workflow&&cmd!=='isolate')throw Error('INVALID_COMMAND')
+  if(cmd==='isolate'){
+    if(!arg||rest.length!==1||!['shell','agent'].includes(rest[0])||Object.keys(v).some(k=>!['file','role','workflow'].includes(k))||
+      (v.workflow&&(!v.role||rest[0]!=='agent'))||
+      (v.role!==undefined&&!/^[a-zA-Z0-9_.-]{1,64}$/.test(v.role)))
+      throw Error('INVALID_COMMAND')
+    const {isolate}=await import('./isolate.ts')
+    return isolate((await getClient()).api,id.parse(arg),rest[0],v.file??[],prompt,confirm,v.role,!!v.workflow)
+  }
+  if(v.brief||v['include-goal']){
+    if(cmd!=='open'||!v.brief||!arg||rest.length||!v.provider||
+      !['claude','gemini','antigravity'].includes(v.provider)||
+      Object.keys(v).some(k=>!['provider','brief','include-goal','file'].includes(k)))
+      throw Error('INVALID_COMMAND')
+    if(!terminal().interactive)throw Error('ACP_TTY_REQUIRED')
+    const {showOfficialHandoff}=await import('./official-handoff.ts')
+    const {api}=await getClient()
+    return showOfficialHandoff(api,id.parse(arg),v.provider,v.file??[],!!v['include-goal'],confirm)
+  }
+  if (v.acp || v['resume-check']||v['capabilities-only']) {
+    if (
+      cmd !== 'doctor' ||
+      arg !== undefined ||
+      !v.acp ||
+      v.provider !== 'antigravity' ||
+      (v['capabilities-only']&&v['resume-check'])||
+      Object.keys(v).some((k) => !['provider', 'acp', 'resume-check','capabilities-only'].includes(k))
+    )
+      throw Error('INVALID_COMMAND')
+    if (!terminal().interactive) throw Error('ACP_TTY_REQUIRED')
+    const { checkAntigravity } = await import('./antigravity.ts')
+    const result = await checkAntigravity(!!v['resume-check'], confirm,!!v['capabilities-only'])
+    if (result) print(result)
     return
   }
   if (!cmd || cmd === 'tui') {
@@ -483,6 +656,12 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     return (cmd === 'pair' ? pair : rotate)(getClient, terminal())
   }
   const path = (runId: string) => '/runs/' + id.parse(runId)
+  if (cmd === 'live') {
+    invalid(Object.keys(v).some(k=>k!=='json') || (rest.length &&
+      (rest.length!==2 || !['answer','shared','defer'].includes(rest[0]) || !id.safeParse(rest[1]).success)))
+    const target = path(arg)
+    return teamControl(await getClient(),target,rest,prompt,confirm,print)
+  }
   const show = (r: Run) => (v.json ? print(r) : brief(r))
   if (cmd === 'flow')
     return executeFlow(parseFlowCommand(arg, rest, v), getClient, { print, confirm, started })
@@ -494,6 +673,10 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   invalid(v.role !== undefined && !validNode(v.role))
   invalid(!isTeam && teamOpts.some((value) => value !== undefined))
   invalid(cmd !== 'watch' && v.submission !== undefined)
+  invalid(v.withdraw !== undefined && (cmd !== 'context' || !id.safeParse(v.withdraw).success))
+  invalid(
+    v['source-turn'] !== undefined && (cmd !== 'send' || v.next || !id.safeParse(v['source-turn']).success),
+  )
   invalid(cmd !== 'ui' && v['no-open'])
   invalid(cmd !== 'reject' && v.retract)
   invalid(cmd !== 'prepare' && v['all-groups'])
@@ -511,6 +694,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   const plain = ['up', 'down', 'status', 'doctor', 'ui', 'ls', 'gc']
   const byId = [
     'request',
+    'origin',
     'watch',
     'context',
     'send',
@@ -625,6 +809,15 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
             p.support,
             p.version,
             p.auth,
+            isPaid(p.provider)
+              ? '별도 API 과금 · 인증 미확인'
+              : p.modelSource === 'claude-candidates'
+                ? '버전별 후보 · 계정 권한 미확인'
+                : p.modelSource === 'codex-bundled'
+                  ? '내장 목록'
+                  : p.modelSource === 'codex-cli'
+                    ? 'CLI 목록'
+                    : '',
             p.localOnlyVerified ? '로컬 전용 확인' : '',
             ...p.reasons,
           ]
@@ -652,7 +845,9 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     }
     return report(await (await import('../daemon/server.ts')).diagnose(dir, options))
   }
-  const { api, send } = await getClient()
+  const { api, send: rawSend } = await getClient()
+  const send = <T>(path:string,body:object,onJournal?:(key:string)=>void) =>
+    rawSend<T>(path,body,onJournal,getClient===connect&&terminal().interactive&&!v.json?confirm:undefined)
   async function consent(label: string, digest: string, info: unknown) {
     if (v.preview) {
       print({ info, confirm: digest })
@@ -684,18 +879,72 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       )
     }
   }
-  async function watch(runId?: string, read = api) {
-    let after = 0,
+  async function watch(runId?: string, source = api, initialCursor=0) {
+    let after = initialCursor,
       canProceed = false
+    let missingAt: number | undefined
+    let disconnected=false
+    // Only repeat a GET on the same authenticated client. All state changes
+    // continue to go through the journal and require their own confirmation.
+    async function read<T>(url:string):Promise<T>{
+      for(let retry=0;;retry++){
+        try{
+          const result=await source<T>(url)
+          if(disconnected)console.error('다시 연결했습니다. 마지막으로 표시한 순번부터 이어갑니다.')
+          disconnected=false
+          return result
+        }catch(error){
+          const e=error as {status?:number;name?:string;cause?:{code?:string}}
+          const transient=e.name==='TimeoutError'||['ECONNRESET','ECONNREFUSED','EPIPE','UND_ERR_SOCKET',
+            'ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT'].includes(e.cause?.code??'')
+          if(e.status||!transient||retry>=6)throw error
+          if(!disconnected)console.error('연결이 끊겼습니다. 진행 상태 조회만 다시 시도합니다.')
+          disconnected=true
+          await pause(Math.min(500*2**retry,5000))
+        }
+      }
+    }
     while (true) {
-      const events = await read<Event[]>((runId ? path(runId) : '') + '/events?after=' + after)
+      let events: Event[]
+      try{
+        events=await read<Event[]>((runId ? path(runId) : '') + '/events?after=' + after)
+      }catch(err){
+        if((err as Error).message!=='STALE_CURSOR')throw err
+        console.error('보존된 이벤트 범위가 바뀌어 현재 상태와 순번을 다시 받습니다.')
+        const snapshot=await read<{runs:Run[];cursor:number}>('/runs/snapshot')
+        if(!runId){
+          if(v.json)print(snapshot)
+          else snapshot.runs.forEach(brief)
+          after=snapshot.cursor
+          continue
+        }
+        const run=snapshot.runs.find(r=>r.id===runId)??await read<Run>(path(runId))
+        after=run.latestCursor
+        if(!v.json&&active.includes(run.state))brief(run)
+        events=[]
+      }
       for (const e of events) {
+        if (runId && (e.runId !== runId || e.seq !== after + 1)) {
+          const fresh = await read<Run>(path(runId))
+          console.error('이벤트 순번이 끊겨 현재 실행 상태부터 다시 표시합니다.')
+          after = fresh.latestCursor
+          if (!v.json && active.includes(fresh.state)) brief(fresh)
+          break
+        }
         after = runId ? e.seq : e.globalId
         if (!v.json) console.error(e.at.slice(11, 19), e.runId, e.phase)
         else if (!runId) console.log(JSON.stringify(e))
       }
       if (runId) {
         const result = await read<Run>(path(runId))
+        if (after < result.latestCursor && (events.length || missingAt !== after)) {
+          missingAt=events.length ? undefined : after
+          continue
+        }
+        if (after !== result.latestCursor) {
+          console.error('지난 기록을 읽을 수 없어 최신 상태로 동기화했습니다.')
+          after = result.latestCursor
+        }
         if (!v.json && result.team?.canProceed && !canProceed && result.state === 'running')
           console.error('최소 성공 수 충족 · 느린 후보 중단 후 계속  .\\daydream.cmd proceed ' + runId)
         canProceed = !!result.team?.canProceed
@@ -711,6 +960,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
           return show(result)
         }
       }
+      if (!runId && events.length >= 200) continue
       await pause(500)
     }
   }
@@ -726,7 +976,8 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     return print(result)
   }
   if (cmd === 'ls') {
-    const runs = await api<Run[]>('/runs')
+    const snapshot=v.watch ? await api<{runs:Run[];cursor:number}>('/runs/snapshot') : undefined
+    const runs = snapshot?.runs ?? await api<Run[]>('/runs')
     if (v.all || v.json) {
       const web =
         getClient === connect &&
@@ -740,12 +991,13 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       })
     } else if (!runs.length) console.log('실행 기록이 없습니다.')
     else runs.forEach(brief)
-    if (v.watch) await watch()
+    if (snapshot) await watch(undefined,api,snapshot.cursor)
     return
   }
 
   type Preview = {
     context: {
+      localView?: import('../daemon/local-trace.ts').LocalView
       mode: string
       planHash: string
       route: NonNullable<Run['route']>
@@ -758,22 +1010,24 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     instruction: string
     files: unknown[]
   }
-  async function approved(plan: Preview) {
-    const paid = plan.context.route.provider === 'openai-api'
+  async function approved(plan: Preview, provider = v.provider, model = v.model) {
+    const target = plan.context.route.provider
+    const paid = isPaid(target)
     const billing = '기존 CLI 로그인과 별도 API 과금 · 한 번 호출 · 최대 출력 4096토큰 · 금액 미확인'
     if (paid) {
       if (
-        !(v.provider === 'openai-api' || v.profile === 'openai.responses.paid.v1') ||
+        !(provider === target || paidByProfile(v.profile) === target) ||
+        (provider !== undefined && provider !== target) ||
+        (v.profile !== undefined && v.profile !== paidProfiles[target]) ||
         cmd !== 'run' ||
         arg !== 'single' ||
-        !v.model ||
-        plan.context.route.model !== v.model ||
-        plan.context.route.profile !== 'openai.responses.paid.v1'
+        !model ||
+        plan.context.route.model !== model ||
+        plan.context.route.profile !== paidProfiles[target]
       )
         throw Error('DIRECT_SCOPE_DENIED')
       console.error(billing)
-    } else if (v.provider === 'openai-api' || v.profile === 'openai.responses.paid.v1')
-      throw Error('PROFILE_MISMATCH')
+    } else if (isPaid(provider) || paidByProfile(v.profile)) throw Error('PROFILE_MISMATCH')
     if (v.preview) {
       print(paid ? { ...plan, billing } : plan)
       return false
@@ -801,6 +1055,12 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
             bytes +
             ' bytes',
           '검사 전용  ' + (testOnly.join(', ') || '없음'),
+          ...(plan.context.localView?[
+            '첫 호출의 입력 범위  '+JSON.stringify(plan.context.localView),
+            ...(v['local-steps']?['추가 읽기 허용 · 최대 '+v['local-steps']+'회'+
+              (v['local-check']?' · 중간 검사 개별 승인 후 결과 건수 전달':'')+
+              (v['local-detail']?' · 실패 분류, 비교 연산과 허용 파일의 위치 포함':'')]:[]),
+          ]:[]),
           '스킬  ' + JSON.stringify(skills),
           '호스트 훅  ' + JSON.stringify(hooks),
           '지시문  ' + plan.instruction,
@@ -873,7 +1133,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       const { head } = await api<{ head: string }>('/sessions/' + id.parse(v.session ?? arg))
       r = await api<Run>(path(head))
     }
-    if (r.route?.provider === 'openai-api') throw Error('DIRECT_SCOPE_DENIED')
+    if (isPaid(r.route?.provider)) throw Error('DIRECT_SCOPE_DENIED')
     if (cmd === 'answer') {
       console.error(
         clean(
@@ -901,6 +1161,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       goal,
       allowSend: true,
       questionId: cmd === 'answer' ? arg : undefined,
+      sourceTurn: v['source-turn'],
     }
     if (v.next) {
       if (cmd === 'answer') throw new Error('INVALID_COMMAND')
@@ -912,7 +1173,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
         !v.send &&
         !(await confirm(
           clean(JSON.stringify({ recipient: r.route, files: r.input.files, goal })) +
-            '\n현재 실행의 결과와 대화를 이어받아 다음 턴에 보낼까요?',
+            '\n먼저 예약한 지시가 끝난 뒤 같은 수신자에게 새 턴으로 보낼까요? 별도의 모델 호출입니다.',
         ))
       )
         return
@@ -925,7 +1186,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   if (cmd === 'run') {
     const goal = rest.join(' ')
     if (v.scope === 'applicable' && !v.test?.length && !v.checkpoint) throw new Error('TEST_REQUIRED')
-    if (!goal && !v.preview) throw new Error('GOAL_REQUIRED')
+    if (!goal && !v.preview && !v['project-confirm']) throw new Error('GOAL_REQUIRED')
     if ((v.base === 'checkpoint') !== !!v.checkpoint) throw new Error('CHECKPOINT_REQUIRED')
     const checkpoint = v.checkpoint ? await api<Run>(path(v.checkpoint)) : undefined
     let provider = v.provider,
@@ -946,7 +1207,12 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       const selected = info.profiles.find((p) => p.provider === provider)
       if (!selected?.available) throw new Error(selected?.reasons[0] ?? 'PROVIDER_UNAVAILABLE')
       if (provider !== 'manual') {
-        model ??= (await prompt('모델명 (CLI 기본값은 Enter) > ')) || undefined
+        model ??=
+          (await prompt(
+            isPaid(provider) ? '별도 과금 API 모델 ID (필수) > ' : '모델명 (CLI 기본값은 Enter) > ',
+          )) || undefined
+        if (isPaid(provider) && (!model || !selected.models.includes(model)))
+          throw Error(model ? 'UNSUPPORTED_MODEL' : 'MODEL_REQUIRED')
         const choose = async (label: string, items: Entry[]) => {
           if (!items.length) return
           console.error(clean(items.map((i) => i.id + ' · ' + i.name + ' · ' + i.source).join('\n')))
@@ -961,17 +1227,17 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       }
     }
     if (!provider && !v.profile && checkpoint) throw new Error('CHECKPOINT_RECIPIENT_REQUIRED')
-    const paid = provider === 'openai-api' || v.profile === 'openai.responses.paid.v1'
-    if (paid && (!model || !v.model)) throw Error('MODEL_REQUIRED')
+    const paid = isPaid(provider) ? provider : paidByProfile(v.profile)
+    if (paid && !model) throw Error('MODEL_REQUIRED')
     if (
       paid &&
       (v['local-only'] ||
-        !['openai-api', undefined].includes(provider) ||
-        !['openai.responses.paid.v1', undefined].includes(v.profile))
+        (provider !== undefined && provider !== paid) ||
+        (v.profile !== undefined && v.profile !== paidProfiles[paid]))
     )
       throw Error('DIRECT_SCOPE_DENIED')
     const files = v.file ?? checkpoint?.input.files ?? []
-    if (!files.length && !v.create?.length) {
+    if (!files.length && !v.create?.length && !checkpoint?.input.create?.length) {
       if (v.send || !process.stdin.isTTY) throw new Error('FILE_REQUIRED')
       const path = await prompt(
         '전달할 파일의 상대 경로를 입력하세요. 여러 파일은 --file을 반복해 지정하세요.\n> ',
@@ -979,32 +1245,48 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       if (!path) throw new Error('FILE_REQUIRED')
       files.push(path)
     }
+    const first=arg==='single'&&!checkpoint?
+      await api<{root:string;registration?:number;head:string|null}>('/project',{dir}):undefined
     const base =
       checkpoint?.input.base ??
       v.base ??
-      ((await api<{ head: string | null }>('/project', { dir })).head ? 'commit' : 'current')
+      ((first??await api<{ head: string | null }>('/project', { dir })).head ? 'commit' : 'current')
     const input = selection.parse({
       dir,
       files: files.map(fileName),
-      create: v.create?.map(fileName),
-      remove: v.remove?.map(fileName),
+      create: v.create?.map(fileName) ?? checkpoint?.input.create,
+      remove: v.remove?.map(fileName) ?? checkpoint?.input.remove,
       moves: v.move?.map((value) => {
         const [from, to, extra] = value.split('=')
         if (!from || !to || extra !== undefined) throw new Error('INVALID_MOVE')
         return { from: fileName(from), to: fileName(to) }
-      }),
+      }) ?? checkpoint?.input.moves,
       tests: (v.test ?? checkpoint?.input.tests ?? []).map(fileName),
       base,
     })
+    if(first?.registration===0) {
+      const {firstProject}=await import('./project-registration.ts')
+      if(!await firstProject(api,{...input,dir:first.root},{
+        interactive:terminal().interactive&&!v.preview&&!v.json&&!v.send&&!v.confirm,
+        localOnly:!!v['local-only'],scope:v.scope,confirm:v['project-confirm'],prompt,ask:confirm,print,
+      }))return
+    } else if(v['project-confirm'])throw Error('PROJECT_REVISION_CHANGED')
     const info = await api<{
       root: string
       head: string | null
       baseHash: string
       send: string[]
       testOnly: string[]
+      projectPolicy?:Record<string,unknown>
       gitChanges?: { path: string; headToIndex: string; indexToDisk: string }[]
     }>('/preview', input)
     if (v.preview && !goal) return print(info)
+    let requestedScope=v.scope
+    if(!requestedScope&&arg==='single'&&input.tests.length&&!checkpoint&&terminal().interactive&&
+      !v.preview&&!v.json&&!v.send&&!v.confirm&&info.projectPolicy?.writable!==false) {
+      requestedScope=await confirm('이번 요청에서 최종 승인 후 원본을 변경할 수 있게 할까요? 거절하면 제안만 작성합니다.')?
+        'applicable':'proposal_only'
+    }
     const body = runInput.parse({
       ...input,
       dir: info.root,
@@ -1014,11 +1296,14 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       skills,
       hooks,
       localOnly: v['local-only'],
+      ...(v['local-steps']!==undefined?{localSteps:Number(v['local-steps'])}:{}),
+      ...(v['local-check']?{localCheck:true}:{}),
+      ...(v['local-detail']?{localDetail:true}:{}),
       checkpoint: v.checkpoint,
       goal,
       recipe: arg,
       team,
-      scope: v.scope ?? (arg === 'local-to-review' ? 'read_only' : 'proposal_only'),
+      scope: requestedScope ?? (arg === 'local-to-review' ? 'read_only' : 'proposal_only'),
       targets: v.target,
       expectedHash: info.baseHash,
       allowSend: true,
@@ -1039,6 +1324,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
             remove: body.remove,
             moves: body.moves,
             git: info.gitChanges,
+            projectPolicy: info.projectPolicy,
           }),
       ),
     )
@@ -1048,7 +1334,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       return started(await send<Run>('/runs', { ...body, planHash }))
     }
     const plan = await api<Preview>('/plan', body)
-    if (!(await approved(plan))) return
+    if (!(await approved(plan, provider, model))) return
     return started(
       await send<Run>('/runs', {
         ...body,
@@ -1113,6 +1399,15 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     if (v.preview) return print(r.team)
     return started(await send<Run>(path(arg) + '/proceed', { stateVersion: r.stateVersion }))
   }
+  if(cmd==='origin'){
+    const target=path(arg)+'/origin'
+    const info=await api<{state:string;digest?:string}>(target)
+    print(info)
+    if(info.state!=='pending'||v.preview||v.json)return
+    if(await confirm('Git 변경 원인을 직접 조사했으며 이 실행을 격리하고 새 기준만 허용할까요?'))
+      return print(await send(target+'/ack',{digest:info.digest,cause:'investigated',freshOnly:true}))
+    return
+  }
   if (cmd === 'request') {
     const result = await api('/requests/' + arg)
     acknowledge(arg)
@@ -1121,10 +1416,14 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
 
   if (cmd === 'context') {
     const target = '/sessions/' + arg
-    const s = await api<{ revision: number }>(target)
-    const actions = [v.pin, v.forget, v.exclude, v.reset].filter((x) => x !== undefined)
+    const s = await api<{ revision: number; head: string }>(target)
+    const actions = [v.pin, v.forget, v.exclude, v.reset, v.withdraw].filter((x) => x !== undefined)
     if (!actions.length) return print(s)
     if (actions.length !== 1) throw new Error('INVALID_COMMAND')
+    if (v.withdraw) {
+      const { stateVersion } = await api<Run>(path(s.head))
+      return print(await send(target + '/messages/' + id.parse(v.withdraw) + '/cancel', { stateVersion }))
+    }
     return print(
       await send(target + '/context', {
         revision: s.revision,
@@ -1140,6 +1439,9 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     const target = path(decisionRun?.id ?? arg) + '/hooks'
     const current = await api<{
       stateVersion: number
+      drift?:{canDisable?:boolean}
+      canTrust: boolean
+      canDisable: boolean
       request?: { id: string; fingerprint: string }
       selected: { changed: boolean }[]
       graphRoles?: { id: string; provider: string; hooks: string[] }[]
@@ -1161,7 +1463,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
         node,
         attemptId: (candidate ?? role)!.attemptId,
         providerHookInvocations: null,
-        hostHooks: run.input.graph
+          hostHooks: run.team
           ? role
             ? (current.graphRoles?.find((x) => x.id === node)?.hooks ?? [])
             : (current.graphRoles ?? [])
@@ -1172,10 +1474,18 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     if (!actions.length || v.preview) return print(current)
     if (actions.length !== 1) throw new Error('INVALID_DECISION')
     const { request, stateVersion } = current
-    if (current.graphRoles && (v.revoke || v.trust || v.disable)) throw Error('INVALID_DECISION')
     if (v.revoke) return print(await send(target + '/revoke', { stateVersion }))
     if (!request) throw new Error('STALE_DECISION')
-    if (!v.cancel && current.selected.some((h) => h.changed)) throw new Error('RESOURCE_CHANGED')
+    if (v.trust && !current.canTrust) throw Error('ALLOW_ONCE_REQUIRED')
+    if (v.disable && !current.canDisable) throw Error('HOOK_REQUIRED')
+    if (!v.cancel && !current.drift && current.selected.some((h) => h.changed)) throw new Error('RESOURCE_CHANGED')
+    if(current.drift&&v.disable){
+      if(!current.drift.canDisable)throw Error('HOOK_REQUIRED')
+      console.error('변경된 선택 훅만 이번 실행에서 제외합니다.')
+    }else if(current.drift&&!v.cancel){
+      if(!v['allow-once'])throw Error('ALLOW_ONCE_REQUIRED')
+      console.error('변경된 디스크 본문은 사용하지 않습니다. 이번 실행은 이전 고정본으로만 계속합니다.')
+    }
     const decision = v.trust ? 'trust' : v.disable ? 'disable' : v.cancel ? 'cancel' : 'allow_once'
     if (v.trust || v['allow-once']) {
       if (!v.confirm) {
@@ -1208,6 +1518,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   }
   if (['pause', 'resume', 'handoff'].includes(cmd)) {
     const r = await api<Run>(path(arg))
+    if (r.team && cmd !== 'handoff') return teamControl({api,send},path(arg),[cmd],prompt,confirm,print)
     if (cmd === 'handoff') validateLease(r, rest[0])
     return started(await send<Run>(path(arg) + '/' + cmd, { stateVersion: r.stateVersion }))
   }
@@ -1228,7 +1539,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       groupIds: v.group,
       allGroups: v['all-groups'],
     })
-    if (v.preview) return print(body)
+    if (v.preview) return print(await api(path(arg) + '/prepare/preview', body))
     await send(path(arg) + '/prepare', body)
     return watch(arg)
   }
@@ -1422,12 +1733,15 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     const r = decisionRun!
     const tool = r.tool
     if (!tool || r.state !== 'waiting_tool_approval') throw new Error('STALE_DECISION')
+    if (tool.command[0]==='paid.node' && !v.deny)
+      throw new Error('PC 화면에서 유료 API 전송 검토를 열고 실제 전송 본문과 비용을 확인하세요.')
     const reviewTransfer = tool.stage === 'review'
     const recipients = reviewTransfer
       ? Object.values(r.team?.roles ?? {})
           .filter((role) =>
             r.input.graph
-              ? role.nodeRole === 'review' && /\.(final|finalChecks)$/.test(role.target ?? '')
+              ? ((role.nodeRole === 'review' && /\.(final|finalChecks)$/.test(role.target ?? '')) ||
+                  (role.nodeRole==='plan' && reviewWave(r.input.graph,role.id)===3))
               : ['review', 'coverage'].includes(role.id),
           )
           .map((role) => ({ role: role.id, provider: role.provider, model: role.model }))
@@ -1500,6 +1814,10 @@ const tips: Record<string, string> = {
     '별도 과금 API는 --preview를 검토하고 --confirm 지문을 지정하거나 대화형 터미널에서 승인하세요.',
   DIRECT_SCOPE_DENIED: '직접 API는 PC에서 명시한 모델로 단독 실행만 가능합니다.',
   DIRECT_API_DISABLED: 'PC 설정에서 별도 과금 API 프로필 활성 여부를 확인하세요.',
+  DIRECT_MODEL_MISMATCH: '응답 모델이 선택과 다릅니다. 다시 실행하기 전에 제공자 사용량을 확인하세요.',
+  DIRECT_MODEL_REQUIRED: '전용 환경 변수에 유효한 모델 ID를 쉼표로 구분해 등록하세요.',
+  DIRECT_KEY_REQUIRED: '선택한 API의 전용 키를 데몬 환경에 설정하세요.',
+  CLAUDE_MODEL_CONFIG_INVALID: 'AC_CLAUDE_MODELS의 전체 모델 ID와 개수를 확인하세요.',
   NOT_IN_HANDOFF: '직접 편집 대기 중인 수동 실행의 single 작업본만 열 수 있습니다.',
   TAKEOVER_UNAVAILABLE: '단일 실행의 모델 응답을 기다리는 동안에만 편집을 요청할 수 있습니다.',
   DELIVERY_UNCONFIRMED: '이전 요청의 전달 여부가 미확인입니다. 제공자 이력과 요청 키를 대조하세요.',
@@ -1544,7 +1862,7 @@ const tips: Record<string, string> = {
   CANDIDATE_REVIEW_REQUIRED:
     '준비된 후보와 다릅니다. prepare <실행ID> --candidate <후보>로 준비하고 다시 검토하세요.',
   VERIFIED_CANDIDATE_REQUIRED: '검증을 통과한 후보를 --candidate로 선택하세요.',
-  DEPENDENCY_REQUIRED: '필수 묶음을 포함하거나 --all-groups로 전체를 선택하세요.',
+  DEPENDENCY_REQUIRED: '선택한 묶음의 의존 파일을 함께 고르세요. 후보의 함께 선택 목록에서 묶음 ID를 확인하거나 --all-groups를 사용하세요.',
   CODE_GROUP_REQUIRED: '코드 변경 묶음을 하나 이상 선택하세요.',
   UNKNOWN_ROLE: '실행에 배정된 역할 ID를 --role로 지정하세요.',
   SUBMISSION_MISMATCH: '해당 실행의 제출 번호를 확인하세요.',
@@ -1554,10 +1872,45 @@ const tips: Record<string, string> = {
   PATCH_NOT_AVAILABLE: '패치가 생성된 역할이나 후보를 지정하세요.',
   PLAN_CHANGED: '실행 계획이 바뀌었습니다. 다시 미리보기하고 전송 대상을 확인하세요.',
   STALE_CONFIRMATION: '요청이 바뀌었습니다. --preview로 새 지문을 확인하세요.',
+  DATABASE_RECOVERY_ONLY: 'DB 전환이 중단됐습니다. database inspect로 확인하고 안내된 지문으로 database resume을 진행하세요.',
+  PROJECT_TRANSFER_DENIED: '외부 전송 범위를 벗어납니다. 등록한 파일 중 허용된 범위만 선택하거나 로컬 전용으로 실행하세요.',
+  PROJECT_WRITE_DENIED: '프로젝트에서 쓰기를 허용하지 않은 파일입니다.',
+  PROJECT_PACKAGES_DISABLED: '이 프로젝트에서는 오프라인 패키지 준비가 꺼져 있습니다.',
+  RECOVERY_READER_REQUIRED: '호환되는 판독기가 필요합니다. 데몬을 중지하고 database inspect로 형식을 확인하세요.',
+  UNSUPPORTED_DATABASE: '현재 빌드가 지원하지 않는 DB입니다. database inspect로 필요한 판독기 버전을 확인하세요.',
+  TRANSFER_AMBIGUOUS: '활성 DB와 전환 기록의 일치를 확인할 수 없어 복구 전용 상태를 유지합니다.',
   UI_OPEN_FAILED: '터미널에 표시한 주소를 이 PC의 브라우저에서 60초 안에 여세요.',
   LOCAL_ONLY_REQUIRED: '--local-only는 Ollama 또는 LM Studio의 확인된 로컬 모델만 사용할 수 있습니다.',
   LOCAL_ONLY_UNVERIFIED: '서버의 클라우드 차단과 로컬 모델 파일을 확인하세요.',
   CONTEXT_REVOKED: '전송 권한이 바뀌었습니다. 새 세션에서 허용할 자료를 다시 선택하세요.',
+  ACP_TTY_REQUIRED: 'PC의 대화형 터미널에서 직접 확인하세요. --send 옵션으로 승인할 수 없습니다.',
+  ACP_EXE_REQUIRED: 'AC_AGY_EXE에 설치된 공식 agy.exe의 절대 경로를 지정하세요.',
+  ACP_EXE_UNCONFIRMED: 'Google 서명 또는 실행 파일의 동일성을 확인하지 못해 중단했습니다.',
+  ACP_EXTENSIONS_BLOCKED: '훅·MCP·확장 기능이 있어 ACP 세션을 중단했습니다.',
+  ACP_STRICT_PROFILE_REQUIRED: 'ACP 상담은 도구가 차단된 별도 PC 프로필에서만 가능합니다. docs/owner-controls.md를 확인하세요.',
+  ACP_UNSAFE_MODE: 'ACP 기본 모드를 확인할 수 없어 요청을 중단했습니다.',
+  ACP_TOOL_UNEXPECTED: '예상하지 않은 도구 동작입니다. 공식 클라이언트에서 기록을 확인하세요.',
+  ACP_CONSULT_FAILED: 'ACP 응답을 가져오지 못했습니다. 자동으로 다시 전송하지 않습니다.',
+  GEMINI_SESSION_CHANGED: 'Gemini CLI가 같은 대화를 이어가지 못했습니다. 자동 재시도하지 않습니다.',
+  ISOLATION_UNAVAILABLE: 'Windows 로컬 Docker 실행 파일과 이미지 ID를 PC 환경에 지정하세요. docs/owner-controls.md를 참고하세요.',
+  ISOLATION_FAILED: '격리 작업을 끝내지 못했습니다. 편집 사본에 결과를 저장하지 않았습니다.',
+  ISOLATED_COMMAND_FAILED: '격리된 명령이나 에이전트가 오류로 종료되었습니다. 이미지의 프로그램과 시간·메모리 한도를 확인하세요.',
+  ISOLATED_SCOPE_DENIED: '격리 에이전트는 PC 로컬 전용 실행에서 훅과 추가 호출 없이 사용하세요.',
+  LOCAL_CORRECTION_REQUIRED: '일부 파일의 편집 충돌이 남아 있어 제안을 멈췄습니다. 해당 구간을 다시 읽고 수정하세요.',
+  LOCAL_SYNTAX_SCOPE: '구문 분석은 변경된 .js, .mjs, .cjs 파일 1~8개만 지원합니다.',
+  BORROW_UNAVAILABLE: '원본 Git 객체를 안전하게 재사용할 수 없습니다. 독립 작업본을 선택하세요.',
+  EXISTING_FILES_ONLY: '사본에 있는 기존 텍스트 파일만 --file로 지정하세요.',
+  RETRY_UNPROVEN: '미접수를 입증할 수 없어 전송을 보류했습니다. 요청 키로 접수 상태를 조회하세요.',
+  ACP_LOGIN_REQUIRED: '공식 agy에서 직접 로그인한 뒤 확인하세요. DayDream은 로그인 정보를 받지 않습니다.',
+  ACP_FLAGS_UNAVAILABLE: '설치한 agy에서 샌드박스와 세션 격리 옵션을 확인할 수 없습니다.',
+  ACP_CLOSE_UNAVAILABLE: '서버의 안전한 세션 종료 기능을 확인할 수 없어 세션을 만들지 않았습니다.',
+  BRIEF_DENIED: '외부 공유가 제한된 실행이거나 직접 편집 대기 상태가 아닙니다.',
+  BRIEF_UNSAFE: '경로·개인 식별 정보·비밀값·제어 문자가 있는 자료는 제외하고 다시 선택하세요.',
+  BRIEF_LIMIT: '선택한 파일의 본문이 너무 큽니다. 파일을 최대 8개, 합계 48 KiB 이내로 줄이세요.',
+  NEXT_TURN_UNAVAILABLE: '전송 대기 중인 요청과 현재 실행 상태를 확인하세요.',
+  NEXT_TURN_FULL: '지시는 최대 8개까지 예약할 수 있습니다. context 명령으로 확인하세요.',
+  NEXT_TURN_DUPLICATE: '같은 지시가 이미 대기 중입니다. context 명령에서 확인하세요.',
+  SOURCE_NOT_FOUND: '최근 32턴 안에서 권한이 유지되는 이전 실행 ID를 선택하세요.',
   SESSION_SCOPE_CHANGED:
     '같은 세션은 수신자와 파일 범위를 유지합니다. 변경하려면 새 실행이나 체크포인트 분기를 사용하세요.',
   CHECKPOINT_REQUIRED: '--base checkpoint --checkpoint 실행ID를 함께 지정하세요.',

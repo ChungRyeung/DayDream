@@ -1,6 +1,9 @@
-import { isAbsolute, relative } from 'node:path'
+import {effectiveSettings} from './setting-sources.ts'
+import {defaultSkillUsers} from './setting-versions.ts'
+import { dirname,isAbsolute, relative } from 'node:path'
+import { homedir } from 'node:os'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
-import { clean, looksSecret, Problem } from '../shared/contracts.ts'
+import { isPaid, paidProviders, clean, looksSecret, Problem } from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
 import { z } from '../shared/flow.ts'
 import { directEnabled } from './direct-api.ts'
@@ -9,8 +12,10 @@ import type { Engine } from './engine.ts'
 import type { Store } from './store.ts'
 import type { FlowRecord } from './flow-library.ts'
 import { nativeSkills, readSkillFolder, type SkillInfo } from './resources.ts'
+import { profileMatrix, skillDelta } from './skill-delta.ts'
 import {
   skillScope,
+  skillRoots,
   skillHistory,
   catalog,
   activeSkill,
@@ -19,8 +24,8 @@ import {
   type DefinitionCopy,
 } from './skills-catalog.ts'
 
-const providers = z.enum(['codex', 'claude', 'gemini', 'ollama', 'lmstudio', 'openai-api'])
-const availableProviders = () => providers.options.filter((k) => k !== 'openai-api' || directEnabled())
+const providers = z.enum(['codex', 'claude', 'gemini', 'ollama', 'lmstudio', 'isolated', ...paidProviders])
+const availableProviders = () => providers.options.filter((k) => k==='isolated' ? process.env.DAYDREAM_ISOLATED_ROLES==='1' : !isPaid(k) || directEnabled(k))
 const providerLinks = z
   .array(
     z.strictObject({
@@ -55,7 +60,7 @@ const change = z.discriminatedUnion('action', [
   }),
   prior.extend({ action: z.literal('link'), links: providerLinks }),
   prior.extend({ action: z.literal('disconnect'), provider: providers }),
-  prior.extend({ action: z.literal('update'), links: providerLinks }),
+  prior.extend({ action: z.literal('update'), links: providerLinks, sourceHash:z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   prior.extend({ action: z.literal('remove') }),
   prior.extend({ action: z.literal('restore'), target: revision }),
 ])
@@ -78,7 +83,8 @@ const grants = (i: SkillInfo) => [
 ]
 function validateLinks(links: SkillLink[], d: DefinitionCopy) {
   for (const l of links) {
-    need(l.provider !== 'openai-api' || directEnabled(), 'SKILL_PROVIDER_DISABLED')
+    need(!isPaid(l.provider) || directEnabled(l.provider), 'SKILL_PROVIDER_DISABLED')
+    need(l.provider!=='isolated'||process.env.DAYDREAM_ISOLATED_ROLES==='1','SKILL_PROVIDER_DISABLED')
     need(!d.info.providers?.length || d.info.providers.includes(l.provider), 'SKILL_PROVIDER_MISMATCH')
     need(
       Buffer.byteLength(d.instructions) + Buffer.byteLength(l.instruction) + 256 <= 128 * 1024,
@@ -96,6 +102,7 @@ function card(r: SkillRelease) {
     links: r.links,
     source: r.definition.root,
     info: r.definition.info,
+    matrix: profileMatrix(r.definition.info,availableProviders(),r.links),
   }
 }
 function history(s: Store, scope: string, r: SkillRelease) {
@@ -118,6 +125,7 @@ function history(s: Store, scope: string, r: SkillRelease) {
 function affected(s: Store, dir: string, id: string, name: string) {
   const entries: { kind: string; subject: string; role: string; provider: string; state?: string }[] = []
   const touches = (tokens?: string[]) => tokens?.some((t) => t === id || fold(t) === fold(name))
+  entries.push(...defaultSkillUsers(s,dir,touches))
   for (const run of s.list()) {
     if (!same(dir, run.input.dir)) continue
     const ref = { kind: '실행', subject: run.id, state: run.state }
@@ -127,26 +135,21 @@ function affected(s: Store, dir: string, id: string, name: string) {
       if (touches(r.skills)) entries.push({ ...ref, role: r.id, provider: r.provider })
   }
   const rules = ['automation-v1', 'bot-rule'].flatMap((kind) =>
-    s
-      .keys(kind)
-      .map((k) =>
-        s.read<{
-          botId?: string
-          name: string
-          enabled: boolean
-          config: { flowId?: string; version?: number }
-        }>(kind, k),
-      ),
+    s.keys(kind).map((k) =>
+      s.read<{
+        botId?: string
+        name: string
+        enabled: boolean
+        config: { flowId?: string; version?: number }
+      }>(kind, k),
+    ),
   )
   for (const key of s.keys('flow-version')) {
     const { id: flowId, name, version, graph } = s.read<FlowRecord>('flow-version', key)
     const root = graph.nodes.find((n) => n.kind === 'Workspace')?.config.dir
     if (!root || !same(dir, root)) continue
     for (const agent of graph.nodes.filter((n) => n.kind === 'Agent')) {
-      const inherited = graph.edges
-        .filter((e) => e.to === agent.id + '.settings')
-        .map((e) => graph.nodes.find((n) => n.id === e.from.split('.')[0]))
-      if (![agent, ...inherited].some((n) => touches(n?.config.skills))) continue
+      if (!touches(effectiveSettings(graph,agent).shared('skills'))) continue
       const row = { role: agent.id, provider: agent.config.provider ?? '' }
       entries.push({ kind: '흐름', subject: name + ' v' + version, ...row })
       for (const r of rules.filter((r) => r.config.flowId === flowId && r.config.version === version)) {
@@ -166,16 +169,19 @@ async function scan(engine: Engine, input: z.infer<typeof scanInput>) {
   const s = engine.store,
     dir = await projectRoot(engine.home, input.dir),
     scope = skillScope(dir)
-  const native = await nativeSkills(dir)
+  const native = await nativeSkills(dir,s)
   const rows = catalog(s, scope)
   const observed = await Promise.all(
     rows.map(async (r) => {
-      if (r.removed) return 'removed'
+      if (r.removed) return {state:'removed'}
       try {
         const live = await readSkillFolder(r.definition.root)
-        return live.info.fingerprint === r.definition.info.fingerprint ? 'current' : 'changed'
+        if (live.info.fingerprint === r.definition.info.fingerprint)
+          return { state:'current', hash:live.info.fingerprint }
+        return { state:'changed',hash:live.info.fingerprint,delta:skillDelta(r.definition,live),
+          matrix:profileMatrix(live.info,availableProviders(),r.links) }
       } catch {
-        return 'unavailable'
+        return {state:'unavailable'}
       }
     }),
   )
@@ -188,21 +194,24 @@ async function scan(engine: Engine, input: z.infer<typeof scanInput>) {
     return {
       ...data,
       history: history(s, scope, r),
-      observation: observed[index],
+      observation: observed[index].state,
+      sourceUpdate:observed[index],
       conflict: [
         ...available,
         ...rows.filter((x) => x.id !== r.id && activeSkill(x)).map((x) => x.definition.info),
       ].some((i) => fold(i.name) === fold(data.info.name)),
     }
   })
-  return { dir, managed, available, warnings: native.warnings, providers: availableProviders() }
+  return { dir, roots:skillRoots(s,scope), managed, available:available.map(item=>({
+    ...item,matrix:profileMatrix(item,availableProviders(),[]),
+  })), warnings: native.warnings, providers: availableProviders() }
 }
 
 async function plan(engine: Engine, input: Change) {
   const s = engine.store,
     dir = await projectRoot(engine.home, input.dir),
     scope = skillScope(dir)
-  const native = await nativeSkills(dir)
+  const native = await nativeSkills(dir,s)
   let incoming: DefinitionCopy | undefined
   if (input.action === 'install') {
     need(!!input.source !== !!input.sourceId, 'SKILL_SOURCE_REQUIRED', 400)
@@ -239,6 +248,7 @@ async function plan(engine: Engine, input: Change) {
     switch (input.action) {
       case 'update':
         definition = incoming!
+        if(input.sourceHash)need(input.sourceHash===definition.info.fingerprint,'SKILL_CHANGED')
         need(
           same(old.definition.root, definition.root) &&
             fold(definition.info.name) === fold(old.definition.info.name),
@@ -307,12 +317,49 @@ async function plan(engine: Engine, input: Change) {
     conflicts,
     impact: affected(s, dir, id, definition.info.name),
     restorePoint: old?.revision ?? 0,
+    delta:old?skillDelta(old.definition,definition):undefined,
   }
   return { scope, next, preview: { ...summary, consentHash: hashBody([scope, input, summary]) } }
 }
 
 export function registerSkills(app: FastifyInstance, engine: Engine, key: (req: FastifyRequest) => string) {
   const s = engine.store
+  const rootInput=scanInput.extend({
+    action:z.enum(['list','add','remove']),
+    path:path.optional(),
+    confirm:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  })
+  app.post('/api/skills/roots',async req=>{
+    const input=rootInput.parse(req.body)
+    const dir=await projectRoot(engine.home,input.dir),scope=skillScope(dir)
+    const previous=skillRoots(s,scope)
+    if(input.action==='list')return {dir,...previous}
+    need(input.path,'SKILL_SOURCE_REQUIRED',400)
+    const k=input.confirm?key(req):undefined
+    if(k&&s.receipt(k))
+      return s.claim(k,'skill-roots',scope,input,()=>{throw new Problem(409,'SKILL_CHANGED')}).receipt.result
+    const next={revision:previous.revision+1,items:[...previous.items]}
+    if(input.action==='remove'){
+      next.items=next.items.filter(x=>!same(x.path,input.path!))
+      need(next.items.length!==previous.items.length,'SKILL_ROOT_MISSING')
+    }else{
+      const root=await projectRoot(engine.home,input.path)
+      need(!same(root,homedir())&&!same(root,dirname(root))&&!same(root,dir),'SKILL_ROOT_TOO_BROAD')
+      const identity=skillScope(root)
+      need(!previous.items.some(x=>same(x.path,root)||x.identity===identity),'SKILL_ROOT_DUPLICATE')
+      need(next.items.length<12,'RESOURCE_LIMIT')
+      next.items.push({path:root,identity,id:hashBody([scope,identity,next.revision]).slice(0,16)})
+    }
+    const fingerprint=hashBody([scope,input.action,previous,next])
+    if(!k)return {dir,previous,next,fingerprint}
+    return s.claim(k,'skill-roots',scope,input,()=>{
+      need(!engine.stopped&&scope===skillScope(dir)&&input.confirm===fingerprint&&
+        skillRoots(s,scope).revision===previous.revision,'SKILL_ROOT_CHANGED')
+      if(input.action==='add')need(skillScope(next.items.at(-1)!.path)===next.items.at(-1)!.identity,'SKILL_ROOT_CHANGED')
+      s.save('skill-search-roots',scope,next)
+      return {id:'',actionResult:{dir,...next}}
+    }).receipt.result
+  })
   app.post('/api/skills/scan', async (req) => scan(engine, scanInput.parse(req.body)))
   app.post('/api/skills/preview', async (req) => (await plan(engine, change.parse(req.body))).preview)
   const confirm = async (req: FastifyRequest) => {

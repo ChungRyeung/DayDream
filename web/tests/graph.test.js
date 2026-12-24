@@ -17,6 +17,19 @@ const build = (name = 'fix-and-test') => template(name, { dir: 'C:\\작업\\장�
 const node = (g, id) => g.nodes.find((n) => n.id === id)
 const input = (g, id) => g.edges.find((e) => e.to === id)
 const hash = (g) => hashBody(semantic(g))
+test('test roles bind one adapter by filename, without accepting project commands', () => {
+  const g = build('plan-and-code')
+  const settings = node(g, 'workspace').config
+  for (const path of ['test_price.py', 'unit/price_test.py', 'price.vitest.test.ts', 'vitest/price.spec.js']) {
+    settings.tests = [path]
+    valid(g)
+  }
+  settings.tests = ['price.test.js', 'test_price.py']
+  invalid(g, 'MIXED_TEST_RUNNERS')
+  settings.tests = ['test_price.py']
+  settings.files.push('test_other.py')
+  invalid(g, 'TEST_ROLE_REQUIRED')
+})
 function valid(g) {
   const result = analyze(g)
   assert.equal(result.allowed, true, JSON.stringify(result.errors))

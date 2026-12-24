@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile, utimes, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -37,6 +37,20 @@ test('monitor reports selected writes and creations while ignoring unrelated not
     assert.equal(w.stop(), changed, name)
     assert.equal(w.stop(), changed)
   }
+})
+test('a refs directory timestamp alone does not flag the workspace, but replacing the directory does', async (t) => {
+  const { git, begin } = await fixture(t)
+  const refs = join(git, 'refs')
+  const stamp = begin()
+  const previous = new Date(Date.now() - 30000)
+  await utimes(refs, previous, previous)
+  await pause(120)
+  assert.equal(stamp.stop(), false)
+  const moved = begin()
+  await rename(refs, join(git, 'old-refs'))
+  await mkdir(refs)
+  await pause(120)
+  assert.equal(moved.stop(), true)
 })
 test('monitor recognizes Git metadata of a parent repo and treats unsupported paths conservatively', async (t) => {
   const { git, root, begin } = await fixture(t)

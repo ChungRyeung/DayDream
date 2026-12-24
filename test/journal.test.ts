@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { setTimeout as pause } from 'node:timers/promises'
 import { spawnSync } from 'node:child_process'
-import { transferProfile } from '../daemon/transition.ts'
+import { databaseReport, transferProfile } from '../daemon/transition.ts'
 import { Store } from '../daemon/store.ts'
 import { Engine } from '../daemon/engine.ts'
 import { createServer } from '../daemon/server.ts'
@@ -147,6 +147,16 @@ async function fixture(t: TestContext, { existing = false, edit = false, second 
           }),
         /simulate power loss/,
       )
+      assert.throws(() => transferProfile(home), /DATABASE_RECOVERY_ONLY/)
+      assert.throws(() => transferProfile(home, source.digest), /DATABASE_RECOVERY_ONLY/)
+      const pending = databaseReport(home)
+      assert.ok('confirm' in pending && pending.confirm)
+      assert.equal(pending.stages.at(-1), stop)
+      assert.deepEqual(pending.unresolved, source.unresolved)
+      assert.throws(() => databaseReport(home, source.digest), /TRANSFER_STALE/)
+      const reconciled = databaseReport(home, pending.confirm)
+      assert.ok('keptActive' in reconciled && reconciled.keptActive)
+      assert.deepEqual(reconciled.pending, [])
       assert.deepEqual(transferProfile(home), source)
       const migrated = transferProfile(home, source.digest)
       assert.equal(migrated.digest, source.digest)
@@ -215,11 +225,15 @@ test('review the merged bytes, single approval, verified backup, post-test, Undo
   assert.match(f.final.patch, /other = 9/)
   const approval = { ...f.approval, postTest: true }
   const key = randomUUID()
-  const [a, b] = await Promise.all([
+  const [first, second] = await Promise.all([
     f.call(f.root + '/apply', approval, key),
     f.call(f.root + '/apply', approval),
   ])
-  assert.equal(a.id, b.id)
+  // Either guardOrigin call can finish first. Its peer receives the same
+  // receipt while backup is still in progress and must never write twice.
+  assert.equal(first.id, second.id)
+  assert.ok([first, second].some(receipt => receipt.state === 'applied' && receipt.postTest === 'passed'))
+  const a = await f.call('/receipts/' + first.id)
   assert.equal(a.state, 'applied', JSON.stringify(a))
   assert.equal(a.postTest, 'passed')
   assert.equal((await f.call(f.root + '/apply', approval, key)).id, a.id)

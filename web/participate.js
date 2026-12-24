@@ -1,9 +1,14 @@
+import {conversationPicker} from './cli-history.js'
 import { e, icon, label, providers, errorText, stamp } from './ui.js'
 import { flowModel } from './orchestration.js'
 const supported = (provider) => ['codex', 'claude', 'ollama'].includes(provider)
 const reasons = {
+  STEER_UNKNOWN: '현재 턴에 지시가 도착했는지 확인할 수 없습니다. 중복 전송을 피하고 실행 상태를 확인하세요.',
+  NATIVE_SCOPE_DENIED: '현재 모델이나 설정에서는 Codex 실행 중 개입을 사용할 수 없습니다.',
   TTY_CALL_CHANGED: '이미 다른 호출로 넘어갔습니다. 새 상태를 확인하세요.',
   TTY_IN_USE: '다른 탭에서 이 역할의 터미널을 사용 중입니다.',
+  CLAUDE_RESUME_UNAVAILABLE: '이 역할이나 CLI 설정에서는 공식 대화를 재개할 수 없습니다.',
+  CLAUDE_RESUME_CHANGED: '대화 참조가 만료되었거나 계정·시도·모델·입력이 변경되었습니다.',
   TTY_TASK_REQUIRED: '작업을 넣고 직접 Enter로 제출한 뒤 결과를 채택하세요.',
   TTY_ALREADY_STAGED: '작업을 이미 넣었습니다. 이중 전송을 막았습니다.',
   TTY_PROFILE_UNSUPPORTED: '이 제공자나 모델은 대화형 실행을 지원하지 않습니다.',
@@ -18,36 +23,56 @@ const button = (key, name, glyph, primary = false, disabled = false) =>
   `<button type="button" data-part-action="${key}" class="${primary ? 'primary' : ''}" ${disabled ? 'disabled' : ''}>${icon(glyph, 14)}${e(name)}</button>`
 const headerState = (model, slot) => {
   const t = model.turn
+  if (!t && model.pendingNative) return '개입 예약'
   if (!t) return model.armed && model.queued ? '참여 예약' : label(model.role.state)
   if (t.changing) return '중단 중'
+  if (t.live) return t.steering ? '지시 전송 중' : t.steerable ? '현재 턴 참여' : t.steerCount >= 8 ? '자동 진행' : 'Codex 연결 중'
   if (!t.interactive) return '자동 실행'
-  if (slot?.state === 'running') return '연결됨'
+  if (slot?.state === 'running') return slot.submitted?'제출됨':slot.placed?'Enter 대기':'연결됨'
   if (slot?.state === 'starting') return '연결 중'
   if (slot?.state === 'failed') return '연결 오류'
   return t.attached ? '다른 탭' : '연결 대기'
 }
 
+// The operator supplies the selection. No scrollback capture or automatic submission.
+export function selectedProposal(selection) {
+  const value=selection.trim()
+  if(!value || value.length>1024*1024)return value
+  const first=value.indexOf('{'),last=value.lastIndexOf('}')
+  if(first<0||last<first)return value
+  const object=value.slice(first,last+1)
+  try{
+    const parsed=JSON.parse(object)
+    if(typeof parsed.summary==='string' && Array.isArray(parsed.edits))return object
+  }catch{}
+  return value
+}
 export function participationModel(run, live) {
   if (!run?.team) return []
+  if(live?.runId!==run.id)live=null
   const console = live?.runId === run.id ? live.console : null
   return flowModel({ run, live })
     .roles.filter((r) => Object.hasOwn(run.team.roles, r.id))
     .map((role) => {
-      const turn = console?.turns.find((t) => t.role === role.id)
       const agent = run.team.roles[role.id]
+      const turn = console?.turns.find((t) => t.role === role.id && (!agent.attemptId || agent.attemptId===t.attempt))
       return {
         role,
         agent,
         turn,
         armed: !!console?.armed.includes(role.id),
+        pendingNative: !!console?.pendingNative?.includes(role.id),
         queued: !!(
           console &&
           live.controllable &&
           live.editable.includes(role.id) &&
           supported(role.provider) &&
+          !agent.outputTokens &&
+          !agent.localSteps &&
+          !console.pendingNative?.includes(role.id) &&
           !turn
         ),
-        events: (live?.events || []).filter((x) => x.role === role.id).slice(-6),
+        events: (live?.events || []).filter((x) => x.role === role.id && (!x.attempt||x.attempt===agent.attemptId)).slice(-6),
         recent: console?.recent?.[role.id],
       }
     })
@@ -63,6 +88,7 @@ export function activity(model) {
       out += `<p>이 역할은 워크플로우에 연결되어 있습니다. CLI를 열고 작업을 확인한 뒤 직접 제출하세요.</p>`
     else out += '<p>이 호출에 연결된 탭에서 계속하세요.</p>'
   } else if (!t) {
+    if (model.pendingNative) out += '<p>첫 호출이 시작되면 이곳에서 추가 지시를 보낼 수 있습니다.</p>'
     out += events
       .map((item) => `<div><time>${stamp(item.at)}</time><span>${e(item.text)}</span></div>`)
       .join('')
@@ -84,11 +110,12 @@ export function createParticipants({
   post,
   toast,
   scheduleFit,
+  pick,
   canvas,
 }) {
   let current,
     snapshot,
-    expanded = '',
+    expanded = '',selected='',
     dialogTarget,
     disposed = false
   const cards = new Map()
@@ -114,6 +141,14 @@ export function createParticipants({
     if (slot.state === 'running' && slot.term) slot.model = card.model.turn.model
     draw(card)
   }
+  function saved(call,history=false){
+    try{
+      const key=(history?'daydream.role-history.':'daydream.role.')+call
+      const data=JSON.parse(sessionStorage.getItem(key)||'null')
+      if(data?.expires>Date.now())return data
+      if(data)sessionStorage.removeItem(key)
+    }catch{}
+  }
   function draw(card) {
     const { node, model } = card
     const { turn, role, queued, armed } = model
@@ -122,6 +157,9 @@ export function createParticipants({
       mount = slot?.term && (running || slot.state === 'starting')
     const pending = slot?.state === 'starting' || slot?.state === 'closing'
     node.dataset.status = turn?.interactive ? 'pty' : turn ? 'auto' : role.state
+    node.dataset.attempt=turn?.attempt||model.agent.attemptId||''
+    node.dataset.call=turn?.call||''
+    node.querySelector('header').title=role.id+' · 시도 '+node.dataset.attempt+(turn?' · 호출 '+turn.call:'')
     const head = node.querySelector('.part-heading')
     const state = headerState(model, slot)
     const heading = `<b>${e(role.name)}</b><span>${e(providers[role.provider] || role.provider)} ${e(turn?.model || role.model || '')}</span><small>${state}</small>`
@@ -153,6 +191,8 @@ export function createParticipants({
               : armed
                 ? '참여 CLI · 예약됨'
                 : role.id
+    if (turn?.live && !turn.changing)
+      detail.textContent = 'Codex · 현재 턴 지시 ' + turn.steerCount + '/8 · 응답 후 자동 진행'
     if (!mount) {
       const output = activity(model)
       if (card.content !== output) {
@@ -163,6 +203,7 @@ export function createParticipants({
       }
     }
     const controls = node.querySelector('.part-actions')
+    const suspended = !!(snapshot?.paused || snapshot?.pausing)
     let html = ''
     if (!turn && queued)
       html += button(
@@ -172,18 +213,56 @@ export function createParticipants({
         !armed,
       )
     if (turn && !turn.changing) {
+      if(turn.excerpt){
+        const p=turn.excerpt
+        detail.textContent=({daydream_lookup:'문자열 검색',daydream_preview:'메모리에서 교체 위치 확인'})[p.tool] || '발췌 요청'
+        detail.textContent+=' · '+p.path+' · '+new Date(p.expiresAt).toLocaleTimeString()+'까지'
+        const preview=document.createElement('pre')
+        preview.style.cssText='max-height:12rem;overflow:auto;white-space:pre-wrap'
+        preview.textContent=p.preview
+        detail.append(preview)
+        html+=button('allowExcerpt','한 번 허용','check',true,suspended)+button('denyExcerpt','거절','stop')
+      }
+      if (turn.steerable)
+        html += button('steer', '현재 턴에 전달', 'send', true, suspended)
       if (turn.interactive) {
-        if (!running && !pending && (!turn.attached || slot))
+        if(!running&&!pending&&turn.attached&&saved(turn.call))
+          html+=button('rejoin','보관한 CLI 다시 연결','history',true)
+        else if (!running && !pending && (!turn.attached || slot)){
           html += button('attach', 'CLI 열기', 'terminal', true)
+          if(turn.provider==='claude'&&!turn.review){
+            html += button('roleNew','대화 기록 시작','chat')
+            if(!Object.values(current?.team?.roles??{}).some(x=>x.memories?.length))
+              html += button('roleCarry','이 역할의 이전 대화','history')
+            if(saved(turn.call,true))html+=button('roleRestore','중단한 역할 대화 복원','history')
+            else if(slot?.roleConversation)html+=button('roleResume','현재 역할 대화 재개','history')
+          }
+        }
         if (running) {
           if (!slot.placed) html += button('place', '작업 넣기', 'send', true)
           else
             html += button('adopt', turn.review ? '의견 검토' : '결과 채택', 'check', true, !slot.submitted)
           html += button('interrupt', 'Ctrl+C', 'pause') + button('detach', '연결 종료', 'stop')
+          html += button('keepRole','CLI 유지 · 5분','history')
+          if(turn.provider==='claude'&&slot.roleConversation&&slot.submitted&&!turn.review)
+            html+=button('saveRole','CLI 종료 후 대화 보관 · 15분','history')+
+              (Object.values(current?.team?.roles??{}).some(x=>x.memories?.length)?'':
+                button('rememberRole','같은 역할에 연결 · 7일','history'))
         }
       } else if (supported(turn.provider) && turn.canSwitch)
-        html += button('takeover', 'CLI 전환', 'terminal', true)
-      if (turn.canRepeat) html += button('revise', turn.interactive ? '자동 재호출' : '중단·수정', 'refresh')
+        html += button('takeover', 'CLI 전환', 'terminal', !turn.steerable)
+      if (turn.canEdit) html+=button('edit','직접 편집','file',false,suspended)
+      if (turn.editPath) {
+        detail.textContent='편집 사본 · '+turn.editPath
+        if(/^[a-zA-Z0-9_.-]{1,64}$/.test(role.id)){
+          const hint=document.createElement('pre')
+          hint.textContent='PC 격리 셸 · daydream isolate '+current.id+' shell --role '+role.id
+          detail.append(hint)
+        }
+        html+=button('desktop-code','VS Code','code')+button('desktop-shell','셸','terminal')
+        html+=button('copyEdit','폴더 경로 복사','file')+button('submitEdit','저장한 변경 제출','check',true,suspended)
+      }
+      if (turn.canRepeat&&!turn.editing) html += button('revise', turn.interactive ? '자동 재호출' : '중단·수정', 'refresh')
     }
     if (card.actions !== html) {
       controls.innerHTML = html
@@ -205,6 +284,8 @@ export function createParticipants({
     grid.classList.toggle('part-focus', !!expanded || cards.size === 1)
     for (const { node, model } of cards.values()) {
       const role = model.role.id
+      node.classList.toggle('dd-current',role===selected)
+      node.setAttribute('aria-current',String(role===selected))
       node.hidden = !!expanded && role !== expanded
       node.querySelector('.part-zoom').setAttribute('aria-pressed', String(expanded === role))
     }
@@ -221,6 +302,7 @@ export function createParticipants({
         } else remove(c)
       }
       expanded = ''
+      selected = ''
       if (dialog.open) dialog.close()
       grid.replaceChildren()
     }
@@ -269,6 +351,12 @@ export function createParticipants({
         const node = document.createElement('section')
         node.className = 'part-card'
         node.dataset.partRole = key
+        node.tabIndex=0
+        const select=()=>{
+          if(selected!==key && run.id===current?.id && cards.get(key)?.node===node)pick?.(run.id,key)
+        }
+        node.addEventListener('focusin',select)
+        node.addEventListener('click',select)
         node.innerHTML = `<header><div class="part-heading"></div><button class="part-zoom" type="button" data-part-action="zoom" aria-label="${e(model.role.name)} 창 확대 또는 복원">${icon('fit', 15)}</button></header>
        <div class="st-tty" hidden></div><div class="part-log"></div>
        <footer><span class="part-detail"></span><div class="part-actions"></div></footer>`
@@ -284,6 +372,11 @@ export function createParticipants({
     const { turn, role } = model
     const review = action === 'adopt' && turn.review
     const info = {
+      steer: [
+        '실행 중인 Codex에 추가 지시',
+        '현재 턴에 전달',
+        '지금 선택한 모델로 바로 전송합니다. 비밀 정보는 입력하지 마세요. 작업 범위와 승인 절차는 유지되며 응답이 끝나면 자동으로 이어집니다.',
+      ],
       place: [
         '작업 내용 확인',
         '입력창에 넣기',
@@ -292,12 +385,12 @@ export function createParticipants({
       takeover: [
         '현재 자동 호출 중단',
         '중단하고 CLI로 전환',
-        '진행 중인 응답을 버리고 이 역할을 새 대화형 시도로 시작합니다. 이미 사용한 호출은 환급되지 않습니다.',
+        '진행 중인 응답을 버리고 새 시도와 호출 1회를 추가합니다. 이미 사용한 호출은 환급되지 않습니다.',
       ],
       revise: [
         '현재 호출 중단 후 자동 재호출',
         '중단 후 재호출',
-        '수정 지시를 반영해 같은 역할을 새로 실행합니다. 기존 호출과 별도로 사용량이 발생할 수 있습니다.',
+        '이전 응답을 버리고 수정 지시를 반영해 새로 호출합니다. 호출 1회가 추가되며 별도 사용량이 발생할 수 있습니다.',
       ],
       adopt: review
         ? [
@@ -308,7 +401,7 @@ export function createParticipants({
         : [
             '응답을 이 역할의 결과로 채택',
             '검증 후 계속',
-            'JSON 객체 하나를 확인하세요. 직접 채택한 결과로 기록되고 후속 역할로 전달될 수 있습니다. 파일 범위와 승인 절차는 유지됩니다.',
+            '선택한 응답에서 JSON 객체 하나를 확인하세요. 코드 블록과 주변 설명은 분리할 수 있습니다. 결과는 후속 역할에 전달될 수 있으며 원본 반영에는 별도 승인이 필요합니다.',
           ],
       detach: [
         '이 터미널 종료',
@@ -317,9 +410,11 @@ export function createParticipants({
       ],
     }[action]
     dialogTarget = { action, role: role.id, call: turn.call, slot, runId: current.id, attempt: turn.attempt }
+    if (action === 'steer') dialogTarget.submission = crypto.randomUUID()
     dialog.querySelector('h2').textContent = info[0]
     dialog.querySelector('.part-scope').textContent =
-      role.name + ' · ' + (providers[role.provider] || role.provider) + ' · ' + (turn.model || '기본 모델')
+      role.name + ' · ' + (providers[role.provider] || role.provider) + ' · ' + (turn.model || '기본 모델') +
+      ' · 실행 ' + current.id.slice(0,8) + ' · 시도 '+turn.attempt.slice(0,8)+' · 호출 '+turn.call.slice(0,8)
     textarea.value = value
     textarea.maxLength = (action === 'adopt' && !review) || action === 'place' ? 1024 * 1024 : 2048
     textarea.hidden = action === 'detach'
@@ -330,6 +425,7 @@ export function createParticipants({
           ? '검토할 의견을 입력하세요.'
           : 'CLI에서 선택한 JSON 응답을 붙여넣으세요.'
         : '이번 시도에 추가할 지시 (선택)'
+    if (action === 'steer') textarea.placeholder = '현재 턴에 전달할 지시를 입력하세요.'
     dialog.querySelector('.part-hint').textContent = info[2]
     dialog.querySelector('[role=alert]').textContent = ''
     confirm.textContent = info[1]
@@ -344,9 +440,17 @@ export function createParticipants({
     const card = cards.get(role)
     confirm.disabled = true
     try {
-      if (current?.id !== runId || card?.model.turn?.call !== call || linked.get(call) !== slot)
+      if (current?.id !== runId || card?.model.turn?.call !== call || card.model.turn.attempt!==attempt || linked.get(call) !== slot)
         throw Error('TTY_CALL_CHANGED')
       if (action === 'detach') await close(slot)
+      else if (action === 'steer') {
+        const text = textarea.value.trim()
+        if (!text) throw Error('전달할 지시를 입력하세요.')
+        await post('/runs/' + runId + '/console', {
+          action, role, attempt, call, submission: target.submission, text,
+        })
+        toast('Codex가 현재 턴에서 추가 지시를 받았습니다.')
+      }
       else if (action === 'place') {
         await slot.tail
         await post('/studio/place', { owner, id: slot.id })
@@ -355,6 +459,10 @@ export function createParticipants({
       } else if (action === 'adopt') {
         await slot.tail
         if (!textarea.value.trim()) throw Error('선택한 응답을 확인하세요.')
+        if(!card.model.turn.review && selectedProposal(textarea.value)!==textarea.value.trim()){
+          textarea.value=selectedProposal(textarea.value)
+          throw Error('주변 설명을 제외한 JSON을 확인한 후 다시 눌러 채택하세요.')
+        }
         await post('/studio/adopt', { owner, id: slot.id, text: textarea.value.trim() })
         toast(
           card.model.turn?.review
@@ -390,6 +498,18 @@ export function createParticipants({
     if (!card) return
     const { model, node } = card
     const { turn, role, agent } = model
+    if(action==='allowExcerpt'||action==='denyExcerpt'){
+      const p=turn?.excerpt
+      if(!p)return
+      const allow=action==='allowExcerpt'
+      if(allow&&!window.confirm('화면에 표시한 도구 결과를 Codex에 한 번 전송할까요? 파일은 변경되지 않습니다.\n'+p.tool+' · '+p.path+'\n시도 '+turn.attempt+'\n지문 '+p.fingerprint))return
+      return post('/runs/'+current.id+'/console',{action:'excerpt',role:role.id,attempt:turn.attempt,call:turn.call,
+        requestId:p.id,fingerprint:p.fingerprint,allow})
+    }
+    if(action==='desktop-code'||action==='desktop-shell'){
+      if(!turn?.editPath||!window.confirm('이 편집 사본에서 PC 권한으로 엽니다. 저장한 뒤 변경 제출을 눌러 주세요.\n'+turn.editPath))return
+      return post('/runs/'+current.id+'/desktop',{role:role.id,attempt:turn.attempt,call:turn.call,kind:action==='desktop-code'?'code':'shell'})
+    }
     if (action === 'zoom') {
       expanded = expanded === role.id ? '' : role.id
       layout()
@@ -416,7 +536,60 @@ export function createParticipants({
     let slot = linked.get(turn.call)
     const target = { runId: current.id, role: role.id, attempt: turn.attempt, call: turn.call }
     switch (action) {
+      case 'copyEdit':
+        if(turn.editPath){await navigator.clipboard.writeText(turn.editPath);toast('편집 사본 경로를 복사했습니다.')}
+        return
+      case 'edit':
+      case 'submitEdit':
+        if(!window.confirm(action==='edit'?'현재 모델 호출을 중단하고 같은 역할의 새 시도를 직접 편집합니다. 기존 응답은 폐기되고 시도 한도 1회를 사용합니다. 계속할까요?':'저장한 파일을 현재 상태로 수집하고 편집권을 반환할까요? 이후 수정은 반영되지 않습니다.'))return
+        await post('/runs/'+current.id+'/console',{action,role:role.id,attempt:turn.attempt,call:turn.call})
+        toast(action==='edit'?'기존 호출이 종료되면 편집 폴더가 표시됩니다.':'직접 편집 결과를 제출했습니다.')
+        return
+      case 'rememberRole': {
+        if(!slot?.id||!slot.submitted||!confirm('공식 Claude Code 대화에 대한 연결을 PC에 7일간 저장합니다. 같은 계정·역할·프로젝트와 같은 파일 범위에서 직접 선택할 수 있습니다. 대화 내용 전체에 다음 작업과 공유할 수 없는 내용이 없는지 확인하세요. 계속할까요?'))return
+        const receipt=await post('/studio/remember-role',{owner,id:slot.id,consent:true})
+        toast(new Date(receipt.expires).toLocaleString()+'까지 연결합니다. 직접 CLI 화면에서 연결을 해제할 수 있습니다.')
+        return
+      }
+      case 'saveRole': {
+        if(!slot?.id||!window.confirm('CLI를 종료합니다. 진행 중인 응답과 아직 저장되지 않은 내용이 유실될 수 있습니다. 같은 탭에서 15분 안에 이 호출의 공식 기록만 다시 열 수 있습니다. 실행 제한 시간은 계속 흐릅니다.'))return
+        const key='daydream.role-history.'+turn.call
+        sessionStorage.setItem(key,'{}')
+        const receipt=await post('/studio/pause-history',{owner,id:slot.id,consent:true})
+        sessionStorage.setItem(key,JSON.stringify(receipt))
+        slot.id=null
+        await close(slot)
+        draw(card)
+        return
+      }
+      case 'keepRole': {
+        if(!slot?.id||!window.confirm('CLI를 계속 실행합니다. 이 탭에서 5분 안에 같은 호출에 다시 연결하세요. 작업 제한 시간은 계속 흐릅니다.'))return
+        const key='daydream.role.'+turn.call
+        sessionStorage.setItem(key,'{}')
+        const receipt=await post('/studio/park',{owner,id:slot.id})
+        sessionStorage.setItem(key,JSON.stringify({...receipt,expanded:expanded===role.id}))
+        slot.id=null
+        await close(slot)
+        draw(card)
+        return
+      }
+      case 'rejoin':
+      case 'roleNew':
+      case 'roleRestore':
+      case 'roleResume':
+      case 'roleCarry':
       case 'attach':
+        if(action==='rejoin'){
+          const retained=saved(turn.call)
+          if(!retained)return
+          if(retained.expanded){expanded=role.id;layout()}
+        }
+        const carry=action==='roleCarry'?await conversationPicker({post,owner,target,toast}):undefined
+        if(action==='roleCarry'&&(!carry||current?.id!==target.runId||card.model.turn?.call!==target.call))return
+        if(action.startsWith('role')&&!carry&&!window.confirm('이 시도에서 Claude Code 공식 대화 기록을 사용합니다. PC와 제공사에 기록이 남을 수 있습니다. 현재 계정과 자료 범위를 확인하셨나요?'))return
+        if(action==='roleResume'&&!slot?.roleConversation)return
+        const history=action==='roleRestore'?saved(turn.call,true):undefined
+        if(action==='roleRestore'&&!history)return
         if (!slot) {
           slot = {
             role: role.id,
@@ -431,17 +604,21 @@ export function createParticipants({
           linked.set(turn.call, slot)
         }
         slot.placed = slot.submitted = false
-        return start(slot)
+        return start(slot,action==='rejoin'?saved(turn.call)?.lease:undefined,action==='roleNew'?{mode:'new',consent:true}:
+          carry?{mode:'carry',ref:carry,consent:true}:
+          history?{mode:'resume',ref:history.ref,consent:true}:
+          action==='roleResume'?{mode:'resume',ref:slot.roleConversation,consent:true}:undefined,history?.ticket)
       case 'interrupt':
         return write(slot, '\x03')
       case 'place': {
         const preview = await post('/studio/preview', { owner, id: slot.id })
-        if (linked.get(turn.call) !== slot || !root.isConnected) return
+        if (linked.get(turn.call) !== slot || !root.isConnected || current?.id!==target.runId || cards.get(role.id)?.model.turn?.call!==turn.call) return
         return ask(action, model, slot, preview.text)
       }
       case 'adopt':
-        return ask(action, model, slot, slot.term.getSelection().trim())
+        return ask(action, model, slot, turn.review?slot.term.getSelection().trim():selectedProposal(slot.term.getSelection()))
       case 'detach':
+      case 'steer':
       case 'takeover':
       case 'revise':
         return ask(action, model, slot)
@@ -456,6 +633,14 @@ export function createParticipants({
   })
   return {
     sync,
+    focusRole(id){
+      selected=cards.has(id)?id:''
+      if(expanded)expanded=selected
+      layout()
+      const card=cards.get(selected)
+      if(card && !root.hidden)card.node.scrollIntoView({block:'nearest',inline:'nearest'})
+      for(const s of linked.values()) scheduleFit(s)
+    },
     refresh,
     dispose() {
       disposed = true

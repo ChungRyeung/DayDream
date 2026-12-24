@@ -1,3 +1,7 @@
+.dd-history {width:min(34rem,90vw);max-height:82vh;overflow:auto;padding:1.4rem}
+.dd-history article {border:1px solid var(--line);border-radius:10px;margin:1rem 0;padding:1rem}
+.dd-history p {line-height:1.6;margin:.5rem 0}
+.dd-history article button {margin:.3rem .5rem 0 0}
 .studio-connected button[data-act='studio'] svg {
   color: var(--ok);
 }

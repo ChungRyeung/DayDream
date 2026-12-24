@@ -6,6 +6,9 @@
 2. 공개하려는 파일과 실제 Git 이력을 확인합니다. 처음이라면 아래의 소스 내보내기로 **새 폴더**를 만든 뒤 그 폴더만 저장소로 사용하세요. 상위 작업 폴더, 기존 Git 이력, 개인 검증 자료를 올리지 마세요.
 3. 저장소 공개 범위와 연락 창구를 확인하세요. [GitHub 서비스 약관 D항](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content)은 공개 저장소 열람과 GitHub 내 포크 등 서비스별 권리를 정합니다. GitHub 및 계열사의 콘텐츠 이용과 AI 학습 관련 조항도 확인하세요. 소스 공개를 원하지 않는다면 비공개로 유지하세요.
 
+4. 배포물에는 개발자 계정·키·모델 가중치·설치한 CLI 실행 파일을 포함하지 않습니다. [제공자별 점검표](v2.4-gaps.md#3-제공자별-경계)에서 공개하려는 기능의 인증 방식과 동작 범위를 확인합니다. 사용자가 직접 설치한 클라이언트로 본인 계정에 로그인하며 DayDream은 타인의 구독 사용량이나 요금을 중개하지 않습니다.
+5. 제품·서비스로 Claude Code를 제공하거나 실행한다면 [Anthropic의 상업 계약과 제품 연동 조건](https://code.claude.com/docs/en/legal-and-compliance)을 먼저 확인합니다. DayDream 자체에 Claude.ai 로그인 화면을 넣거나 사용자 대신 개인 구독으로 요청을 중계하지 마세요. 공식 CLI에서 지원하는 인증 수단을 변경하지 않습니다. 별도 API를 사용할 때는 사용자가 직접 관리하는 제공자별 키와 요청별 과금 동의를 사용합니다.
+
 ## 패키지 만들기
 
 PowerShell에서 의존성이 준비된 프로젝트 루트로 이동합니다.
@@ -18,7 +21,8 @@ node tools/release.mjs
 ~~~
 
 - `dist/DayDream-0.10.0-windows-x64.zip`은 Windows용 소스 배포본이며 `.sha256`은 해당 파일의 해시입니다. `Get-FileHash .\dist\DayDream-0.10.0-windows-x64.zip -Algorithm SHA256` 결과로 비교할 수 있습니다. 이 해시는 배포자 신원을 인증하는 전자 서명이 아닙니다.
-- `node tools/release.mjs --source ..\DayDream`은 Git 이력 없이 허용된 파일만 빈 새 경로에 내보냅니다. 같은 이름의 폴더가 이미 존재하면 중단합니다. 기존 배포 ZIP의 내용이 달라진 경우에도 덮어쓰지 않습니다.
+- `node tools/release.mjs --source ..\DayDream-source-0.10.0`은 Git 이력 없이 허용된 파일만 새 경로에 내보냅니다. 같은 이름의 폴더가 이미 존재하면 중단합니다. 기존 배포 ZIP의 내용이 달라진 경우에도 덮어쓰지 않습니다.
+- 내보내기 전에 실행 코드의 상대 경로로 지정된 모듈, 지연 로딩하는 모듈과 PC·모바일 시작 화면의 스타일 및 아이콘 경로를 배포 목록과 대조합니다. 누락을 발견하면 새 폴더를 만들기 전에 참조한 파일과 빠진 경로를 표시합니다.
 - 배포에 파일을 추가하려면 [파일 목록](../tools/release-files.json)에 프로젝트 상대 경로를 넣고 검토하세요. 로컬 프로필, 개인 검증 자료, 시험 잔여 폴더, 의존성, 빌드 EXE는 배포하지 않습니다. 새 버전은 모든 패키지, 런타임 상수, 모바일 캐시, 문서의 버전을 맞춥니다.
 - [SVG 원본](../web/daydream.svg)을 수정하면 `node tools/icons.mjs`로 아이콘을 내보낼 수 있습니다. 이 디자인 작업에는 Chrome 또는 Edge와 별도의 `playwright-core`가 필요합니다. 일반 실행과 ZIP 생성에는 이미 내보낸 아이콘을 사용합니다.
 

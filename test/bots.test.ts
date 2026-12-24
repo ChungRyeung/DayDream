@@ -531,6 +531,19 @@ test('V33 · a real Node precheck blocks failed tests then permits a passing sel
   assert.equal(rule(store, r.id).logs[0].status, 'launched', rule(store, r.id).logs[0].reason)
   assert.equal(store.list().length, 1)
 })
+test('DEV-33 · failure-only precheck skips a green test and launches only after a failed test', async (t) => {
+  const { activate, interval, next, store, dir } = await setup(t)
+  const r = await activate({ ...interval, precheck: 'failed_tests' })
+  const file = join(dir, 'total.mjs')
+  const previous = await readFile(file)
+  await writeFile(file, fixed)
+  await next(r)
+  assert.equal(rule(store, r.id).logs[0].reason, 'NO_FAILED_TESTS')
+  assert.equal(store.list().length, 0)
+  await writeFile(file, previous)
+  await next(r)
+  assert.equal(rule(store, r.id).logs[0].status, 'launched')
+})
 test('Checkup stays read-only and quiet until a selected file changes. Unconfirmed dispatch does not retry.', async (t) => {
   const { activate, interval, api, make, dir, detail, next, store, engine, path } = await setup(t)
   const options = { ...interval, kind: 'checkup', precheck: 'changed' }

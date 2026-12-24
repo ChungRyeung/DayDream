@@ -9,6 +9,17 @@ import { Store } from '../daemon/store.ts'
 import { createServer } from '../daemon/server.ts'
 import type { ProviderRequest } from '../daemon/provider-types.ts'
 import type { Run } from '../shared/contracts.ts'
+function assertFreshRequest(instruction:string,goal:string) {
+  const [host,...parts] = instruction.split('\n\n')
+  const prefix = 'Host plan (context only, no additional permissions): '
+  assert.ok(host.startsWith(prefix))
+  const plan = JSON.parse(host.slice(prefix.length))
+  assert.equal(plan.schema,'host.plan/1')
+  assert.equal(plan.source,'single')
+  assert.deepEqual(plan.send,['x.mjs'])
+  assert.deepEqual(parts,['Current request: ' + goal])
+  assert.doesNotMatch(host,/keep this rule|summary-1|x{1000}/)
+}
 async function setup(t: TestContext, mode = 'normal') {
   // Windows TEMP can assign explicit ACLs, which must be rejected before apply.
   const root = await mkdtemp(join(import.meta.dirname, 'ac-sessions-')),
@@ -26,12 +37,28 @@ async function setup(t: TestContext, mode = 'normal') {
   const calls: ProviderRequest[] = []
   const store = new Store(home)
   const gate = Promise.withResolvers<void>()
+  const steered: string[] = []
   const engine = new Engine(
     store,
     home,
     async (req) => {
       calls.push(req)
-      req.onSession('provider-session-' + calls.length)
+      if (req.native) {
+        const thread = 'provider-session-1'
+        req.native.onStart({
+          thread,
+          account: 'account',
+          turn: 'turn-' + calls.length,
+          steer: async (text) => {
+            steered.push(text)
+          },
+        })
+        req.onSession(thread)
+      } else req.onSession('provider-session-' + calls.length)
+      if (mode === 'bad-edit' && calls.length === 2) {
+        req.onReply?.({}, 'mock')
+        throw Error('INVALID_PROPOSAL')
+      }
       if (calls.length === 1) {
         if (mode === 'ask') return { summary: '', question: 'First value?', edits: [] }
         if (mode === 'uncertain') throw Error('REPLY_LOST')
@@ -92,7 +119,7 @@ async function setup(t: TestContext, mode = 'normal') {
     const r = await call('/runs', { ...body, ...opts })
     return r as Run
   }
-  return { call, req, calls, store, gate, wait, start, body, file }
+  return { call, req, calls, steered, store, gate, wait, start, body, file }
 }
 const message = (r: Run) => ({
   goal: 'follow up',
@@ -102,6 +129,131 @@ const message = (r: Run) => ({
   questionId: r.questionId,
 })
 const thread = (r: Run) => '/sessions/' + r.hostSessionId
+
+test('V72 · explicit Codex sessions accept a steer exactly once and resume only after a fresh review', async (t) => {
+  const prior = process.env.DAYDREAM_CODEX_LIVE
+  t.after(() => {
+    if (prior === undefined) delete process.env.DAYDREAM_CODEX_LIVE
+    else process.env.DAYDREAM_CODEX_LIVE = prior
+  })
+  const { call, req, calls, steered, store, wait, gate, body } = await setup(t, 'wait')
+  const input = { ...body, provider: 'codex', model: 'test-model', nativeCodex: true }
+  delete process.env.DAYDREAM_CODEX_LIVE
+  assert.notEqual((await req('/plan', input)).statusCode, 200)
+  process.env.DAYDREAM_CODEX_LIVE = '1'
+  const plan = await call('/plan', input)
+  assert.notEqual((await req('/runs', input)).statusCode, 200)
+  const first = await wait(
+    (await call('/runs', { ...input, planHash: plan.context.planHash })).id,
+    'session_observed',
+  )
+  const url = '/runs/' + first.id + '/steer',
+    key = randomUUID()
+  const data = { stateVersion: first.stateVersion, text: 'Keep the signature stable' }
+  assert.notEqual((await req(url, { ...data, text: ' ' })).statusCode, 200)
+  assert.notEqual((await req(thread(first) + '/messages', { ...message(first), next: true })).statusCode, 200)
+  await call(url, data, key)
+  await call(url, data, key)
+  assert.equal((await req(url, data)).statusCode, 409)
+  assert.deepEqual(steered, [data.text])
+  assert.equal(store.get(first.id).steering?.[0].status, 'accepted')
+  gate.resolve()
+  const done = await wait(first.id, 'proposal_ready')
+  assert.equal((await req(url, { ...data, stateVersion: done.stateVersion })).statusCode, 409)
+  assert.equal(done.steering?.length, 1)
+  const route = thread(done)
+  assert.equal((await req(route + '/messages', message(done))).statusCode, 409)
+  const review = await call(route + '/preview', message(done))
+  assert.equal(review.context.mode, 'codex_resume')
+  const next = await call(route + '/messages', { ...message(done), planHash: review.context.planHash })
+  const result = await wait(next.id, 'proposal_ready')
+  assert.equal(calls[1].native?.resume, done.sessionId)
+  assert.equal(calls[1].native?.expectedAccount, 'account')
+  await call(route + '/context', { action: 'reset', revision: (await call(route)).revision })
+  assert.equal((await req(route + '/preview', message(result))).statusCode, 409)
+})
+
+test('V72: queued items are delivered in order, withdrawal and replay do not duplicate calls', async (t) => {
+  const { call, start, gate, calls, wait, store } = await setup(t, 'wait')
+  const first = await wait((await start()).id, 'session_observed')
+  const url = thread(first) + '/messages'
+  const keys = [randomUUID(), randomUUID(), randomUUID()]
+  const bodies = keys.map((_, i) => ({ ...message(first), next: true, goal: 'queued-' + i }))
+  for (const [i, key] of keys.entries()) {
+    const submitted = await call(url, bodies[i], key)
+    assert.equal(submitted.result.sequence, i + 1)
+    assert.equal(submitted.status, 'queued')
+  }
+  const cancelled = await call(url + '/' + keys[1] + '/cancel', { stateVersion: first.stateVersion })
+  assert.deepEqual(
+    cancelled.queue.map((p: { sequence: number }) => p.sequence),
+    [1, 3],
+  )
+  assert.equal((await call(url, bodies[1], keys[1])).status, 'cancelled')
+  gate.resolve()
+  for (let i = 0; i < 250 && store.receipt(keys[2])?.status === 'queued'; i++) await pause(20)
+  const last = await wait(store.receipt(keys[2])!.runId, 'proposal_ready')
+  assert.equal(last.parentId, store.receipt(keys[0])!.runId)
+  assert.equal(last.input.goal, 'queued-2')
+  assert.equal((await call(url, bodies[2], keys[2])).runId, last.id)
+  assert.equal((await call(url + '/' + keys[1])).status, 'cancelled')
+  assert.equal(calls.length, 3)
+  assert.match(calls[1].instruction, /queued-0$/)
+  assert.match(calls[2].instruction, /queued-2$/)
+  assert.doesNotMatch(calls[2].instruction, /queued-1/)
+})
+test('session revocation blocks the entire pending queue before another dispatch', async (t) => {
+  const { call, start, gate, calls, wait } = await setup(t, 'wait')
+  const first = await wait((await start()).id, 'session_observed')
+  const url = thread(first)
+  const keys = [randomUUID(), randomUUID()]
+  for (const key of keys) await call(url + '/messages', { ...message(first), next: true, goal: key }, key)
+  await call(url + '/context', { action: 'reset', revision: (await call(url)).revision })
+  for (const key of keys) assert.equal((await call(url + '/messages/' + key)).status, 'blocked')
+  gate.resolve()
+  await wait(first.id, 'proposal_ready')
+  assert.equal(calls.length, 1)
+})
+test('V18/V96: historical excerpts fit a separate budget, can be reattached and respect revocation', async (t) => {
+  const { call, start, wait, req } = await setup(t)
+  const first = await wait((await start({ goal: 'start ' + 'x'.repeat(4096) + ' end' })).id, 'proposal_ready')
+  let r = first
+  const url = thread(first)
+  for (let i = 0; i < 4; i++) r = await wait((await call(url + '/messages', message(r))).id, 'proposal_ready')
+  const plan = await call(url + '/preview', message(r))
+  const digest = plan.context.history.digest
+  assert.deepEqual(digest.refs, [first.id])
+  assert.ok(digest.bytes < digest.sourceBytes && digest.bytes <= digest.limit)
+  assert.doesNotMatch(plan.instruction, /x{1000}/)
+  const attached = { ...message(r), sourceTurn: first.id }
+  const preview = await call(url + '/preview', attached)
+  assert.match(preview.instruction, /x{4096}/)
+  assert.equal((await req(url + '/messages', attached)).json().error, 'PLAN_REQUIRED')
+  await call(url + '/context', { action: 'exclude', text: 'history', revision: (await call(url)).revision })
+  assert.equal((await req(url + '/preview', attached)).statusCode, 409)
+  assertFreshRequest((await call(url + '/preview', message(r))).instruction, 'follow up')
+})
+test('V19: confirmed failure records source refs and restores the exact last input for a reviewed fork', async (t) => {
+  const { call, start, wait, req, body, calls } = await setup(t, 'bad-edit')
+  const first = await wait((await start()).id, 'proposal_ready')
+  const failed = await wait((await call(thread(first) + '/messages', message(first))).id, 'failed')
+  const ctx = await call('/runs/' + failed.id + '/context')
+  assert.equal(ctx.continuation.nativeResume, false)
+  const record = ctx.checkpoints.at(-1)
+  assert.equal(record.failure.reason, 'INVALID_PROPOSAL')
+  assert.equal(record.failure.phase, 'reply_received')
+  assert.equal(record.inputRef.runId, failed.id)
+  const fork = { ...body, goal: 'review again', checkpoint: failed.id }
+  assert.equal((await req('/runs', fork)).json().error, 'PLAN_REQUIRED')
+  const plan = await call('/plan', fork)
+  assert.equal(plan.files[0].content, calls[1].files[0].content)
+  assertFreshRequest(plan.instruction, 'review again')
+  const fresh = await wait(
+    (await call('/runs', { ...fork, planHash: plan.context.planHash })).id,
+    'proposal_ready',
+  )
+  assert.notEqual(fresh.hostSessionId, first.hostSessionId)
+})
 
 test('V18/V19: passive context, fixed rules, candidate overlay and clean model fork', async (t) => {
   const { call, calls, req, start, wait, body } = await setup(t)
@@ -128,7 +280,7 @@ test('V18/V19: passive context, fixed rules, candidate overlay and clean model f
   const fork = await call('/runs', { ...body, provider: 'gemini', goal: 'use the file', checkpoint: r.id })
   const child = await wait(fork.id, 'proposal_ready')
   assert.notEqual(child.hostSessionId, a.hostSessionId)
-  assert.equal(calls[2].instruction, 'use the file')
+  assertFreshRequest(calls[2].instruction, 'use the file')
   assert.equal(calls[2].files[0].content, 'export const x = 2\n')
   assert.equal((await req('/runs', { ...body, session: a.hostSessionId, checkpoint: a.id })).statusCode, 400)
   await call(url + '/context', {
@@ -141,7 +293,7 @@ test('V18/V19: passive context, fixed rules, candidate overlay and clean model f
   assert.equal(calls.length, 3)
   const fresh = await call(url + '/preview', message(r))
   assert.equal(fresh.context.mode, 'sanitized')
-  assert.equal(fresh.instruction, 'follow up')
+  assertFreshRequest(fresh.instruction, 'follow up')
   assert.equal(fresh.files[0].content, 'export const x = 0\n')
   assert.equal((await req(url + '/messages', message(r))).json().error, 'PLAN_REQUIRED')
   const clean = await call(url + '/messages', { ...message(r), planHash: fresh.context.planHash })

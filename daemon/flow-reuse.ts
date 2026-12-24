@@ -1,13 +1,15 @@
 import type { Store } from './store.ts'
+import {reviewWave} from '../web/review-merge.js'
+import {isPaid} from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
 import type { RunInput, Run } from '../shared/contracts.ts'
-import { semantic, analyze } from '../web/graph.js'
+import { semantic, analyze, candidateGroups, proofContracts, type Provider } from '../web/graph.js'
 import { policy } from './review.ts'
 import { assertCanvas } from './flow-guard.ts'
 import { ensure } from './team-plan.ts'
 import { sealRole, sealCheck } from './team-evidence.ts'
 
-type Resolved = { id: string; identity?: string; hooks: string[]; reason?: string }
+type Resolved = { id: string; provider: Provider; identity?: string; hooks: string[]; reason?: string }
 export function reusePlan(store: Store, input: RunInput, repository: string, roles: Resolved[]) {
   const spec = input.rerun,
     g = input.graph!
@@ -59,8 +61,9 @@ export function reusePlan(store: Store, input: RunInput, repository: string, rol
   const reuse: string[] = [],
     rerun: string[] = []
   const check = g.nodes.find((n) => n.kind === 'Check')
-  const { testId, redGreen, assertion, expected, requireTest } = check?.config ?? {}
-  const checkContract = [testId, redGreen, assertion, expected, requireTest]
+  const specialists=new Set(g.edges.filter(e=>e.to.endsWith('.analysis')||e.to.endsWith('.replan')).map(e=>e.from.split('.')[0]))
+  const groups=candidateGroups(g)
+  const contracts=proofContracts(g)
   // A new competitive selection or a merge with user edits needs fresh review.
   // On the single unchanged current tree, re-check the exact received bytes at dispatch.
   const selection = parent?.team?.candidates.find((c) => c.id === parent.team?.selected)
@@ -83,10 +86,19 @@ export function reusePlan(store: Store, input: RunInput, repository: string, rol
       dependencies,
       role,
       input.answers?.[id],
-      role && node.config.role !== 'review' ? checkContract : null,
+      contracts.get(id) ?? null,
     ])
-    if (incoming.some((e) => dirty.has(e.from.split('.')[0]))) dirty.add(id)
+    if (
+      (node.kind === 'Human' && node.config.duringRun) ||
+      incoming.some((e) => dirty.has(e.from.split('.')[0]))
+    )
+      dirty.add(id)
     if (!role) continue
+    if(specialists.has(id)||reviewWave(g,id)||isPaid(role.provider)){
+      dirty.add(id)
+      rerun.push(id)
+      continue
+    }
     const old = parent?.team?.roles[id]
     if (
       parent &&
@@ -109,16 +121,24 @@ export function reusePlan(store: Store, input: RunInput, repository: string, rol
       rerun.push(id)
     }
   }
-  const reuseChecks = !!(
-    parent &&
-    check &&
-    !dirty.has(check.id) &&
-    parent.input.graph?.nodes.some(
-      (n) => n.id === check.id && n.kind === 'Check' && hashBody(n.config) === hashBody(check.config),
-    ) &&
-    parent.team?.candidates.length &&
-    parent.team.candidates.every((c) => c.state === 'passed')
-  )
-  if (reuseChecks) for (const c of parent!.team!.candidates) sealCheck(store, parent!, c)
-  return { parent, reuseChecks, signatures, reuse, rerun }
+  const reusedCandidateIds:string[]=[]
+  const previous=parent?.input.graph
+  if(parent?.team && previous && check && !spec?.from.includes(check.id) &&
+    previous.nodes.some(n=>n.id===check.id && n.kind==='Check' && hashBody(n.config)===hashBody(check.config)) &&
+    !g.edges.some(e=>e.to===check.id+'.retry' && dirty.has(e.from.split('.')[0]))) {
+    const oldGroups=candidateGroups(previous)
+    for(const c of parent.team.candidates) {
+      if(c.state!=='passed') continue
+      if(check.config.mode==='compete'){
+        const group=groups.find(group=>group.id===c.id)
+        if(!group || !group.ids.every(id=>reuse.includes(id)) ||
+          !oldGroups.some(old=>old.id===c.id && hashBody(old.ids)===hashBody(group.ids))) continue
+      } else if(dirty.has(check.id)||c.id!=='combined') continue
+      sealCheck(store,parent,c)
+      reusedCandidateIds.push(c.id)
+    }
+  }
+  const reuseChecks = !!reusedCandidateIds.length &&
+    reusedCandidateIds.length===(check?.config.mode==='compete'?groups.length:1)
+  return { parent, reuseChecks, reusedCandidateIds, signatures, reuse, rerun }
 }

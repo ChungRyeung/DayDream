@@ -1,4 +1,8 @@
+import { revokeTeamHooks } from './team-hooks.ts'
+import { attemptRoot } from './attempt-space.ts'
+import { handoffPaths, isPaid } from '../shared/contracts.ts'
 import { rememberBindings } from './run-evidence.ts'
+import { projectFor as handoffPolicy } from './project-policy.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { join } from 'node:path'
 import {
@@ -8,7 +12,7 @@ import {
   id,
   memoryInput,
   retryInput,
-  lineComment,
+  lineComment,canvasLineComment,
   type Retry,
   messageInput,
   Problem,
@@ -21,9 +25,16 @@ import { recipient } from './providers.ts'
 import { codeOf, Engine, validateRun, inspectInput } from './engine.ts'
 import { ensure, newTeam, teamPlan, comment, retryRequest, type TeamPlan } from './team-plan.ts'
 import type { Plan } from './sessions.ts'
+import { changePoint, pointInput } from './session-points.ts'
+import { features } from './edition.ts'
+import { z } from '../shared/flow.ts'
+
+const lifecycleInput=z.strictObject({
+  head:id,revision:z.number().int().positive(),stateVersion:z.number().int().positive(),
+  action:z.enum(['close','archive','reopen','delete']),confirm:id.optional(),
+})
 
 type Message = ReturnType<typeof messageInput.parse>
-type Queued = { key: string; status: string; body: Message; revision: number }
 type Reader = (req: FastifyRequest) => string
 export function conversation(app: FastifyInstance, engine: Engine, key: Reader, param: Reader) {
   const { store, home, sessions } = engine
@@ -31,8 +42,9 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
     validateRun(home, input)
     return sessions.plan(input, !!engine.model)
   }
-  const printable = ({ context, instruction, sent, resources, preview }: Plan) => ({
+  const printable = ({ context, instruction, sent, resources, preview, host }: Plan) => ({
     context,
+    hostPlan:host,
     instruction,
     files: sent,
     skills: resources.skills,
@@ -41,6 +53,8 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
   })
   function create(key: string, input: RunInput, plan: Plan) {
     if (engine.stopped || engine.slots.size >= 4) throw new Problem(409, 'ENGINE_BUSY')
+    const pending = input.session && plan.context.source && store.pending(plan.context.source)
+    if (pending && pending.key !== key) throw new Problem(409, 'NEXT_TURN_PENDING')
     if (input.scope === 'applicable') engine.writer.registry.check(input.dir)
     return sessions.create(key, input, plan)
   }
@@ -53,6 +67,8 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
   ) {
     const input = store.receipt(requestKey) ? undefined : await prepare()
     const plan = input ? await planFor(input) : undefined
+    if (plan && input?.checkpoint && (plan.carriedOperations || !store.get(input.checkpoint).patchHash) && !input.planHash)
+      throw new Problem(409, 'PLAN_REQUIRED')
     if (
       plan?.context.source &&
       store.get(plan.context.source).editLease?.status === 'collected' &&
@@ -61,7 +77,8 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
       throw new Problem(409, 'PLAN_REQUIRED')
     if (plan && action === 'message') {
       const msg = body as Message
-      if (plan.context.mode === 'sanitized' && !msg.planHash) throw new Problem(409, 'PLAN_REQUIRED')
+      if ((plan.context.mode === 'sanitized' || plan.carriedOperations || msg.sourceTurn || input?.nativeCodex) && !msg.planHash)
+        throw new Problem(409, 'PLAN_REQUIRED')
       if (plan.context.source !== msg.parentId || plan.context.parentVersion !== msg.stateVersion)
         throw new Problem(409, 'STALE_TURN')
     }
@@ -119,7 +136,7 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
   })
   app.post('/api/runs/:id/comments', async (req) => {
     const id = param(req),
-      body = lineComment.parse(req.body)
+      body = (store.get(id).input.recipe==='canvas'?canvasLineComment:lineComment).parse(req.body)
     store.claim(key(req), 'comment', id, body, () => comment(store, store.get(id), body))
     return view(store.get(id))
   })
@@ -132,6 +149,8 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
         r.stateVersion === body.stateVersion &&
           ['running', 'waiting_tool_approval'].includes(r.state) &&
           r.team?.canProceed &&
+          !engine.slots.get(id)?.team?.live.paused &&
+          !engine.slots.get(id)?.team?.live.revising &&
           engine.slots.get(id)?.team,
         'STALE_RUN',
       )
@@ -156,7 +175,8 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
   app.post('/api/runs', async (req) => {
     const { allowPaid, ...fields } = req.body as Record<string, unknown>
     const input = runInput.parse(fields)
-    const paid = input.recipe === 'single' && recipient(input) === 'openai-api'
+    const paid = input.recipe === 'single' && isPaid(recipient(input))
+    if (input.nativeCodex || input.restorePoint || input.localSteps) ensure(input.planHash, 'PLAN_REQUIRED', 409)
     if (paid) ensure(allowPaid === true && input.planHash, 'DIRECT_CONSENT_REQUIRED', 403)
     else ensure(allowPaid === undefined, 'INVALID_INPUT', 400)
     if (input.team) return submitTeam(key(req), input.dir, input)
@@ -164,6 +184,12 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
     return submit(key(req), 'run', input.dir, paid ? { ...input, allowPaid: true } : input, async () => input)
   })
   app.get('/api/runs/:id/context', async (req) => sessions.describeRun(store.get(param(req))))
+  app.post('/api/runs/:id/restore-points', {bodyLimit:32768}, async req => {
+    if (!features.pc || !features.teams) throw new Problem(403,'EDITION_UNAVAILABLE')
+    const runId=param(req), body=pointInput.parse(req.body)
+    store.claim(key(req),'restore-point',runId,body,()=>changePoint(sessions,store.get(runId),body))
+    return {id:runId}
+  })
   app.get('/api/runs/:id/hooks', async (req) => engine.hookInfo(store.get(param(req))))
   app.post('/api/runs/:id/hooks', async (req) => {
     const runId = param(req),
@@ -179,8 +205,13 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
     const runId = param(req),
       body = cancel.parse(req.body)
     store.claim(key(req), 'hook_revoke', runId, body, () => {
-      const r = store.get(runId),
-        context = sessions.context(r)
+      const r = store.get(runId)
+      if(r.team){
+        if(r.stateVersion!==body.stateVersion)throw new Problem(409,'STALE_RUN')
+        revokeTeamHooks(store,r)
+        return r
+      }
+      const context = sessions.context(r)
       if (r.stateVersion !== body.stateVersion || !context.hooks.length) throw new Problem(409, 'STALE_RUN')
       sessions.trust(context, false)
       return r
@@ -198,7 +229,7 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
           view(r).allowedActions.includes('takeover'),
         'STALE_RUN',
       )
-      ensure(store.find<Queued>('pending-turn', runId)?.status !== 'queued', 'NEXT_TURN_PENDING')
+      ensure(!store.pending(runId), 'NEXT_TURN_PENDING')
       sessions.validateDispatch(r)
       return store.step(runId, {
         phase: 'handoff_requested',
@@ -222,27 +253,43 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
     const r = store.get(param(req))
     if (r.state !== 'waiting_handoff') throw new Problem(409, 'NOT_IN_HANDOFF')
     sessions.validateDispatch(r)
+    const project=handoffPolicy(r.input.dir,store)
+    const candidates=r.input.files.filter(p=>!project?.enabled||!project.sendPaths||project.sendPaths.includes(p.replaceAll('\\','/')))
     return {
-      folder: join(home, 'attempts', r.attemptId, 'handoff'),
+      external:r.input.localOnly||r.input.localInference||r.input.automation||project?.localOnly?[]:candidates,
+      writable:project?.enabled?project.writePaths:undefined,
+      projectRevision:project?.revision,
+      folder: join(attemptRoot(store,r.attemptId), 'handoff'),
       attemptId: r.attemptId,
       epoch: r.editLease?.epoch ?? r.stateVersion,
       owner: 'pc',
       stateVersion: r.stateVersion,
-      files: r.input.files,
+      files: r.editLease?.status==='editing' || (r.hostSessionId && sessions.context(r).candidateSource && (r.input.moves?.length||r.input.create?.length||r.input.remove?.length))
+        ? handoffPaths(r.input) : [...r.input.files,...(r.input.create??[])],
       create: r.input.create,
       remove: r.input.remove,
       moves: r.input.moves,
     }
   })
-  app.get('/api/sessions/:id', async (req) => {
-    const s = sessions.describe(param(req)),
-      pending = store.find<Queued>('pending-turn', s.head)
-    return { ...s, pending: pending ? { key: pending.key, status: pending.status } : undefined }
+  app.get('/api/sessions/:id', async (req) => sessions.describe(param(req)))
+  app.post('/api/sessions/:id/lifecycle',async(req)=>{
+    const session=param(req)
+    const body=lifecycleInput.parse(req.body)
+    store.claim(key(req),'session-lifecycle',session,body,()=>{
+      if([...engine.slots.keys()].some(runId=>store.get(runId).hostSessionId===session))
+        throw new Problem(409,'TURN_BUSY')
+      return sessions.lifecycle(session,body)
+    })
+    return sessions.describe(session)
   })
   app.post('/api/sessions/:id/context', async (req) => {
     const session = param(req),
       body = memoryInput.parse(req.body)
-    store.claim(key(req), 'memory', session, body, () => sessions.memory(session, body))
+    store.claim(key(req), 'memory', session, body, () => {
+      const result = sessions.memory(session, body)
+      store.stopQueue(result.id, 'blocked', 'CONTEXT_CHANGED')
+      return result
+    })
     return sessions.describe(session)
   })
   app.get('/api/questions/:id', async (req) => {
@@ -252,7 +299,7 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
       !run ||
       !run.hostSessionId ||
       Date.parse(run.questionExpiresAt ?? '') <= Date.now() ||
-      sessions.get(run.hostSessionId).head !== run.id
+      sessions.assertOpen(run.hostSessionId).head !== run.id
     )
       throw new Problem(409, 'STALE_QUESTION')
     return view(run)
@@ -287,30 +334,42 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
       const r = store.get(body.parentId)
       if (
         body.planHash ||
+        body.sourceTurn ||
         body.questionId ||
         !r.route ||
         r.state !== 'running' ||
         !['dispatching', 'accepted'].includes(r.delivery ?? '') ||
+        r.input.automation ||
+        r.input.nativeCodex ||
+        r.input.localInference ||
         r.paused ||
         r.editLease ||
         r.route.provider === 'manual' ||
-        r.route.provider === 'openai-api' ||
-        store.find<Queued>('pending-turn', r.id)?.status === 'queued'
+        isPaid(r.route.provider)
       )
         throw new Problem(409, 'NEXT_TURN_UNAVAILABLE')
-      store.save('pending-turn', r.id, {
-        key: k,
-        body,
-        status: 'queued',
-        revision: sessions.get(session).revision,
-      })
-      return r
+      sessions.validateDispatch(r)
+      const pending = store.pending(r.id)
+      const items = pending?.items ?? []
+      const s = sessions.get(session)
+      ensure(!pending || pending.revision === s.revision, 'STALE_SESSION')
+      ensure(items.length < 8, 'NEXT_TURN_FULL')
+      ensure(!items.some((p) => p.body.goal === body.goal), 'NEXT_TURN_DUPLICATE')
+      const sequence = (s.submissions ?? 0) + 1
+      const submittedAt = new Date().toISOString()
+      store.save('session', session, { ...s, submissions: sequence })
+      store.saveQueue(r.id, s.revision, [
+        ...items,
+        { key: k, body, sequence, submittedAt, recipient: r.route.identity },
+      ])
+      return { id: r.id, actionResult: { sequence, submittedAt, origin: r.id } }
     })
     return {
       requestKey: k,
       session,
       runId: receipt.runId,
-      status: store.read<Queued>('pending-turn', body.parentId).status,
+      status: receipt.status,
+      result: receipt.result,
     }
   })
   app.get('/api/sessions/:id/messages/:submissionId', async (req) => {
@@ -323,43 +382,67 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
     const receipt = store.receipt(ref)
     if (!receipt || receipt.target !== session || receipt.action !== 'next')
       throw new Problem(404, 'SUBMISSION_NOT_FOUND')
-    return { requestKey: ref, status: store.read<Queued>('pending-turn', receipt.runId).status }
+    return { requestKey: ref, status: receipt.status, runId: receipt.runId, result: receipt.result }
+  })
+  app.post('/api/sessions/:id/messages/:submissionId/cancel', async (req) => {
+    const session = param(req)
+    const ref = id.parse((req.params as { submissionId: string }).submissionId)
+    const body = cancel.parse(req.body)
+    store.claim(key(req), 'withdraw-next', session, { ref, ...body }, () => {
+      const run = store.get(sessions.get(session).head)
+      const pending = store.pending(run.id)
+      const items = pending?.items ?? []
+      ensure(run.stateVersion === body.stateVersion && active.includes(run.state), 'STALE_TURN')
+      ensure(pending && items.some((p) => p.key === ref), 'NEXT_TURN_UNAVAILABLE')
+      store.finishQueued(run.id, ref, 'cancelled', undefined, 'WITHDRAWN')
+      store.saveQueue(
+        run.id,
+        pending.revision,
+        items.filter((p) => p.key !== ref),
+      )
+      return run
+    })
+    return sessions.describe(session)
   })
   // Only the explicit next-turn request can be scheduled here. A crash,
   // changed authority, an unanswered question or a competing approval stops it.
   engine.onSettled = async (parent: Run) => {
-    const p = store.find<Queued>('pending-turn', parent.id)
-    if (p?.status !== 'queued') return
+    const pending = store.pending(parent.id)
+    const p = pending?.items?.[0]
+    if (!p || !pending) return
     const session = parent.hostSessionId!
     try {
       if (
         sessions.needsRefresh({ ...parent.input, session }, parent) ||
         parent.questionId ||
         !['proposal_ready', 'waiting_approval', 'review_blocked'].includes(parent.state) ||
-        sessions.get(session).revision !== p.revision
+        sessions.get(session).revision !== pending.revision ||
+        parent.delivery !== 'completed' ||
+        parent.route?.identity !== p.recipient ||
+        parent.input.automation ||
+        parent.input.localInference ||
+        isPaid(parent.route.provider)
       )
         throw new Problem(409, 'NEXT_TURN_BLOCKED')
-      const body = { ...p.body, stateVersion: parent.stateVersion }
+      sessions.validateDispatch(parent)
+      const body = { ...p.body, parentId: parent.id, stateVersion: parent.stateVersion }
       const input = await followup(session, body)
       const plan = await planFor(input)
       if (plan.context.source !== parent.id || plan.context.parentVersion !== parent.stateVersion)
         throw new Problem(409, 'STALE_TURN')
       const child = store.tx(() => {
-        if (sessions.get(session).revision !== p.revision) throw new Problem(409, 'STALE_SESSION')
+        if (sessions.get(session).revision !== pending.revision || store.pending(parent.id)?.key !== p.key)
+          throw new Problem(409, 'STALE_SESSION')
+        sessions.validateDispatch(parent)
         const result = create(p.key, input, plan)
         store.finishQueued(parent.id, p.key, 'accepted', result)
+        store.saveQueue(result.id, sessions.get(session).revision, pending.items!.slice(1))
         return result
       })
       engine.start(child, undefined, plan)
     } catch (error) {
       store.tx(() =>
-        store.finishQueued(
-          parent.id,
-          p.key,
-          parent.state === 'cancelled' ? 'cancelled' : 'blocked',
-          undefined,
-          codeOf(error),
-        ),
+        store.stopQueue(parent.id, parent.state === 'cancelled' ? 'cancelled' : 'blocked', codeOf(error)),
       )
     }
   }

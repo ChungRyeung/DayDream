@@ -6,6 +6,8 @@ import { setTimeout as pause } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { template, makeNode, analyze, type Graph } from '../web/graph.js'
 import { Engine } from '../daemon/engine.ts'
+import { effectiveSettings } from '../daemon/setting-sources.ts'
+import { canDisableHooks } from '../daemon/team-hooks.ts'
 import { Store } from '../daemon/store.ts'
 import { createServer } from '../daemon/server.ts'
 import { active, type Run } from '../shared/contracts.ts'
@@ -17,6 +19,7 @@ const suite =
 const expanded = suite + "test('zero',()=>assert.equal(sum(0,4),4))\n"
 const conf = (g: Graph, id: string) => g.nodes.find((n) => n.id === id)!.config
 const pathOf = (r: Run) => '/runs/' + r.id
+import { distribute, leadPlan } from '../web/delegate.js'
 const approval = (r: Run) => ({
   stateVersion: r.stateVersion,
   generation: r.generation,
@@ -27,6 +30,7 @@ const approval = (r: Run) => ({
 async function fixture(
   t: TestContext,
   options: {
+    split?: boolean
     sync?: boolean
     conflict?: boolean
     blocked?: boolean
@@ -79,6 +83,8 @@ async function fixture(
           }),
         ])
       }
+      if (options.split && req.readOnly?.includes('sum.mjs') && !req.readOnly.includes('other.mjs'))
+        return { summary: 'Second file', edits: [{ path: 'other.mjs', content: 'export const value = 5\n' }] }
       const test = req.readOnly?.includes('sum.mjs')
       if (options.ask && !test && !req.instruction.includes('Reply: add operands')) {
         return { edits: [], summary: '', question: 'Which operation?' }
@@ -139,9 +145,21 @@ async function fixture(
     while (Date.now() < until) {
       const current = store.get(r.id)
       if (!active.includes(current.state) && !engine.slots.has(r.id)) return current
+      if (options.ask && current.state === 'running' && current.team?.roles.fix?.state === 'question') {
+        const path = pathOf(r) + '/live'
+        const live = await api(path)
+        const role = current.team.roles.fix
+        if (live.questions.some((q: {questionId:string}) => q.questionId === role.questionId)) {
+          await api(path, { revision:live.revision, action:'deferRole', role:'fix',
+            attempt:role.attemptId, questionId:role.questionId })
+        }
+      }
       if (current.state === 'waiting_hook_approval') {
         const b = { stateVersion: current.stateVersion, fingerprint: current.hookRequest!.fingerprint }
-        await api(pathOf(r) + '/hooks', { ...b, decision: 'trust' }, 409)
+        const status = await api(pathOf(r) + '/hooks')
+        assert.equal(status.canDisable, false)
+        assert.equal(status.canTrust, true)
+        assert.equal((await api(pathOf(r) + '/hooks', { ...b, decision: 'disable' }, 409)).error,'HOOK_REQUIRED')
         await api(pathOf(r) + '/hooks', { ...b, decision: 'allow_once' })
       }
       if (current.state === 'waiting_tool_approval') {
@@ -349,6 +367,42 @@ test('V24 unsupported nodes, incompatible ports, cycles and bypasses fail identi
   }
   assert.equal(calls.length, 0)
 })
+test('Shared defaults keep mandatory hooks, omit optional resources, and bind only the pinned values', async t=>{
+  const {api,graph}=await fixture(t)
+  const g=graph()
+  const n=g.nodes.find(n=>n.id==='fix')!
+  const config={settingsLayer:'project',modelDefault:'codex=example-model',
+    context:'private',optionalHooks:true,hooks:['optional'],skills:['manual']}
+  const {id,version,digest}=await api('/setting-versions',{name:'team',previous:0,config})
+  const source=makeNode('Settings','base',0,0)
+  source.config={...config,settingsLayer:'project',settingPin:{id,version,digest},
+    autoDefault:'project',autoTargets:['fix']}
+  g.nodes.push(source)
+  g.edges.push({from:'base.settings',to:'fix.settings'})
+  Object.assign(n.config,{inheritance:'empty',modelMode:'inherit',model:'example-model'})
+  const plan=await api('/flows/plan',{graph:g})
+  const role=plan.roles.find((r:{id:string})=>r.id==='fix')
+  assert.deepEqual(role.skills,[])
+  assert.deepEqual(role.hooks,[])
+  assert.deepEqual(role.settingOrigins.context,[])
+  assert.deepEqual(role.settingOrigins.model,['base v1'])
+  source.config.context='modified'
+  assert.equal((await api('/flows/plan',{graph:g},409)).error,'SETTING_VERSION_CHANGED')
+  source.config.context=config.context
+  n.config.hooksMode='inherit'
+  const fake={input:{graph:g},team:{roles:{fix:{id:'fix',hooks:['optional']}}}} as unknown as Run
+  assert.equal(canDisableHooks(fake),true)
+  assert.deepEqual(effectiveSettings(g,n).shared('hooks'),['optional'])
+  g.nodes.push(makeNode('Settings','required',0,0,{hooks:['must-run']}))
+  g.edges.push({from:'required.settings',to:'fix.settings'})
+  n.config.hooksMode='default'
+  n.config.hooks=['direct']
+  assert.deepEqual(effectiveSettings(g,n).shared('hooks'),['must-run','direct'])
+  n.config.hooksMode='empty'
+  assert.deepEqual(effectiveSettings(g,n).shared('hooks'),['must-run'])
+  assert.equal(canDisableHooks(fake),false)
+})
+
 test('V54 read-only plan and reviews have no apply route, limit concurrency and run pinned hooks after consent', async (t) => {
   const { graph, submit, awaitRun, peak, api, permissions, put } = await fixture(t)
   const g = graph('local-to-review')
@@ -405,6 +459,79 @@ test('P4-2 restores upstream bytes into fresh workspaces, invalidates only depen
   store.save('agent-patch', old, asset)
   assert.equal((await api('/flows/plan', { graph: g, rerun }, 409)).error, 'DAMAGED_ROLE_EVIDENCE')
 })
+test('DEV-26 · AI file groups remain a reviewable partition inside the original scope and budget', async (t) => {
+  const { graph, api, submit, awaitRun } = await fixture(t, { split: true })
+  const g = graph('fix-and-test')
+  const ws = conf(g, 'workspace')
+  ws.files!.push('other.mjs')
+  await writeFile(join(ws.dir!, 'other.mjs'), 'export const value = 4\n')
+  const plan = leadPlan(g, 'fix')
+  const preview = await api('/flows/plan', { graph: plan })
+  assert.equal(preview.roles.length, 1)
+  assert.equal(preview.roles[0].nodeRole, 'plan')
+  const result = distribute(g, 'fix', [1, 2], 1)
+  assert.equal(result.graph.maxCalls, g.maxCalls - 1)
+  const expanded = await api('/flows/plan', { graph: result.graph })
+  const parts = expanded.roles.filter((r: { nodeRole: string }) => r.nodeRole === 'code')
+  assert.equal(parts.length, 2)
+  assert.deepEqual(
+    parts
+      .map((r: { writePaths: string[] }) => r.writePaths)
+      .flat()
+      .sort(),
+    ['other.mjs', 'sum.mjs'],
+  )
+  assert.throws(() => distribute(g, 'fix', [1, 13]))
+  assert.throws(() => distribute(g, 'fix', ['other.mjs', 2]))
+  assert.throws(() => distribute({ ...g, maxCalls: 4 }, 'fix', [1, 2], 1))
+  const r = await awaitRun(await submit(result.graph))
+  assert.equal(r.state, 'waiting_approval', r.reason || JSON.stringify(r.team?.roles))
+  const receipt = await api(pathOf(r) + '/apply', approval(r))
+  assert.equal(receipt.postTest, 'passed')
+  const read = (name: string) => readFile(join(ws.dir!, name), 'utf8')
+  assert.equal(await read('other.mjs'), 'export const value = 5\n')
+  assert.equal(await read('sum.mjs'), corrected)
+  await api('/receipts/' + receipt.id + '/undo', { version: receipt.version })
+  assert.equal(await read('other.mjs'), 'export const value = 4\n')
+  assert.equal(await read('sum.mjs'), original)
+})
+test('V22 · graph honors a role output ceiling with model binding', async (t) => {
+  const { graph, api, submit, awaitRun, calls } = await fixture(t)
+  const g = graph('local-to-review')
+  const role = conf(g, 'plan')
+  role.outputTokens = 512
+  const r = await awaitRun(await submit(g))
+  assert.equal(r.state, 'report_ready', r.reason)
+  assert.ok(calls.some((c) => c.task === 'plan' && c.outputTokens === 512))
+  role.effort = 'high'
+  await api('/flows/plan', { graph: g }, 409)
+})
+test('V26 · live Human branch waits without spending a call, validates generation and accepts only one answer', async (t) => {
+  const { api, graph, submit, awaitRun, calls } = await fixture(t)
+  const g = graph('branch')
+  conf(g, 'choice').duringRun = true
+  await api('/flows/plan', { graph: g, answers: { choice: '구현' } }, 409)
+  const run = await submit(g)
+  const path = pathOf(run),
+    deadline = Date.now() + 10000
+  let q
+  while (!(q = (await api(path)).team.human?.choice)) {
+    assert.ok(Date.now() < deadline, 'waiting for human node')
+    await pause(25)
+  }
+  assert.equal(calls.length, 0)
+  const input = { node: 'choice', questionId: q.questionId, answer: '구현' }
+  await api(path + '/human', { ...input, answer: 'unlisted' }, 400)
+  await api(path + '/human', { ...input, questionId: randomUUID() }, 409)
+  const key = randomUUID()
+  await api(path + '/human', input, 200, key)
+  await api(path + '/human', input, 200, key)
+  await api(path + '/human', input, 409)
+  const done = await awaitRun(run)
+  assert.equal(done.state, 'report_ready', done.reason)
+  assert.equal(done.team!.roles.coverage.reason, 'BRANCH_NOT_SELECTED')
+  assert.equal(calls.length, 1)
+})
 test('V26 answer and text branches skip the other action, required failed dependencies stay blocked', async (t) => {
   const { api, graph, awaitRun, submit, calls } = await fixture(t)
   const g = graph('branch')
@@ -446,6 +573,30 @@ const proofGraph = (g: Graph, limit = 1) => {
   g.edges.push({ from: 'retry.policy', to: 'check.retry' })
   return g
 }
+test('P4-2 file-specific assertions and imports invalidate reused writers and update host plans', async t=>{
+  const {api,graph,submit,awaitRun}=await fixture(t)
+  const g=proofGraph(graph(),0)
+  const parent=await awaitRun(await submit(g))
+  assert.equal(parent.state,'waiting_approval',parent.reason)
+  const rerun={parentId:parent.id,from:['review']}
+  for(const extra of [{proofRows:'sum.test.mjs | other | assert.equal(sum(2,3),5) | 5'},{testModule:'sum.mjs'}]){
+    const changed=structuredClone(g)
+    Object.assign(conf(changed,'check'),extra)
+    const plan=await api('/flows/plan',{graph:changed,rerun})
+    assert.equal(plan.reuseChecks,false)
+    assert.deepEqual(plan.reuse,[])
+    assert.ok(plan.rerun.includes('spec')&&plan.rerun.includes('fix'))
+  }
+  g.nodes=g.nodes.filter(n=>n.id!=='plan')
+  g.edges=g.edges.filter(w=>!w.from.startsWith('plan.')&&!w.to.startsWith('plan.'))
+  for(const role of ['fix','spec'])g.edges.push({from:'input.request',to:role+'.request'})
+  conf(g,'workspace').create=['new.test.mjs']
+  conf(g,'spec').paths=['new.test.mjs']
+  conf(g,'check').proofRows='new.test.mjs | other | assert.equal(sum(2,3),5) | 5 | sum.mjs'
+  const {hostPlan}=await api('/flows/plan',{graph:g})
+  assert.deepEqual(hostPlan.check.tests,['new.test.mjs','sum.test.mjs'])
+  assert.deepEqual(hostPlan.expected,[{assertion:'assert.equal(sum(2,3),5)',value:'5'}])
+})
 test('P4-3 and V27 a real assertion fails on base, one code repair passes all four checks', async (t) => {
   const { graph, submit, awaitRun, calls, disk, permissions } = await fixture(t, { wrong: 1 })
   const r = await awaitRun(await submit(proofGraph(graph())))
@@ -484,7 +635,8 @@ test('V27 stop identical patches and honor remaining model call budget', async (
     assert.equal(r.state, 'stopped', r.reason)
     assert.equal(r.team!.calls, budget === 4 ? 3 : 4)
     assert.ok(
-      r.trace?.some((x) => x.detail === (budget === 4 ? 'BUDGET_EXHAUSTED' : 'REPEATED_FAILURE')),
+      r.trace?.some((x) => x.id === 'retry' && x.state === 'stopped' &&
+        x.detail === 'combined · ' + (budget === 4 ? 'BUDGET_EXHAUSTED' : 'REPEATED_FAILURE')),
       JSON.stringify(r.trace?.slice(-2)),
     )
   }

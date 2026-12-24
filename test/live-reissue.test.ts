@@ -23,7 +23,7 @@ class Execution extends TeamExecution {
     return this.call(task, files, 'Inspect multiplication', task, task === 'review' ? target : undefined)
   }
   expireAt(ms: number) {
-    this.retryDeadline = ms
+    this.retryDeadlines.set('plan',ms)
   }
 }
 

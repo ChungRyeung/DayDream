@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { host, port, version } from '../shared/contracts.ts'
-import { challenge, hashBody, home, tokenPath } from '../shared/local.ts'
+import { challenge, hashBody, home, sha, tokenPath } from '../shared/local.ts'
 import { enableRemote, type RemoteOptions } from './remote.ts'
 
 const origin = 'http://' + host + ':' + port + '/api'
@@ -23,10 +23,12 @@ export async function connect() {
   const proof = await hello.json().catch(() => null)
   if (!/^[0-9a-f]{64}$/.test(token) || proof?.proof !== challenge(token, nonce))
     throw new Error('WRONG_DAEMON')
-  async function api<T>(path: string, body?: object, key?: string): Promise<T> {
+  async function api<T>(path: string, body?: object, key?: string, recorded?:{nonce?:string}): Promise<T> {
     const headers: Record<string, string> = { 'X-Canvas': token }
     if (body) headers['Content-Type'] = 'application/json'
     if (key) headers['Idempotency-Key'] = key
+    if(recorded)headers['X-Canvas-Recorded']='1'
+    if(recorded?.nonce)headers['X-Canvas-Retry']=recorded.nonce
     const res = await fetch(origin + path, {
       method: body ? 'POST' : 'GET',
       body: body ? JSON.stringify(body) : undefined,
@@ -36,7 +38,8 @@ export async function connect() {
           path,
         )
           ? AbortSignal.timeout(90000)
-          : body && /\/(apply|recover|undo|exports|gc)$/.test(path)
+          : path.endsWith('/advice/send') ? AbortSignal.timeout(130000)
+          : body && (/\/(apply|recover|undo|exports|gc|release)$/.test(path) || path==='/files/preview'||path==='/file-groups/preview')
             ? AbortSignal.timeout(1100000)
             : options.signal(),
       redirect: options.redirect,
@@ -45,7 +48,8 @@ export async function connect() {
     if (!res.ok) throw Object.assign(new Error(value.error ?? 'HTTP_' + res.status), { status: res.status })
     return value as T
   }
-  async function send<T>(path: string, body: object, onJournal?: (key: string) => void): Promise<T> {
+  async function send<T>(path: string, body: object, onJournal?: (key: string) => void,
+    consentRetry?:(message:string)=>Promise<boolean>): Promise<T> {
     const key = randomUUID()
     mkdirSync(journal, { recursive: true })
     const entry = { key, owner: 'pc', path, hash: hashBody(body), time: new Date().toISOString() }
@@ -53,12 +57,32 @@ export async function connect() {
     writeFileSync(receipt, JSON.stringify(entry), { flag: 'wx', flush: true })
     if (onJournal) onJournal(key)
     else console.error('요청 키 ' + key)
-    const result = await api<T>(path, body, key).catch((e) => {
+    const raw=JSON.stringify(body)
+    const intent={key,path,hash:sha(raw)}
+    const record=!!consentRetry && /^\/(runs|sessions\/[a-f0-9-]+\/messages|runs\/[a-f0-9-]+\/retry)$/.test(path)
+      && (await api<{features:string[]}>('/health')).features.includes('web_outbox')
+    if(record)await api('/ui/outbox',intent)
+    const ack=async()=>{if(record)await api('/ui/outbox/ack',{key,hash:intent.hash}).catch(()=>{})}
+    const deliver=async()=>{
+      try{return await api<T>(path,JSON.parse(raw),key,record?{}:undefined)}
+      catch(error){
+        if(!record||!consentRetry||(error as {status?:number}).status)throw error
+        const rows=await api<{key:string;path:string;hash:string;unreceived?:boolean}[]>('/ui/outbox')
+        if(!rows.some(r=>r.key===key&&r.hash===intent.hash&&r.path===path&&r.unreceived)||
+          !await consentRetry('데몬에 미접수된 요청입니다. 같은 키와 내용으로 한 번만 다시 전송할까요?\n'+key+' · '+path+' · '+intent.hash))throw error
+        const {nonce}=await api<{nonce:string}>('/ui/outbox/retry',{...intent,confirm:true})
+        return api<T>(path,JSON.parse(raw),key,{nonce})
+      }
+    }
+    const result = await deliver().catch(async (e) => {
+      if(record&&(e.status===409&&e.message==='RETRY_UNPROVEN'))throw e
       if (e.status >= 400 && e.status < 500)
         writeFileSync(receipt + '.ok', 'rejected ' + e.status, { flag: 'wx' })
+      if(e.status>=400&&e.status<500)await ack()
       throw e
     })
     writeFileSync(receipt + '.ok', 'ack', { flag: 'wx' })
+    await ack()
     return result
   }
   return { api, send }

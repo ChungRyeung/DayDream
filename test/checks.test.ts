@@ -1,10 +1,13 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, utimes, writeFile, mkdir, readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Case } from '../shared/contracts.ts'
-import { checkSlot, compareChecks, readTap } from '../daemon/checks.ts'
+import { checkSlot, compareChecks, readTap, checkCommand } from '../daemon/checks.ts'
 import { assessment, newReport, suiteHash, erasedAssertion } from '../daemon/verify.ts'
 import { sensitivePath } from '../daemon/review.ts'
 
@@ -209,4 +212,188 @@ test('fresh pytest, Vitest and JUnit reports require matching exit status and co
   assert.equal(await old.read(0), undefined)
   const missing = await newReport(dir, 'pytest')
   assert.equal(await missing.read(0), undefined)
+  for (const [kind, body, exit, file] of [
+    ['pytest', pytest, 0, 'p.py'],
+    ['vitest', vitest, 1, 'fn.test.ts'],
+    ['junit', junit.replaceAll('<testcase ', '<testcase file="a.py" '), 0, 'a.py'],
+  ] as const) {
+    for (const expected of [[file], [file, 'missing.py'], ['different.py']]) {
+      const report = await newReport(dir, kind, expected)
+      await writeFile(report.filename, body)
+      assert.equal(Boolean(await report.read(exit)), expected.length === 1 && expected[0] === file)
+      await report.retire()
+    }
+  }
 })
+
+test('external checks require a registered executable, a fresh PC decision and exact input', async (t) => {
+  const { dir } = await fixture(t)
+  const signal = new AbortController().signal
+  for (const [env, name, error] of [
+    ['DAYDREAM_PYTEST_PYTHON', 'test_math.py', /PYTEST_UNAVAILABLE/],
+    ['DAYDREAM_VITEST_CLI', 'math.vitest.test.ts', /VITEST_UNAVAILABLE/],
+  ] as const) {
+    const files = [{ path: name, content: '' }]
+    const tests = [name]
+    const slot = join(dir, name)
+    const original = process.env[env]
+    try {
+      process.env[env] = 'relative/untrusted.cmd'
+      assert.throws(() => checkCommand(tests), error)
+      await assert.rejects(checkSlot(slot, files, tests, signal), /CHECK_PC_APPROVAL_REQUIRED/)
+      await assert.rejects(
+        checkSlot(slot, files, tests, signal, undefined, 'bot-precheck', undefined, suiteHash(files, tests)),
+        /CHECK_PC_APPROVAL_REQUIRED/,
+      )
+      await assert.rejects(
+        checkSlot(slot, files, tests, signal, undefined, undefined, undefined, suiteHash([], tests)),
+        /CHECK_INPUT_CHANGED/,
+      )
+    } finally {
+      if (original === undefined) delete process.env[env]
+      else process.env[env] = original
+    }
+  }
+})
+
+test('V38 suite validation pins ten independent inputs and rejects edits, commands and missing consent', async (t) => {
+  const { dir } = await fixture(t)
+  const file = join(dir, 'suite.json')
+  const run = (...args: string[]) =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [join(import.meta.dirname, '..', 'tools', 'benchmark.ts'), '--suite', file, ...args],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 },
+      ),
+    )
+  const kinds = ['wrong-expectation', 'missing-test', 'multi-file', 'legacy-failure', 'conflict']
+  const cases = Array.from({ length: 10 }, (_, i) => ({
+    name: 'task-' + i,
+    goal: 'redacted goal',
+    sourceCommit: 'a'.repeat(40),
+    kind: kinds[i] ?? 'bug',
+    files: [
+      { path: 'a.js', content: 'export const n = ' + i },
+      { path: 'b.js', content: 'export const b = 1' },
+    ],
+    solution: [
+      { path: 'a.js', content: 'export const n = 22' },
+      { path: 'b.js', content: 'export const b = 3' },
+    ],
+    tests: [{ path: 'a.test.js', content: "throw Error('must not run')" }],
+    holdout: [{ path: 'b.test.js', content: "throw Error('private')" }],
+    targets: ['price'],
+    ...(i === 4 ? { saved: { path: 'a.js', content: 'export const n = 11' } } : {}),
+  }))
+  const save = (rows: unknown[]) => writeFile(file, JSON.stringify({ version: 1, cases: rows }))
+  await save(cases)
+  const a = run()
+  assert.equal(a.executed, false)
+  assert.equal(a.cases.length, 10)
+  assert.equal(JSON.stringify(a).includes('private'), false)
+  assert.equal(run().suiteDigest, a.suiteDigest)
+  assert.throws(() => run('--mode', 'mixed'), /EXPLICIT_LOGIN_CONSENT_REQUIRED/)
+  cases[1].files[0].content += '\n'
+  await save(cases)
+  assert.notEqual(run().suiteDigest, a.suiteDigest)
+  assert.throws(() => run('--approve-suite', a.suiteDigest), /SUITE_APPROVAL_MISMATCH/)
+  for (const bad of [cases.slice(1), [{ ...cases[0], command: 'execute' }, ...cases.slice(1)]]) {
+    await save(bad)
+    assert.throws(() => run(), /INVALID_BUG_SUITE/)
+  }
+})
+
+for (const adapter of [
+  {
+    name: 'pytest',
+    registered: process.env.DAYDREAM_PYTEST_PYTHON,
+    source: 'price.py',
+    tests: 'test_price.py',
+    test: 'from price import total\ndef test_price():\n    assert total == 2\n',
+    prefix: 'total = ',
+  },
+  {
+    name: 'vitest',
+    registered: process.env.DAYDREAM_VITEST_CLI,
+    source: 'price.ts',
+    tests: 'price.vitest.test.ts',
+    test: "import { expect, test } from 'vitest'\nimport { total } from './price'\ntest('price', () => expect(total).toBe(2))\n",
+    prefix: 'export const total = ',
+  },
+]) {
+  test(
+    'DEV-07 registered ' + adapter.name + ' executes isolated base, candidate and post-apply, then Undo',
+    { skip: win.skip || !adapter.registered },
+    async (t) => {
+      const { Engine, inspectInput } = await import('../daemon/engine.ts')
+      const { Store } = await import('../daemon/store.ts')
+      const root = await mkdtemp(join(import.meta.dirname, 'check-e2e-'))
+      const [home, dir, registry] = ['home', 'work', 'registry'].map((p) => join(root, p))
+      for (const folder of [home, dir, registry]) await mkdir(folder)
+      const source = join(dir, adapter.source)
+      const before = adapter.prefix + '1\n',
+        after = adapter.prefix + '2\n'
+      await writeFile(source, before)
+      await writeFile(join(dir, adapter.tests), adapter.test)
+      const selection = { dir, base: 'current' as const, files: [adapter.source], tests: [adapter.tests] }
+      const store = new Store(home)
+      const engine = new Engine(
+        store,
+        home,
+        async () => ({ summary: 'update', edits: [{ path: adapter.source, content: after }] }),
+        registry,
+      )
+      t.after(async () => {
+        await engine.stop()
+        engine.close()
+        store.close()
+        await rm(root, { recursive: true, force: true })
+      })
+      const run = store.create(randomUUID(), {
+        ...selection,
+        recipe: 'single',
+        goal: 'fix price',
+        allowSend: true,
+        scope: 'applicable',
+        expectedHash: (await inspectInput(home, selection)).baseHash,
+      })
+      engine.start(run)
+      const deadline = Date.now() + 60000
+      let approvals = 0
+      while (engine.slots.has(run.id)) {
+        const r = store.get(run.id)
+        if (r.state === 'waiting_tool_approval' && r.tool) {
+          const tool = r.tool
+          assert.equal(tool.sensitive, true)
+          assert.ok(tool.command.join(' ').includes(adapter.tests))
+          assert.equal(await readFile(source, 'utf8'), before)
+          store.tx(() => engine.decide(tool.id, r.stateVersion, tool.fingerprint, 'allow_once'))
+          engine.signalDecision(run.id, 'allow_once')
+          approvals++
+        }
+        assert.ok(Date.now() < deadline, r.phase)
+        await delay(20)
+      }
+      const r = store.get(run.id)
+      assert.equal(r.state, 'waiting_approval', JSON.stringify([r.reason, r.check]))
+      assert.equal(approvals, 1)
+      assert.equal(r.check.fixed?.length, 1)
+      assert.equal(await readFile(source, 'utf8'), before)
+      const applied = await engine.writer.apply(randomUUID(), run.id, {
+        generation: r.review!.generation,
+        reviewHash: r.review!.reviewHash,
+        stateVersion: r.stateVersion,
+        postTest: true,
+      })
+      assert.equal(applied.state, 'applied', applied.problem)
+      assert.equal(applied.postTest, 'passed')
+      assert.equal(await readFile(source, 'utf8'), after)
+      const undone = await engine.writer.restore(randomUUID(), applied.id, 'undo', {
+        version: applied.version,
+      })
+      assert.equal(undone.state, 'undone')
+      assert.equal(await readFile(source, 'utf8'), before)
+    },
+  )
+}

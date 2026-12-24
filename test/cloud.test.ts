@@ -124,6 +124,75 @@ test('cloud diagnosis refuses API, proxy and alternate login routes before spawn
   }
 })
 
+test('Claude offers versioned candidates and preserves CLI aliases without claiming model access', async () => {
+  await scratch('claude', async (cwd, file, env) => {
+    const installed = await inspectCloud('claude', file, cwd, env, fake('claude'))
+    assert.equal(installed.modelSource, 'claude-candidates')
+    assert.deepEqual(installed.models.slice(0, 3), ['sonnet', 'opus', 'haiku'])
+    assert.ok(installed.models.includes('claude-sonnet-5'))
+    assert.ok(installed.models.includes('claude-opus-5'))
+    assert.ok(installed.models.includes('claude-haiku-4-5-20251001'))
+    const newest = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']
+    const modern: Managed = async (exe, args, opts) =>
+      args.includes('--version') ? ok('2.1.354 (Claude Code)') : fake('claude')(exe, args, opts)
+    const updated = await inspectCloud('claude', file, cwd, env, modern)
+    for (const model of newest) {
+      assert.ok(!installed.models.includes(model))
+      assert.ok(updated.models.includes(model))
+    }
+    assert.ok(updated.models.every((model) => !model.includes('fable')))
+    assert.equal((updated.modelLabels as Record<string, string>)['claude-opus-5-6'], 'Claude Opus 5.6')
+  })
+})
+
+test('Claude accepts safe pinned overrides and rechecks the catalog before sending a request', async () => {
+  await scratch('claude', async (cwd, file, env) => {
+    for (const bad of ['--model', 'opus', 'claude-fable-5', 'claude-opus-5;donotpass', 'claude-sonnet-5,']) {
+      const profile = await inspectCloud(
+        'claude',
+        file,
+        cwd,
+        { ...env, AC_CLAUDE_MODELS: bad },
+        fake('claude'),
+      )
+      assert.equal(profile.available, false)
+      assert.deepEqual(profile.reasons, ['CLAUDE_MODEL_CONFIG_INVALID'])
+      assert.doesNotMatch(JSON.stringify(profile), /donotpass/)
+    }
+    const custom = 'claude-sonnet-5-20261001'
+    const configured = { ...env, AC_CLAUDE_MODELS: [custom, ' ' + custom, 'claude-opus-5-6'].join(',') }
+    const profile = await inspectCloud('claude', file, cwd, configured, fake('claude'))
+    assert.equal(profile.models.filter((id) => id === custom).length, 1)
+    assert.ok(!profile.models.includes('claude-opus-5-6'))
+    const req = { ...request(cwd), model: custom }
+    await assert.rejects(executeCloud(profile, req, env, fake('claude')), /CLOUD_PROFILE_CHANGED/)
+    const response = await executeCloud(profile, req, configured, async (exe, args, opts) => {
+      assert.equal(opts.env.AC_CLAUDE_MODELS, undefined)
+      if (!opts.input) return fake('claude')(exe, args, opts)
+      assert.equal(args[args.indexOf('--model') + 1], custom)
+      return ok(lines([{ ...init, model: custom }, claude[1], { ...end, modelUsage: { [custom]: {} } }]))
+    })
+    assert.equal(response.actualModel, custom)
+  })
+})
+
+test('Claude rejects fallback, spoofed aliases and inconsistent assistant or usage models', () => {
+  const req = { ...request(''), model: 'sonnet' }
+  const parse = (actual: string, model = req.model) =>
+    parseCloudTurn('claude', lines([{ ...init, model: actual }, ...claude.slice(1)]), { ...req, model })
+  assert.equal(parse('claude-sonnet-5-6').actualModel, 'claude-sonnet-5-6')
+  assert.throws(() => parse('claude-sonnet-5-6', 'claude-sonnet-5'), /CLOUD_MODEL_CHANGED/)
+  assert.throws(() => parse('claude-sonnet-5', 'claude-sonnet-5-6'), /CLOUD_MODEL_CHANGED/)
+  assert.throws(() => parse('claude-sonnet-unknown'), /CLOUD_MODEL_CHANGED/)
+  assert.throws(() => parse('claude-opus-5'), /CLOUD_MODEL_CHANGED/)
+  for (const events of [
+    [init, { type: 'assistant', message: { model: 'claude-haiku-5-5', content: [] } }, end],
+    [init, claude[1], { ...end, modelUsage: { 'claude-opus-5': {} } }],
+  ]) {
+    assert.throws(() => parseCloudTurn('claude', lines(events), req), /CLOUD_MODEL_CHANGED/)
+  }
+})
+
 test('Claude checks first-party login, controls and account again before sending stdin', async () => {
   await scratch('claude', async (cwd, file, env) => {
     const inspect = (data: unknown) =>

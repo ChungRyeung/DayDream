@@ -1,7 +1,10 @@
+import { isPaid } from '../shared/contracts.ts'
 import { basename } from 'node:path'
 import { looksSecret, view, roleId, type Check, type Run } from '../shared/contracts.ts'
 import { hashBody, sha } from '../shared/local.ts'
-import { readPrepared, sensitivePath } from './review.ts'
+import { policy, readPrepared, sensitivePath } from './review.ts'
+import { hasOfflineRunner } from './checks.ts'
+import { testRunner } from '../web/graph.js'
 import { RemoteScope, label } from './remote-scope.ts'
 import type { BotService } from './bots.ts'
 import { isAllowedLocalModel } from './provider-policy.ts'
@@ -70,9 +73,29 @@ export function retryable(r: Run, id: string) {
   if (r.input.graph) return !!t.identity && t.reason !== 'BRANCH_NOT_SELECTED' && localTeam(r)
   return roleId.safeParse(id).success && localTeam(r, id)
 }
+// Only a published local workflow started on mobile or with PC handoff may
+// wake a waiting role. Sharing status later never adds this permission.
+export function mobileHumanQuestions(scope: RemoteScope, r: Run) {
+  const { graph, flowId, flowVersion, localInference, automation } = r.input
+  if (!graph || !flowId || !flowVersion || !localInference || automation || !r.team ||
+      !waitingForHuman(r) || !localTeam(r) || r.collected || r.receiptId || r.paused ||
+      scope.access().runs[r.id]?.flow !== flowId+'/'+flowVersion || !scope.published(r)) return []
+  return graph.nodes.flatMap(n => {
+    if (n.kind !== 'Human' || !n.config.duringRun) return []
+    const q = r.team?.human?.[n.id]
+    const choices = n.config.choices ?? []
+    if (!q || q.answer || !(Date.parse(q.expiresAt) > Date.now()) ||
+        choices.some(v => label(v)!==v) || !n.config.question ||
+        label(n.config.question)!==n.config.question) return []
+    return [{node:n.id,questionId:q.questionId,question:label(n.config.question),choices,expiresAt:q.expiresAt,
+      recipients:graph.edges.filter(e=>e.from===n.id+'.answer').map(e=>label(e.to.split('.')[0]))}]
+  })
+}
 export function controls(scope: RemoteScope, r: Run) {
   const pcOnly: string[] = []
   const actions = new Set(view(r).allowedActions.filter((a) => mobileActions.includes(a)))
+  if (mobileHumanQuestions(scope,r).length) actions.add('human')
+  else if (waitingForHuman(r)) pcOnly.push('이 캔버스의 질문은 PC에서 답변하세요.')
   if (r.state === 'waiting_hook_approval') pcOnly.push('저장소 훅은 PC에서 확인하세요.')
   if (r.state === 'waiting_handoff' || r.state === 'paused')
     pcOnly.push('직접 조작과 재개는 PC에서 처리하세요.')
@@ -81,7 +104,7 @@ export function controls(scope: RemoteScope, r: Run) {
   if (r.state === 'waiting_tool_approval' && r.tool && Date.parse(r.tool.expiresAt) <= Date.now())
     actions.delete('decide')
   if (
-    r.route?.provider !== 'openai-api' &&
+    !isPaid(r.route?.provider) &&
     r.questionId &&
     r.hostSessionId &&
     Date.parse(r.questionExpiresAt ?? '') > Date.now() &&
@@ -137,6 +160,13 @@ export function controls(scope: RemoteScope, r: Run) {
     )
   }
   if (r.review && r.state === 'waiting_approval') {
+    if (r.input.tests.some((p) => testRunner(p) !== 'node') &&
+        (!r.review.isolatedPcCheck || r.review.isolatedPcCheck !== testRunner(r.input.tests[0]) ||
+        r.check.status!=='passed' || r.review.check.status!=='passed' ||
+        !hasOfflineRunner(r.input.tests) || r.review.policyHash!==policy())) {
+      actions.delete('approve')
+      pcOnly.push('PC 격리 환경에서 전부 통과한 일반 코드 수정만 휴대폰에서 적용할 수 있습니다.')
+    }
     const existing = r.review.existing.length || r.review.acceptExisting
     const tests = r.review.changed.some((p) => sensitivePath(p) || r.input.tests.includes(p))
     if (existing || tests) {
@@ -151,9 +181,20 @@ export function controls(scope: RemoteScope, r: Run) {
     pcOnly.push('직접 수정한 파일은 보존합니다. 충돌 유지와 잠금 해제는 PC에서 확인하세요.')
   return { allowedActions: [...actions], pcOnly }
 }
+function waitingForHuman(r: Run) {
+  return (
+    r.state === 'running' &&
+    Object.values(r.team?.human ?? {}).some((x) => !x.answer && Date.parse(x.expiresAt) > Date.now())
+  )
+}
+import {quietReport} from './bot-state.ts'
 export function summary(scope: RemoteScope, device: string, epoch: string, r: Run) {
   const { allowedActions } = controls(scope, r)
   const generation = r.review?.generation ?? r.generation ?? 0
+  const pcQuestions = r.state==='running' && r.team && !r.collected &&
+    scope.access().runs[r.id]?.explicit && scope.ordinary(r,scope.access())
+    ? scope.engine.slots.get(r.id)?.team?.live.pendingForPC() ?? [] : []
+  const pcKeys=pcQuestions.map(q=>q.key)
   const cursor = hashBody([
     device,
     epoch,
@@ -163,11 +204,13 @@ export function summary(scope: RemoteScope, device: string, epoch: string, r: Ru
     generation,
     r.review?.reviewHash,
     allowedActions,
+    pcKeys,
   ])
   return {
     id: r.id,
     cursor,
     title: label(r.input.goal).slice(0, 160),
+    quiet:quietReport(r),
     project: label(basename(r.input.dir)),
     createdAt: r.createdAt,
     state: r.state,
@@ -181,7 +224,13 @@ export function summary(scope: RemoteScope, device: string, epoch: string, r: Ru
     provider: r.route?.provider,
     model: text(r.actualModel ?? r.route?.model),
     reason: text(r.reason),
+    ...(pcKeys.length ? {
+      pcQuestions:pcKeys,pcDeadline:pcQuestions.map(q=>q.expiresAt).sort()[0],
+    } : {}),
     needsResponse:
+      /^(waiting_|recovery_required|review_blocked|stopped|failed|unknown|paused|reject_pending)/.test(r.state) ||
+      pcKeys.length>0 ||
+      waitingForHuman(r) ||
       (r.state === 'applied' && !!r.postTest && !['running', 'passed'].includes(r.postTest)) ||
       [
         'waiting_approval',
@@ -200,6 +249,10 @@ export function summary(scope: RemoteScope, device: string, epoch: string, r: Ru
             (t) => !!t.questionId && Date.parse(t.questionExpiresAt ?? '') > Date.now(),
           ))) ||
       !!(allowedActions.includes('retry') && Object.values(r.team?.roles ?? {}).some((t) => t.questionId)),
+    reviewDeadline:r.state==='waiting_approval'?r.review?.expiresAt:undefined,
+    deadlines:[...Object.values(r.team?.human??{}).flatMap(h=>!h.answer?[h.expiresAt]:[]),
+      ...Object.values(r.team?.roles??{}).flatMap(t=>t.questionId&&t.questionExpiresAt?[t.questionExpiresAt]:[]),
+      ...(r.questionId&&r.questionExpiresAt?[r.questionExpiresAt]:[])].filter(t=>Date.parse(t)>Date.now()).sort(),
   }
 }
 export function snapshot(scope: RemoteScope, device: string, bots: ReturnType<BotService['mobileList']>) {
@@ -208,10 +261,16 @@ export function snapshot(scope: RemoteScope, device: string, bots: ReturnType<Bo
     .map((id) => scope.store.get(id))
     .filter((run) => scope.ordinary(run, a))
     .map((run) => summary(scope, device, a.epoch, run))
-    .sort((x, y) => y.createdAt.localeCompare(x.createdAt))
+    .sort((x, y) => Number(y.state==='recovery_required')-Number(x.state==='recovery_required')||
+      y.createdAt.localeCompare(x.createdAt))
+  const inbox=new Set(runs.filter(r=>r.needsResponse).map(r=>r.id))
+  // The bot list and detail report all its pending items. Only the combined
+  // inbox subtracts actions that already have a visible run card.
+  const summaries=bots.map(({linkedAttention,...b})=>({...b,
+    inboxPending:Math.max(0,b.pending-(linkedAttention??[]).filter(id=>inbox.has(id)).length)}))
   const flows = scope.flows(a)
-  const cursor = hashBody([device, a.epoch, runs.map((r) => r.cursor), flows, bots])
-  return { cursor, flows, runs, bots }
+  const cursor = hashBody([device, a.epoch, runs.map((r) => r.cursor), flows, summaries])
+  return { cursor, flows, runs, bots:summaries }
 }
 export async function observation(scope: RemoteScope, id: string) {
   const writer = scope.engine.writer
@@ -241,15 +300,21 @@ export async function observation(scope: RemoteScope, id: string) {
               ? '교체 확인'
               : '교체 전'
             : '직접 변경 또는 확인 불가',
-      restorable:
-        matches && !restored && applied && (receipt.state !== 'partial' || j.selected.includes(op.group)),
+      blockedBy:restored?'':receipt.backupExpiredAt?'expired':!matches?'conflict':!applied?'unwritten':
+        receipt.state==='partial'&&!j.selected.includes(op.group)?'outside':
+        !['applied','partially_undone','partial'].includes(receipt.state)?'unavailable':'',
+      restorable:false,
     }
   })
   const blocked = new Set(rows.filter((f) => !f.matches).map((f) => f.group))
-  for (const row of rows) if (blocked.has(row.group)) row.restorable = false
+  for(const row of rows){
+    if(!row.restored&&!row.blockedBy&&blocked.has(row.group))row.blockedBy='group'
+    row.restorable=!row.restored&&!row.blockedBy
+  }
   return {
     id,
     version: receipt.version,
+    backupExpiredAt:receipt.backupExpiredAt,
     state: receipt.state,
     postTest: receipt.postTest,
     postInput: receipt.postEvidence?.input,
@@ -262,6 +327,8 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
   const { store } = scope
   const base = summary(scope, device, scope.access().epoch, r)
   const { pcOnly } = controls(scope, r)
+  if (base.pcQuestions?.length)
+    pcOnly.push('에이전트가 답변을 기다립니다. PC의 협업 흐름에서 질문과 수신자를 확인하고 답하세요.')
   const review = r.review
   const tool = r.state === 'waiting_tool_approval' ? r.tool : undefined
   const receipt = r.receiptId ? await observation(scope, r.receiptId) : undefined
@@ -273,6 +340,7 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
   return {
     ...base,
     summary: text(r.summary),
+    human: base.allowedActions.includes('human') ? mobileHumanQuestions(scope,r) : [],
     question: text(r.question),
     questionId: r.questionId,
     questionExpiresAt: r.questionExpiresAt,
@@ -287,11 +355,11 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
       state: t.state,
       provider: t.provider,
       model: text(t.model),
-      summary: text(t.summary),
+      summary: r.state==='running' && t.questionId ? undefined : text(t.summary),
       reason: text(t.reason),
-      question: text(t.question),
-      questionId: t.questionId,
-      questionExpiresAt: t.questionExpiresAt,
+      question: r.state==='running'?undefined:text(t.question),
+      questionId: r.state==='running'?undefined:t.questionId,
+      questionExpiresAt: r.state==='running'?undefined:t.questionExpiresAt,
       patch: diff(t.patch),
       patchHash: t.patchHash,
     })),
@@ -301,7 +369,7 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
       state: c.state,
       patch: diff(c.patch) ?? '',
       check: check(c.check),
-      groups: c.groups.map(({ id, paths, required }) => ({ id, paths, required })),
+      groups: c.groups.map(({ id, paths, required, requires }) => ({ id, paths, required, requires })),
       reason: text(c.reason),
     })),
     reviews: (r.team?.reviews ?? []).map((t) => ({
@@ -312,6 +380,7 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
     review: review
       ? {
           reviewHash: review.reviewHash,
+          isolatedPcCheck: review.isolatedPcCheck,
           generation: review.generation,
           expiresAt: review.expiresAt,
           changed: review.changed,
@@ -322,7 +391,10 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
     tool: tool
       ? {
           stage: tool.stage,
-          command: tool.command.map((c) => (c === process.execPath ? 'node' : label(c))),
+          command:
+            tool.stage !== 'review' && r.input.tests.some((p) => testRunner(p) !== 'node')
+              ? ['외부 검사기 · PC에서 확인']
+              : tool.command.map((c) => (c === process.execPath ? 'node' : label(c))),
           fingerprint: tool.fingerprint,
           expiresAt: tool.expiresAt,
           sensitive: !!tool.sensitive || !!(patch && !diff(patch)),

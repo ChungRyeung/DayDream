@@ -1,3 +1,4 @@
+import { attemptRoot } from './attempt-space.ts'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -6,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmdirSync,
+  rmSync,
   unlinkSync,
 } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -30,7 +32,7 @@ function requireSafe(ok: unknown): asserts ok {
 
 function rootFor(store: Store, run: Run) {
   requireSafe(id.safeParse(run.attemptId).success)
-  const parent = resolve(store.dir, 'attempts')
+  const parent = dirname(attemptRoot(store,run.attemptId))
   const root = resolve(parent, run.attemptId)
   requireSafe(dirname(root) === parent && relative(parent, root) === run.attemptId)
   requireSafe(!inside(run.input.dir, root) && !inside(root, run.input.dir))
@@ -149,6 +151,24 @@ function knownFiles(store: Store, run: Run, entries: Entry[], resuming: boolean)
   const git = entries.some((x) => x.name === 'b/.git')
     ? new Map(store.read<Entry[]>('attempt-git', run.attemptId).map((e) => [e.name, e.identity]))
     : undefined
+  // Scratch copies for provisional checks may differ from both the original
+  // and the submitted candidate. Only admit bytes bound to this exact slot.
+  const drafts=new Map<string,string>()
+  if(run.input.localSteps&&run.input.localCheck)for(const index of [1,2]){
+    const name='local-draft-'+index
+    type Manifest={path:string;hash:string}[]
+    const proof=store.find<{base:Manifest;candidate:Manifest}>('local-draft',run.attemptId+'/'+name)
+    if(!proof)continue
+    drafts.set(name,'dir')
+    for(const [side,files] of [['a',proof.base],['b',proof.candidate],['slot',proof.candidate]] as const){
+      drafts.set(name+'/'+side,'dir')
+      for(const file of files){
+        const path=name+'/'+side+'/'+file.path
+        drafts.set(path,file.hash)
+        for(let p=dirname(path);p!=='.'&&dirname(p)!==p;p=dirname(p))drafts.set(p.replaceAll('\\','/'),'dir')
+      }
+    }
+  }
   for (const item of entries) {
     const { name, directory, identity } = item
     const digest = identity.split(':').at(-1)!
@@ -157,6 +177,10 @@ function knownFiles(store: Store, run: Run, entries: Entry[], resuming: boolean)
       continue
     }
     if (directory && (name === '' || name === 'provider')) continue
+    if(drafts.has(name)){
+      requireSafe(drafts.get(name)===(directory?'dir':digest))
+      continue
+    }
     if (name === 'b/.git' || name.startsWith('b/.git/')) {
       requireSafe(git?.get(name.slice('b/.git/'.length)) === identity)
       continue
@@ -213,6 +237,10 @@ function inspect(store: Store, days: number, registry?: Ownership) {
     versions.push(r.stateVersion)
     if (prior?.status === 'removed') {
       item.reason = 'REMOVED'
+      continue
+    }
+    if(store.find('submitted-editor',r.id)){
+      item.reason='USER_EDIT_COPY'
       continue
     }
     if (
@@ -288,7 +316,10 @@ export async function cleanAttempts(store: Store, days: number, expectedHash: st
         const target = join(root, file.name)
         if (file.directory) rmdirSync(target)
         else {
-          unlinkSync(target)
+          // Git marks loose objects read-only on Windows. Use Node's
+          // non-recursive removal only after verifying the registered file.
+          if (process.platform === 'win32' && file.name.startsWith('b/.git/objects/')) rmSync(target)
+          else unlinkSync(target)
           bytes += file.bytes
         }
       }

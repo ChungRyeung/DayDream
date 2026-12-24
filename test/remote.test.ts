@@ -7,7 +7,9 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { mobileFixture, original, fixed } from './fixtures/mobile.ts'
+import { makeNode } from '../web/graph.js'
 import { active } from '../shared/contracts.ts'
+import { notificationBodies, notifyTarget, publicAddress } from '../daemon/remote-notify.ts'
 const origin = 'https://my-pc.example'
 const host = 'my-pc.example'
 const version = (r: { stateVersion: number; cursor: string }) => ({
@@ -306,6 +308,52 @@ test('P3-5 partial replacement with direct change preserves rss.ts, restores two
   assert.equal(held.receipt.locked, true)
   assert.throws(() => engine.writer.registry.check(dir))
 })
+test('V102 session-backed memory follows the pinned run, never a new session head or free-text source',async t=>{
+  const {store,api,mobile,make,dir,files,pc}=await fixture(t)
+  const session=randomUUID()
+  const makeSource=(localOnly:boolean)=>store.create(randomUUID(),{
+    dir,recipe:'single',scope:'proposal_only',base:'current',tests:[],files,
+    goal:'Source session',localOnly,expectedHash:'x',allowSend:true,
+    provider:'ollama',model:'gemma4:12b',
+  },{hostSessionId:session})
+  const setHead=(head:string,epoch=0)=>store.save('session',session,{id:session,head,epoch,excluded:[]})
+  const create=async (head:string)=>{
+    setHead(head)
+    const pin=await api('flows/memory/pin',{
+      dir,text:'Use the pinned unit.',source:'현지 규칙',roles:['plan'],
+      expiresAt:new Date(Date.now()+3600000).toISOString(),link:{session,path:files[0],from:1,to:1},
+    })
+    assert.equal(pin.evidence.sourceRun,head)
+    const graph=make()
+    graph.nodes.push(makeNode('Settings','rules',0,0,{memoryIds:[pin.id]}))
+    graph.edges.push({from:'rules.settings',to:'plan.settings'})
+    const {id,version}=await api('flows',{graph})
+    return {id,version,shared:true}
+  }
+  const privateRun=makeSource(true),grantable=makeSource(false),later=makeSource(false)
+  const privateFlow=await create(privateRun.id)
+  const flow=await create(grantable.id)
+  setHead(later.id)
+  await api('remote/run',{id:later.id,shared:true})
+  for(const item of [privateFlow,flow])assert.equal((await api('remote/flow',item,403)).error,'REMOTE_DENIED')
+  const grant=(shared:boolean)=>api('remote/run',{id:grantable.id,shared})
+  await grant(true)
+  await api('remote/flow',flow)
+  assert.equal((await mobile('snapshot')).flows.length,1)
+  const {runId}=await mobile('flows/run',{id:flow.id,version:flow.version,answers:{},allowSend:true})
+  assert.equal(pc.remote.scope.visible(runId).team!.roles.plan.memories?.[0].evidence?.sourceRun,grantable.id)
+  await grant(false)
+  await mobile('runs/'+runId,undefined,403)
+  await grant(true)
+  assert.deepEqual((await mobile('snapshot')).flows,[])
+  await mobile('runs/'+runId,undefined,403)
+  await api('remote/flow',flow)
+  await api('remote/run',{id:runId,shared:true})
+  setHead(later.id,1)
+  assert.deepEqual((await mobile('snapshot')).flows,[])
+  await mobile('runs/'+runId,undefined,403)
+  await api('remote/run',{id:runId,shared:true},403)
+})
 test('V102 private runs, hidden ancestors, unknown IDs and unpublished results do not affect device snapshots', async (t) => {
   const { store, api, mobile, make, launch, publish } = await fixture(t)
   await publish()
@@ -403,6 +451,74 @@ test('canvas questions bind a targeted retry to the approved role and saved vers
   assert.equal(store.get(runId).stateVersion, d.stateVersion + 1, 'one close across the shared claim')
   await api('remote/run', { id: runId, shared: false })
   await mobile('runs/' + child.runId, undefined, 403)
+})
+
+test('DEV-29 · device cursors replay ordered public transitions only inside the same grant', async (t) => {
+  const { mobile, pair, store, api, request, headers } = await fixture(t)
+  const run = store.create(randomUUID(), {
+    dir: 'demo',
+    recipe: 'single',
+    scope: 'applicable',
+    files: [],
+    tests: [],
+    base: 'current',
+    goal: 'internal task',
+    localOnly: false,
+    expectedHash: 'x',
+    allowSend: true,
+  })
+  await api('remote/run', { id: run.id, shared: true })
+  const start = await mobile('snapshot')
+  const path = 'events?after=' + start.cursor
+  store.revise(run.id, { state: 'running', phase: 'secret-phase' })
+  const hidden = store.create(randomUUID(), { ...run.input, localOnly: true })
+  store.revise(run.id, { state: 'failed', phase: 'done' })
+  const delta = await mobile(path)
+  assert.deepEqual(
+    delta.replay.map((e: { state: string }) => e.state),
+    ['running', 'failed'],
+  )
+  assert.doesNotMatch(JSON.stringify(delta.replay), /secret-phase|globalId|seq|attemptId|internal task/)
+  assert.ok(!JSON.stringify(delta).includes(hidden.id))
+  assert.equal((await mobile('events?after=' + delta.cursor)).replay, undefined)
+  assert.equal((await (await pair()).mobile(path)).replay, undefined)
+  assert.equal((await request('events?after=123', headers)).statusCode, 403)
+  assert.equal((await api('runs/snapshot')).cursor, store.eventHighWater())
+  await api('remote/run', { id: run.id, shared: false })
+  await api('remote/run', { id: run.id, shared: true })
+  assert.equal((await mobile(path)).replay, undefined)
+  const messages = notificationBodies(start, delta, origin)
+  assert.deepEqual(
+    messages.map((m) => JSON.parse(m).status),
+    ['failed'],
+  )
+  assert.deepEqual(Object.keys(JSON.parse(messages[0])).sort(), ['link', 'status', 'title'])
+  assert.ok(!messages[0].includes(run.id))
+  assert.deepEqual(notificationBodies(delta, delta, origin), [])
+})
+test('DEV-30 · outbound notifications accept only configured HTTPS hosts and public A records', () => {
+  for (const url of [
+    undefined,
+    'http://example.org/x',
+    'https://user@example.org/x',
+    'https://127.0.0.1/',
+    'https://[::1]/',
+    'https://box.local/',
+    'https://example.org:8443/x',
+  ])
+    assert.equal(notifyTarget(url), undefined)
+  assert.equal(notifyTarget('https://hooks.example.org/x')?.hostname, 'hooks.example.org')
+  for (const ip of [
+    '127.0.0.1',
+    '169.254.169.254',
+    '10.0.1.3',
+    '192.168.0.1',
+    '::1',
+    '100.64.4.1',
+    '224.2.0.1',
+  ])
+    assert.equal(publicAddress(ip), false)
+  assert.equal(publicAddress('1.1.1.1'), true)
 })
 
 test('V102 active subscriber gets scope replacement without hidden rows or replay and closes on revocation', async (t) => {

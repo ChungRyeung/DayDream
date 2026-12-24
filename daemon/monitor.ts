@@ -62,9 +62,20 @@ export function monitor(root: string, paths: string[]) {
       const meta = lstatSync(git, { throwIfNoEntry: false })
       if (meta) {
         if (!meta.isDirectory()) throw new Error('UNSUPPORTED_WORKTREE')
-        listen(git, false, (_, name) => ['head', 'index', 'packed-refs', 'refs'].includes(name))
         const refs = join(git, 'refs')
-        const present = lstatSync(refs, { throwIfNoEntry: false })
+        const present = lstatSync(refs, { throwIfNoEntry: false, bigint: true })
+        listen(git, false, (event, name) => {
+          if (name !== 'refs') return ['head', 'index', 'packed-refs'].includes(name)
+          // Windows can deliver a delayed directory timestamp change when
+          // the refs watcher opens. Its children are watched separately.
+          if (event === 'rename' || !present || !present.ino) return true
+          try {
+            const current = lstatSync(refs, { bigint: true })
+            return !current.isDirectory() || current.dev !== present.dev || current.ino !== present.ino
+          } catch {
+            return true
+          }
+        })
         if (present) {
           if (!present.isDirectory()) throw new Error('UNSAFE_PATH')
           listen(refs, true, () => true)

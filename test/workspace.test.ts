@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, link, writeFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { preview, snapshot, propose, collectPatch } from '../daemon/workspace.ts'
+import { preview, snapshot, propose, collectPatch, selectedGitDiff } from '../daemon/workspace.ts'
 import { repositoryIdentity } from '../daemon/merge.ts'
 
 async function fixture(t: TestContext) {
@@ -71,6 +71,23 @@ test('current produces an applicable UTF-8 patch without changing the source', a
   await assert.rejects(snapshot({ ...input, attemptDir, expectedHash: info.baseHash }), /EEXIST/)
 })
 
+test('V21 · PC diff isolates the selected Git layers and preserves the index', async (t) => {
+  const { repo, file, input, attemptDir } = await fixture(t)
+  git(repo, ['init', '-q', '--template='])
+  git(repo, ['add', '.'])
+  git(repo, ['commit', '-qm', 'base'])
+  await writeFile(file, 'stage\n')
+  git(repo, ['add', '.'])
+  const index = await readFile(join(repo, '.git', 'index'))
+  await writeFile(file, 'disk\n')
+  const get = (mode: string) => selectedGitDiff(input, mode, attemptDir)
+  assert.match((await get('staged')).patch, /\+stage/)
+  assert.match((await get('unstaged')).patch, /-stage\n\+disk/)
+  assert.match((await get('all')).patch, /-const round[\s\S]*\+disk/)
+  await assert.rejects(get('../'), /INVALID_INPUT/)
+  assert.deepEqual(await readFile(join(repo, '.git', 'index')), index)
+  assert.deepEqual(await readdir(attemptDir), [])
+})
 test('commit, index and disk stay separate for a selected Git subfolder', async (t) => {
   const { repo, dir, file, text, input, path, attemptDir, root } = await fixture(t)
   git(repo, ['init', '-q', '--template='])

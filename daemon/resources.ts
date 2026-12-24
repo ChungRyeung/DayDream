@@ -1,3 +1,4 @@
+import {pinnedHook,hookSkipped} from './hook-drift.ts'
 // DEV-14. Inventory and selection are read-only. Only a selected, approved
 // host check can run. Native configuration is evidence of definition, not use.
 import { constants } from 'node:fs'
@@ -9,9 +10,9 @@ import { hashBody, sha } from '../shared/local.ts'
 import { approvedPath, checkedDirectory, textFile } from './workspace.ts'
 import { prepareRunner, runManaged } from './runner.ts'
 import type { Store } from './store.ts'
-import { mergeManaged, type DefinitionCopy } from './skills-catalog.ts'
+import { mergeManaged, skillRoots, skillScope, type DefinitionCopy } from './skills-catalog.ts'
 
-type Location = { root: string; scope: 'user' | 'project' | 'managed'; provider: string; path: string }
+type Location = { root: string; scope: 'user' | 'project' | 'managed'; provider: string; path: string; custom?:string }
 type Reference = { path: string; bytes: number; hash: string; includeInPrompt: boolean }
 type Resource = {
   id: string
@@ -50,7 +51,7 @@ type Inventory = Scan & { content: Map<string, string>; origins: Map<string, str
 
 const key = (value: string) => value.normalize('NFC').toLowerCase()
 const source = (loc: Location) =>
-  (loc.scope === 'user' ? '~/' : loc.scope === 'managed' ? 'managed/' : './') + loc.path
+  (loc.custom ? 'custom/'+loc.custom+'/' : loc.scope === 'user' ? '~/' : loc.scope === 'managed' ? 'managed/' : './') + loc.path
 const identity = (kind: string, loc: Location, index = 0) =>
   kind + '-' + hashBody([hostname(), loc, index]).slice(0, 24)
 const issue = (error: unknown) => (error instanceof Problem ? error.message : 'RESOURCE_UNAVAILABLE')
@@ -167,6 +168,11 @@ function header(doc: string) {
     return values
   }
   const name = safeLabel(get('name'))
+  const declared=(...fields:string[])=>{
+    const names=[...new Set(fields.flatMap(list))]
+    check(names.length<=64,'RESOURCE_LIMIT')
+    return names
+  }
   const description = clean(get('description')).slice(0, 512)
   const body = doc.slice(split[0].length).trim()
   check(name && description && body, 'SKILL_HEADER_REQUIRED')
@@ -176,9 +182,9 @@ function header(doc: string) {
     body,
     version: safeLabel(get('version'), 'unknown'),
     models: list('models').concat(list('model')),
-    permissions: list('permissions'),
-    tools: list('allowed-tools').concat(list('tools')),
-    mcp: list('mcp'),
+    permissions: declared('permissions','required-permissions'),
+    tools: declared('allowed-tools','tools','required-tools'),
+    mcp: declared('mcp','mcp-servers','required-mcp'),
     providers: list('providers'),
   }
 }
@@ -256,7 +262,7 @@ async function skillsIn(scan: Inventory, loc: Location, target: string) {
     if (!item.isDirectory() && !item.isSymbolicLink()) continue
     let path: string
     try {
-      path = loc.path + '/' + safePath(item.name)
+      path = (loc.path ? loc.path + '/' : '') + safePath(item.name)
     } catch {
       scan.warnings.push(source(loc) + ' RESOURCE_UNSAFE_PATH')
       continue
@@ -421,7 +427,7 @@ async function hooksIn(scan: Inventory, loc: Location, target: string, project: 
       if (host) {
         check(!dirIssue, dirIssue)
         check(
-          event === 'beforeModel' &&
+          ['sessionOpen','beforeModel','afterModel','beforeCheck','afterCheck'].includes(event) &&
             item.name === name &&
             name.trim() !== '' &&
             typeof item.script === 'string' &&
@@ -502,11 +508,11 @@ export async function readSkillFolder(dir: string): Promise<DefinitionCopy> {
   check(info.compatibility !== 'blocked', info.issues[0] ?? 'SKILL_UNAVAILABLE')
   return { root, info, instructions: scan.content.get(info.id)! }
 }
-export async function nativeSkills(dir: string) {
-  const { skills, origins, warnings } = await inventory(dir, '')
+export async function nativeSkills(dir: string, store?: Store) {
+  const { skills, origins, warnings } = await inventory(dir, '',false,store,false)
   return { skills, origins, warnings }
 }
-async function inventory(dir: string, target: string, hostsOnly = false, store?: Store) {
+async function inventory(dir: string, target: string, hostsOnly = false, store?: Store, managed=true) {
   const project = await checkedDirectory(dir)
   const scan = emptyScan()
   const attempt = async (loc: Location, read: () => Promise<void>) => {
@@ -567,7 +573,31 @@ async function inventory(dir: string, target: string, hostsOnly = false, store?:
     await attempt({ root: project, scope: 'project', path: '.git/hooks', provider: 'git' }, () =>
       gitHooks(scan, project, target),
     )
-    if (store) mergeManaged(store, project, target, scan)
+    if (store) {
+      const scope=skillScope(project)
+      const roots=skillRoots(store,scope)
+      for(const item of roots.items) {
+        const loc:Location={root:item.path,scope:'project',provider:'shared',path:'',custom:item.id}
+        await attempt(loc,async()=>{
+          const root=await checkedDirectory(item.path)
+          check(skillScope(root)===item.identity,'SKILL_ROOT_CHANGED')
+          const extra=emptyScan()
+          await skillsIn(extra,loc,target)
+          check(skillScope(await checkedDirectory(root))===item.identity,'SKILL_ROOT_CHANGED')
+          check(scan.skills.length+extra.skills.length<=256,'RESOURCE_LIMIT')
+          for(const info of extra.skills) {
+            const origin=extra.origins.get(info.id)!
+            if([...scan.origins.values()].some(old=>!relative(old,origin)))continue
+            scan.origins.set(info.id,origin)
+            scan.skills.push(info)
+            if(extra.content.has(info.id))scan.content.set(info.id,extra.content.get(info.id)!)
+          }
+          scan.warnings.push(...extra.warnings)
+        })
+      }
+      check(scope===skillScope(project)&&roots.revision===skillRoots(store,scope).revision,'SKILL_ROOT_CHANGED')
+      if(managed)mergeManaged(store, project, target, scan)
+    }
     const names = new Set<string>()
     const duplicates = new Set<string>()
     for (const { name } of scan.skills) {
@@ -625,7 +655,8 @@ export async function resolveResources(
     }
   const scan = await inventory(dir, provider, false, store)
   const skills = selected(scan.skills, skillIds, 'SKILL')
-  const hooks = selected(scan.hooks, hookIds, 'HOOK')
+  const hooks:HookInfo[]=[]
+  for(const h of selected(scan.hooks,hookIds,'HOOK'))hooks.push(await pinnedHook(dir,h))
   check(
     skills.every((item) => item.compatibility !== 'blocked'),
     'SKILL_UNAVAILABLE',
@@ -674,10 +705,12 @@ export async function invokeHook(
   const cwd = await mkdtemp(join(tmpdir(), 'ac-hook-'))
   try {
     const { hooks } = await inventory(dir, hook.target, true)
-    const current = hooks.find((item) => item.id === hook.id)
+    const found = hooks.find((item) => item.id === hook.id)
+    const current = found && await pinnedHook(dir,found)
     check(current?.executable && current.fingerprint === hook.fingerprint, 'HOOK_CHANGED')
     signal.throwIfAborted()
     validateGrant?.()
+    if(hookSkipped(hook))return {status:'disabled',durationMs:0}
     const started = Date.now()
     const { name, event, target: provider } = current
     const result = await runManaged(

@@ -1,6 +1,5 @@
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -9,6 +8,7 @@ import { Store } from '../daemon/store.ts'
 import { Engine } from '../daemon/engine.ts'
 import { active, version, port } from '../shared/contracts.ts'
 import { template } from '../web/graph.js'
+import { checkCommand } from '../daemon/checks.ts'
 
 const model = 'gemma4:12b'
 const provider = 'ollama'
@@ -20,7 +20,9 @@ checked(port === 8768 && process.env.AC_LOCAL_LIVE_PROOF === model, 'LOCAL_OPT_I
 await mkdir(join(import.meta.dirname, '../.tmp'), { recursive: true })
 const start = Date.now(),
   deadline = start + 152000
-const root = await mkdtemp(join(tmpdir(), 'gemma-live-'))
+const parent=join(import.meta.dirname,'..','.tmp')
+checked((await lstat(parent)).isDirectory() && (await realpath(parent)).toLowerCase()===parent.toLowerCase(),'UNSAFE_TEST_DIR')
+const root = await mkdtemp(join(parent, 'gemma-live-'))
 const [dir, home, registry] = ['두 배 계산기', 'profile', 'owners'].map((k) => join(root, k))
 for (const d of [dir, home, registry]) await mkdir(d)
 const file = 'double.mjs',
@@ -98,7 +100,7 @@ function capture(v) {
     bytes: e.bytes,
   }))
   const r = current()
-  result.roles = ['plan', 'fix'].map((id) => {
+  result.roles = ['plan', 'fix','review'].map((id) => {
     const x = r.team.roles[id]
     return {
       id,
@@ -156,6 +158,8 @@ try {
   checked(first.console.armed.includes('fix') !== switching, 'MISSING_CLI_SELECTION')
   await page.locator('[data-act=studio]:visible').first().click()
   await page.locator('[data-studio=participate]').click()
+  await shot('start')
+  await page.locator('body.dd-split #canvas:not([inert]) .cv-node[data-node=fix]').waitFor()
   const card = page.locator('[data-part-role=fix]')
   const part = (name) => card.locator('[data-part-action=' + name + ']')
   const click = async (name) => part(name).click({ timeout: 20000 })
@@ -221,7 +225,13 @@ try {
       .textContent.replace(/\s|\.\.\./g, '')
       .includes('summaryinEnglish.'),
   )
+  const staged=await live()
+  checked(!staged.events.some(x=>x.kind==='send' && x.attempt===bound.attempt), 'PREMATURE_DELIVERY')
+  await shot('placed')
   await page.keyboard.press('Enter')
+  const submitted=await until(v=>v.events.some(x=>x.kind==='send'&&x.attempt===bound.attempt))
+  checked(submitted.events.filter(x=>x.kind==='send'&&x.attempt===bound.attempt).length===1,'DUPLICATE_SUBMIT')
+  result.submissionTracked=true
   await page.waitForFunction(
     () => {
       const t = document
@@ -234,6 +244,20 @@ try {
   )
   await page.waitForTimeout(400)
   await shot('cli')
+  if(switching){
+    page.once('dialog',dialog=>dialog.accept())
+    await click('keepRole')
+    await part('rejoin').waitFor()
+    await page.reload()
+    await click('rejoin')
+    await card.locator('[data-part-action=adopt]:enabled').waitFor()
+    checked(await card.getAttribute('data-call')===bound.call,'REATTACHED_WRONG_TURN')
+    checked(await part('place').count()===0,'REATTACHED_LOST_SUBMISSION')
+    await page.waitForFunction(()=>document.querySelector('[data-part-role=fix] .xterm-rows')
+      ?.textContent.replace(/\s|\.\.\./g,'').split('summaryinEnglish.')[1]?.includes('>>>'))
+    result.resumedAfterRefresh=true
+    await shot('rejoined')
+  }
   // Only in this local-only disposable test, mimic selecting the visible Gemma answer.
   const displayed = (await screen.textContent()).replace(/\u00a0/g, ' ')
   const raw = displayed.replaceAll('... ', '').split('summary in English.').at(-1).split('>>>')[0].trim()
@@ -262,6 +286,62 @@ try {
     'MISSED_APPROVAL_GATE',
   )
   checked(!errors.length, 'PAGE_ERROR')
+  // Disposable, fixed arithmetic fixture only. Do not accept arbitrary commands,
+  // paths, provider changes or any model-written test, even in this opt-in mode.
+  if(process.argv[2]==='--complete-local-fixture'){
+    const proposed=asset.edits[0].content
+    checked(/^export +const +double *= *x *=> *x *\* *2 *;?\r?\n?$/.test(proposed),'UNEXPECTED_CODE')
+    const allowed=new Set()
+    while(Date.now()<deadline){
+      const r=current()
+      if(r.state==='waiting_approval')break
+      checked(active.includes(r.state),r.reason||'CHECK_OR_REVIEW_FAILED')
+      if(r.state==='waiting_tool_approval' && !allowed.has(r.tool.id)){
+        const command=r.tool.stage==='review'?['Send final files for review','ollama']:checkCommand([suite])
+        checked(r.input.dir===dir && r.input.localOnly && r.tool.binding && allowed.size<5 &&
+          Object.values(r.team.roles).every(x=>x.provider===provider && x.model===model) &&
+          JSON.stringify(command)===JSON.stringify(r.tool.command) &&
+          await readFile(join(dir,suite),'utf8')===original && await readFile(join(dir,file),'utf8')===before,
+          'UNEXPECTED_TOOL')
+        allowed.add(r.tool.id)
+        await api('tool-requests/'+r.tool.id+'/decision',{
+          decision:'allow_once',stateVersion:r.stateVersion,fingerprint:r.tool.fingerprint,acceptedChanges:r.tool.binding
+        })
+        result.fixtureDecisions=allowed.size
+      }
+      await wait(200)
+    }
+    const r=current()
+    checked(r.state==='waiting_approval'&&r.team.roles.review.verdict==='approved','REVIEW_NOT_APPROVED')
+    capture(await live())
+    await page.locator('[data-studio=focus]').filter({hasText:'변경 검토'}).waitFor()
+    await shot('approval')
+    const action=key=>page.locator('[data-act="'+key+'"]:visible').first()
+    const submit=async()=>{
+      await action('submit').click()
+      await page.locator('#modal').waitFor({state:'hidden',timeout:25000})
+      await page.waitForFunction(()=>!document.body.hasAttribute('aria-busy'))
+    }
+    await page.locator('[data-studio=focus]').click()
+    await action('approve').click()
+    await page.locator('#apply').check()
+    await page.locator('#post-test').check()
+    await submit()
+    const receipt=current()
+    checked(receipt.state==='applied','APPLY_FAILED')
+    checked(receipt.postTest==='passed','POST_TEST_FAILED')
+    // The merge preserves the original file's trailing newline.
+    checked(await readFile(join(dir,file),'utf8')===proposed.trimEnd()+'\n','CONTENT_CHANGED')
+    result.appliedAndTested=true
+    await shot('applied')
+    await action('undo').click()
+    await submit()
+    checked(current().state==='undone' && await readFile(join(dir,file),'utf8')===before &&
+      await readFile(join(dir,suite),'utf8')===original,'UNDO_FAILED')
+    result.undone=true
+    result.runState=current().state
+    await shot('undone')
+  }
   result.completed = true
 } catch (e) {
   if (page)
@@ -283,7 +363,7 @@ try {
   result.unchanged =
     (await readFile(join(dir, file), 'utf8')) === before &&
     (await readFile(join(dir, suite), 'utf8')) === original
-  result.noToolDecision = true
+  result.noToolDecision = !result.fixtureDecisions
   result.elapsedMs = Date.now() - start
   engine.close()
   store.close()

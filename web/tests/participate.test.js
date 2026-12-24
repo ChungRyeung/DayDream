@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { activity, participationModel } from '../participate.js'
+import { activity, participationModel, selectedProposal } from '../participate.js'
 import { template } from '../graph.js'
 const graph = template('three-providers', { dir: 'C:/sample' })
 const roles = Object.fromEntries(
@@ -60,6 +60,22 @@ test('stale progress and schedules cannot bind a different execution or single r
   assert.ok(m.every((x) => !x.turn && !x.armed && !x.queued))
   assert.deepEqual(participationModel({ id: 'one' }, live), [])
   assert.deepEqual(participationModel(null, null), [])
+})
+test('a different attempt of the same role cannot expose a previous console or its output',()=>{
+  const newer=structuredClone(run)
+  newer.team.roles.fix.attemptId='new'
+  const older=structuredClone(live)
+  older.console.turns[0].attempt='old'
+  older.events=[{attempt:'old',role:'fix',text:'old reply',from:['fix'],at:new Date().toISOString()}]
+  const fix=participationModel(newer,older).find(x=>x.role.id==='fix')
+  assert.equal(fix.turn,undefined)
+  assert.deepEqual(fix.events,[])
+})
+test('a manual selection with a single complete answer can exclude markup without guessing between proposals',()=>{
+  const p=JSON.stringify({summary:'answer',edits:[]})
+  assert.equal(selectedProposal('answer\n'+p+'\nend'),p)
+  assert.equal(selectedProposal(p+p),p+p)
+  assert.equal(selectedProposal('{"edits":[]}'),'{"edits":[]}')
 })
 test('the managed progress area never trusts a provider or file label as markup', () => {
   const [plan] = participationModel(run, {

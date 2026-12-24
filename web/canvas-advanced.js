@@ -1,42 +1,11 @@
 import { conditionResult } from './graph.js'
+import { impact, replayOrigin, rerunInspector } from './rerun-impact.js'
 import { e, checked, opt, kv, button, fold, json } from './ui.js'
 import { find, ofKind, title, rolesKO, nodeId, joinsKO, repairKO, opKO } from './canvas-model.js'
 
-const canRepeat = new Set([
-  'stopped',
-  'failed',
-  'report_ready',
-  'waiting_selection',
-  'review_blocked',
-  'waiting_approval',
-  'proposal_ready',
-  'rejected',
-  'applied',
-  'undone',
-  'cancelled',
-])
-export const mayRerun = (r) => !r.collected && !r.input?.automation?.botId && canRepeat.has(r.state)
-export const mayAnswer = (r, x) =>
-  mayRerun(r) &&
-  !r.receiptId &&
-  !['rejected', 'cancelled'].includes(r.state) &&
-  x?.state === 'question' &&
-  x.questionId &&
-  Date.parse(x.questionExpiresAt) > Date.now()
-export function replyBody(r, id, memo) {
-  const role = r.team?.roles[id]
-  if (!mayAnswer(r, role)) throw Error('STALE_QUESTION')
-  if (!memo?.trim()) throw Error('답변을 입력하세요.')
-  const { graph, flowId, flowVersion, answers } = r.input
-  return {
-    graph,
-    flowId,
-    version: flowVersion,
-    answers,
-    rerun: { parentId: r.id, from: [id] },
-    reply: { role: id, questionId: role.questionId, stateVersion: r.stateVersion, memo: memo.trim() },
-  }
-}
+import { mayRerun } from './canvas-reply.js'
+export { mayRerun, mayAnswer, replyBody } from './canvas-reply.js'
+
 const cb = (action, text, id = '', glyph = '', style = 'tiny') =>
   button('cv', text, glyph, style, `data-cv="${e(action)}" data-id="${e(id)}"`)
 const aName = (g, id) => title(find(g, id)) + ' · ' + id
@@ -46,31 +15,43 @@ const checkbox = (key, id, label, on = false) =>
 const values = (box, name) => [...box.querySelectorAll('[name="' + name + '"]:checked')].map((el) => el.value)
 const actions = ['Check', 'Condition', 'Retry', 'Human']
 
-export function rerunPanel(graph, parentId, from) {
+export function rerunPanel(graph, parentId, from, inspector='') {
   return `<p>선택한 노드와 그 결과를 쓰는 후속 작업을 다시 계산합니다. 모델이나 지시를 수정한 뒤 실행 검토에서 재사용 범위를 확인하세요.</p>
    ${kv('기준 실행', parentId, true)}
    <div class="cv-checklist">${graph.nodes.map((n) => checkbox('again', n.id, aName(graph, n.id), from.includes(n.id))).join('')}</div>
+   ${inspector}
    <p class="note">새 실행을 만듭니다. 이전 실행의 승인, 적용, 검사 권한은 가져오지 않습니다.</p>`
 }
 export function rerunBanner(s) {
   if (!s.rerun || s.run) return ''
-  return `<div class="cv-inset cv-replay"><span>부분 재실행 · ${e(s.rerun.from.map((id) => title(find(s.graph, id))).join(', '))}</span>
-    ${cb('rerun', '대상 변경') + cb('full-run', '전체 실행으로 전환', '', '', 'plain tiny')}</div>`
+  const base=s.rerunOrigin?.id===s.rerun.parentId?s.rerunOrigin:null
+  const expected=impact(s.graph,base,s.rerun.from)
+  return `<div class="cv-inset cv-replay"><span>부분 재실행 · ${e(s.rerun.from.map((id) => title(find(s.graph, id))).join(', '))} · 영향 예상 ${expected.size}개</span>
+    ${cb('rerun', '대상 변경 · 영향 비교') + cb('full-run', '전체 실행으로 전환', '', '', 'plain tiny')}</div>`
 }
 export function rerunSelection(s, app, start, chosen) {
   const parentId = s.run?.id || s.rerun?.parentId
   if (!parentId || (s.run && !mayRerun(s.run))) throw Error('실행이 끝난 뒤 다시 시도하세요.')
   const from = chosen ? [chosen] : (s.rerun?.from ?? (s.selected ? [s.selected] : []))
-  app.dialog('부분 재실행', rerunPanel(s.graph, parentId, from), '초안에서 편집', () => {
-    const ids = values(app.modal, 'again')
+  const initial=s.graph
+  const base=s.run?replayOrigin(s.run):s.rerunOrigin?.id===parentId?s.rerunOrigin:null
+  const inspector=rerunInspector(initial,base,s.profiles)
+  let read
+  app.dialog('부분 재실행', rerunPanel(s.graph, parentId, from, inspector.html), '초안에서 편집', () => {
+    if(initial!==s.graph || (s.run && (s.run.id!==parentId || s.run.stateVersion!==base?.version || !mayRerun(s.run))))
+      throw Error('실행 상태나 배선이 바뀌었습니다. 다시 선택하세요.')
+    const {working,fields,from:ids}=read()
     if (!ids.length) throw Error('다시 계산할 노드를 선택하세요.')
     app.modal.close()
-    start({ parentId, from: ids })
+    start({ parentId, from: ids },{base,working,fields})
   })
+  read=inspector.connect(app.modal)
 }
 export function replayPlan(s, plan, routing) {
   if (!s.rerun) return ''
   const g = s.graph
+  const basis=s.rerunOrigin?.id===s.rerun.parentId?s.rerunOrigin:undefined
+  const expected=basis && impact(g,basis,s.rerun.from)
   return `<section class="card"><h3>부분 재실행</h3>
     ${kv('기준 실행', s.rerun.parentId, true)}
     ${kv('선택한 노드', list(g, s.rerun.from))}
@@ -82,20 +63,25 @@ export function replayPlan(s, plan, routing) {
       ),
     )}
     ${kv('결과 재사용', list(g, plan.reuse))}
-    ${ofKind(g, 'Check') ? kv('후보 검사', plan.reuseChecks ? '검증한 근거 재사용' : '새로 검사') : ''}
+    ${expected?fold('노드별 예상과 실행 계획 비교',g.nodes.filter(n=>n.kind==='Agent').map(n=>{
+      const disposition=routing.skipped.has(n.id)?'조건 제외':plan.reuse?.includes(n.id)?'재사용':
+        plan.rerun?.includes(n.id)?'다시 요청':'배정 대기'
+      return kv(aName(g,n.id),(expected.get(n.id)?.join(' · ')||'재사용 검토')+' → '+disposition)
+    }).join(''),true):''}
+    ${ofKind(g, 'Check') ? kv('후보 검사', plan.reusedCandidateIds?.length ? '근거 재사용 · '+plan.reusedCandidateIds.join(', ') : plan.reuseChecks ? '검증한 근거 재사용' : '새로 검사') : ''}
     <p class="note">선행 결과는 새 작업본에서 검증합니다. 승인, 적용 권한은 다시 확인합니다.</p></section>`
 }
 export function questions(graph) {
-  return graph.nodes.filter((n) => n.kind === 'Human')
+  return graph.nodes.filter((n) => n.kind === 'Human'&&!n.config.duringRun)
 }
-export function questionsMarkup(graph) {
+export function questionsMarkup(graph, pending) {
   return `<p>답변에 따라 실행할 분기와 에이전트 입력이 달라집니다. 비밀이나 인증 정보는 입력하지 마세요.</p>
-    ${questions(graph)
+    ${(pending?graph.nodes.filter(n=>n.id===pending&&n.kind==='Human'):questions(graph))
       .map((n) => {
         const c = n.config
         const recipients = graph.edges.filter((l) => l.from === n.id + '.answer').map((l) => nodeId(l.to))
         return `<section class="card"><label><b>${e(c.question)}</b>
-       ${c.choices?.length ? `<select data-answer="${e(n.id)}" required>${opt('', '선택하세요', '', true)}${c.choices.map((x) => opt(x, x)).join('')}</select>` : `<textarea data-answer="${e(n.id)}" maxlength="2048" rows="3" required></textarea>`}
+       ${c.choices?.length ? `<select data-answer="${e(n.id)}" required>${opt('', '선택하세요', '', true)}${c.choices.map((x) => opt(x, x)).join('')}</select>` : `<textarea data-answer="${e(n.id)}" maxlength="${pending?1024:2048}" rows="3" required></textarea>`}
        </label>${kv('답변을 받는 노드', list(graph, recipients))}</section>`
       })
       .join('')}
@@ -138,7 +124,7 @@ export function controlSummary(g, answers, routing) {
     .map(({ id, kind, config: c }) => {
       switch (kind) {
         case 'Human':
-          return kv(c.question, answers?.[id])
+          return kv(c.question, answers?.[id]??(c.duringRun?'실행 중 답변 대기':''))
         case 'Condition':
           return kv(aName(g, id), [opKO[c.op], c.value].filter(Boolean).join(' · '))
         case 'Retry':
@@ -152,7 +138,9 @@ export function controlSummary(g, answers, routing) {
             (c.redGreen
               ? kv('실패 재현', c.testId) +
                 kv('검증할 단언', c.assertion, true) +
-                kv('기대값', c.expected, true)
+                kv('기대값', c.expected, true) +
+                (c.testModule ? kv('신규 테스트 모듈', c.testModule, true) : '') +
+                (c.proofRows ? kv('파일별 회귀 조건', c.proofRows, true) : '')
               : '')
           )
         default:
@@ -175,7 +163,7 @@ export function attemptEvidence(r, n) {
 }
 
 function memoryText(m) {
-  return `<p>${e(m.text)}</p>${kv('근거', m.source)}${kv('대상', m.roles.map((k) => rolesKO[k]).join(', '))}${kv('만료', new Date(m.expiresAt).toLocaleString('ko-KR'))}`
+  return `<p>${e(m.text)}</p>${kv('근거', m.source)}${m.evidence?kv('원문',m.evidence.path+' · '+m.evidence.from+'–'+m.evidence.to+'행 · '+m.evidence.fileHash.slice(0,12)+(m.evidence.session?' · 세션 연동':'')):''}${kv('대상', m.roles.map((k) => rolesKO[k]).join(', '))}${kv('만료', new Date(m.expiresAt).toLocaleString('ko-KR'))}`
 }
 export function memoryList(items, chosen) {
   return `<p>이 설정에 연결된 모든 담당자에게 선택한 기억의 사용 권한이 있어야 합니다. 허용 역할이 다르면 설정 노드를 나누세요.</p>
@@ -188,6 +176,12 @@ export function memoryNew() {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
   return `<label>기억할 프로젝트 규칙<textarea id="cv-memo-text" maxlength="2048" rows="3" autofocus></textarea></label>
   <label>근거<input id="cv-memo-source" maxlength="512" placeholder="예) CONTRIBUTING.md 12행"></label>
+  <details><summary>파일·원문과 연결하기</summary>
+  <label>프로젝트 상대 경로<input id="cv-memo-file" maxlength="512" placeholder="CONTRIBUTING.md"></label>
+  <label>시작 줄<input id="cv-memo-from" type="number" min="1" value="1"></label>
+  <label>끝 줄<input id="cv-memo-to" type="number" min="1" value="1"></label>
+  <label>근거를 제공한 DayDream 세션 ID · 선택<input id="cv-memo-session" maxlength="36"></label>
+  <p>최대 512줄입니다. 연결한 파일을 받는 역할에만 사용합니다. 파일 내용이나 원문 세션의 접근 권한이 바뀌면 새로 등록하세요.</p></details>
   <div class="row wrap"><b>허용 역할</b>${Object.entries(rolesKO)
     .map(([k, v]) => checkbox('memo-role', k, v))
     .join('')}</div>
@@ -207,7 +201,7 @@ export function memoryManager(s, app, commit) {
     const { items } = await post('/flows/memory/list', { dir })
     valid().items = items
     dialog('프로젝트 기억', memoryList(items, chosen), '선택 저장', () => {
-      const ids = values(modal, 'memories')
+      const ids = values(modal, 'memories').filter(id=>items.some(m=>m.id===id&&!m.unavailable))
       if (ids.length > 16) throw Error('기억은 한 노드에 최대 16개까지 선택할 수 있습니다.')
       valid()
       commit(
@@ -246,7 +240,12 @@ export function memoryManager(s, app, commit) {
           roles = values(modal, 'memo-role')
         if (!text || !source || !roles.length || !(until.getTime() > Date.now()))
           throw Error('내용, 근거, 허용 역할과 미래의 만료 시각이 필요합니다.')
+        const path=modal.querySelector('#cv-memo-file').value.trim()
+        const sessionId=modal.querySelector('#cv-memo-session').value.trim()
+        if(sessionId&&!path)throw Error('근거 파일을 지정하세요.')
         const item = await post('/flows/memory/pin', {
+          link:path?{path,from:Number(modal.querySelector('#cv-memo-from').value),
+            to:Number(modal.querySelector('#cv-memo-to').value),session:sessionId||undefined}:undefined,
           dir,
           text,
           source,

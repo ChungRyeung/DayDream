@@ -187,11 +187,13 @@ test('scheduling is guarded by live access, role attempt, revision and queue sta
 test('a workflow PTY accepts only its bound role and owner, stages exactly once, then requires user Enter and validated JSON', async (t) => {
   const { begin, connect, api, writes, tty, procs, access } = await fixture(t)
   let checks = 0
+  let submissions = 0
   const { target, attach, answer } = begin(
     request({
       beforeSend: async () => {
         checks++
       },
+      onTerminalSubmit:()=>{submissions++},
     }),
   )
   for (const field of [{ call: randomUUID() }, { attempt: randomUUID() }, { role: 'other' }]) {
@@ -222,10 +224,23 @@ test('a workflow PTY accepts only its bound role and owner, stages exactly once,
   await api('place', h)
   await api('place', h, 409)
   assert.equal(checks, 1)
+  assert.equal(submissions,0)
+  assert.equal(tty.snapshot(true).turns[0].submitted,false)
   assert.equal(Buffer.concat(writes).toString(), text)
   const val = { ...h, text: JSON.stringify(result) }
   await api('adopt', val, 409)
+  access.control=false
+  await api('input', { ...h, data: '\r', sequence: 1 },403)
+  access.control=true
+  access.profile=false
+  await api('input', { ...h, data: '\r', sequence: 1 },409)
+  access.profile=true
+  assert.equal(submissions,0)
   await api('input', { ...h, data: '\r', sequence: 1 })
+  await api('input', { ...h, data: '\r', sequence: 1 })
+  assert.equal(checks,2)
+  assert.equal(submissions,1)
+  assert.equal(tty.snapshot(true).turns[0].submitted,true)
   await api('adopt', { ...h, text: val.text.replace('f.ts', 'suite.ts') }, 400)
   assert.equal(tty.snapshot(true).turns.length, 1)
   access.profile = false

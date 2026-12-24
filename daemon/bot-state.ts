@@ -1,3 +1,4 @@
+import { protectedWorkRoot } from './attempt-space.ts'
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { relative, isAbsolute } from 'node:path'
@@ -48,10 +49,14 @@ export const iso = (at = Date.now()) => new Date(at).toISOString()
 export type Question = {
   text: string
   choices: string[]
+  guidance?: { blocked: string; impacts: string[] }
   node?: string
   deadline?: string
   decisionId?: string
   device?: string
+}
+export function reopenQuestion(q:Question):Question {
+  return {text:q.text,choices:q.choices,node:q.node,guidance:q.guidance}
 }
 export type Item = {
   id: string
@@ -76,6 +81,7 @@ export type Item = {
   generation: number
   type: 'task' | 'chat' | 'flow' | 'memory'
   proposal?: string
+  proposalThroughSeq?: number
   conversationIds?: string[]
   filesVersion?: number
   event?: BotEvent
@@ -91,7 +97,11 @@ export type Config = {
   version?: number
   timeZone: string
   dailyLimit: number
-  precheck: 'always' | 'changed' | 'tests'
+  precheck: 'always' | 'changed' | 'tests' | 'failed_tests' | 'registered'
+  condition?:string
+  dailyCalls?:number
+  wonPerHour?:number
+  eventType?: BotEvent['eventType']
   cron?: string
   minutes?: number
   repo?: string
@@ -110,6 +120,10 @@ export type Entry = {
   reason?: string
   event?: BotEvent
   replayOf?: string
+  reservedCalls?:number
+  startedAt?:string
+  elapsedMs?:number
+  wonPerHour?:number
   launchKey?: string
   definition?: number
 }
@@ -127,6 +141,7 @@ export type Rule = {
   nextAt: number
   day: string
   count: number
+  reservedCalls?:number
   logs: Entry[]
   reason?: string
   lastRun?: string
@@ -184,6 +199,7 @@ export function newItem(
   }
 }
 export function projectPin(path: string) {
+  ensure(!protectedWorkRoot(path),'BOT_PROJECT_PRIVATE',403)
   const st = lstatSync(path, { bigint: true })
   ensure(st.isDirectory() && !st.isSymbolicLink(), 'BOT_PROJECT_CHANGED')
   return hashBody([path, st.dev.toString(), st.ino.toString(), st.birthtimeNs.toString()])
@@ -191,6 +207,7 @@ export function projectPin(path: string) {
 export async function projectRoot(home: string, path: string) {
   ensure(isAbsolute(path), 'BOT_PROJECT_REQUIRED', 400)
   const root = await checkedDirectory(path)
+  ensure(!protectedWorkRoot(root),'BOT_PROJECT_PRIVATE',403)
   for (const rel of [
     relative(home, root),
     relative(root, home),
@@ -230,6 +247,23 @@ export const busy = (r: Run) =>
   ['applying', 'waiting_selection', 'waiting_approval', 'reject_pending', 'recovery_required'].includes(
     r.state,
   )
+// Keep the queue entry, identifiers and report. Only suppress a routine
+// read-only completion when there is positive evidence of no new findings.
+export function quietReport(r:Run){
+  if(!r.input.automation?.checkup||!r.input.automation.botId||r.input.scope!=='read_only'||
+    r.state!=='report_ready'||r.question||r.reason||!r.team)return false
+  const roles=Object.values(r.team.roles).filter(x=>x.reason!=='BRANCH_NOT_SELECTED')
+  if(!roles.length || roles.some(x=>x.state!=='completed'||x.question||x.reason))return false
+  const reports=r.team.reviews
+  if(reports.some(x=>x.findings.length||x.verdict!=='approved'||x.reason))return false
+  if(reports.length&&roles.every(x=>x.nodeRole==='review'&&reports.some(v=>v.roleId===x.id)))return true
+  return !!r.summary&&hashBody(r.summary.trim().replace(/\s+/g,' '))===r.input.automation.previousReport
+}
+export function visibleItem(s:Store,i:Item){
+  if(!i.runId||i.question||i.pending||i.answer||i.proposal)return true
+  const run=s.get(i.runId)
+  return !quietReport(run)
+}
 export function itemState(s: Store, i: Item) {
   if (!i.runId || i.status === 'done') return i.status
   const r = s.get(i.runId)

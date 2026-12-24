@@ -20,7 +20,7 @@ export function decision(run: Run, roles: Record<string, AgentRole>, id: string,
     port === 'request'
       ? run.input.goal
       : port === 'answer'
-        ? run.input.answers?.[source]
+        ? (run.input.answers?.[source] ?? run.team?.human?.[source]?.answer)
         : port === 'checks'
           ? check?.status
           : prev?.state === 'completed'

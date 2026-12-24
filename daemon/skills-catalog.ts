@@ -8,6 +8,10 @@ import type { Store } from './store.ts'
 
 export type DefinitionCopy = { root: string; info: SkillInfo; instructions: string }
 export type SkillLink = { provider: string; instruction: string }
+export type SkillRoot = {path:string;identity:string;id:string}
+export type SkillRoots = {revision:number;items:SkillRoot[]}
+export const skillRoots=(store:Store,scope:string):SkillRoots=>
+  store.find<SkillRoots>('skill-search-roots',scope)??{revision:0,items:[]}
 export type SkillRelease = {
   id: string
   revision: number

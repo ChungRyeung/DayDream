@@ -1,4 +1,10 @@
+import {guardOrigin} from './origin.ts'
+import { attemptRoot } from './attempt-space.ts'
 import { validateCanvasDecision } from './flow-guard.ts'
+import { lifecyclePin } from './lifecycle.ts'
+import { assertProjectAttempt } from './project-policy.ts'
+import { requiresLocalInference } from './provider-policy.ts'
+import { assertProjectEnvironment } from './checks.ts'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
@@ -15,9 +21,10 @@ import {
 import { readDisk, preflight, type DiskFile } from './effects.ts'
 import { repositoryIdentity, mergeTrees } from './merge.ts'
 import { assessment, suiteHash, erasedAssertion } from './verify.ts'
-import { checkSlot, compareChecks, checkPolicy } from './checks.ts'
+import { checkSlot, compareChecks, checkPolicy, requireCheckBoundary } from './checks.ts'
 import { approvedPath, changedPaths, type TextFile } from './workspace.ts'
 import { lockSelected } from './dependencies.ts'
+import { testRunner, workspaceTests } from '../web/graph.js'
 import type { Store } from './store.ts'
 
 export type Trees = { base: TextFile[]; candidate: TextFile[]; baseHash: string; candidateHash: string }
@@ -51,6 +58,9 @@ export function checkedMoves(input: RunInput, changed: string[]) {
   })
 }
 export const sensitivePath = (p: string) =>
+  /(^|\/)(?:daydream\.check\.json|requirements(?:[_.-][^/]*)?\.txt|constraints(?:[_.-][^/]*)?\.txt|Pipfile|\.python-version|pnpm-workspace\.ya?ml|Cargo\.toml|go\.mod|go\.sum|deno\.jsonc?|setup\.py|MANIFEST\.in|\.yarnrc\.yml)$/i.test(p) ||
+  testRunner(p) === 'pytest' ||
+  /(^|\/)(conftest\.py|pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg)$/i.test(p) ||
   /(^|\/)(tests?|__tests__|__snapshots__|fixtures?|__fixtures__|scripts?)\//i.test(p) ||
   /(^|\/)(?:.*\.snap|(?:tsconfig|jsconfig)(?:\.[^.]+)?\.json|(?:test|setup|install|postinstall|preinstall|prepare|jest\.setup)\.[cm]?[jt]s|\.mocharc(?:\..*)?|\.yarnrc(?:\..*)?|\.nvmrc|\.node-version)$/i.test(
     p,
@@ -59,7 +69,7 @@ export const sensitivePath = (p: string) =>
     p,
   )
 export const policy = () =>
-  hashBody([version, process.execPath, process.version, checkPolicy([]), 'pc-node-test-v2'])
+  hashBody([version, process.execPath, process.version, checkPolicy([]), 'pc-node-test-v2', ...lifecyclePin()])
 export const sameDisk = (a: DiskFile, b: DiskFile) =>
   a.path === b.path && a.identity === b.identity && a.content === b.content
 export async function inspectDisk(root: string, paths: string[]) {
@@ -90,6 +100,7 @@ export async function checkDisk(root: string, expected: DiskFile[], repository: 
 }
 export type Authorize = (binding: string, patch: string, sensitive: boolean) => Promise<void>
 export function readPrepared(store: Store, r: Run) {
+  if (r.state === 'waiting_approval') assertProjectAttempt(store,r)
   if (r.input.scope !== 'applicable' || !r.review) throw new Problem(403, 'FINAL_UNAVAILABLE')
   const prepared = store.read<Prepared>('final', r.review.reviewHash)
   if (
@@ -122,14 +133,22 @@ export async function prepareReview(
     check: Check,
     patch: string,
   ) => Promise<{ reason?: string; verdictHash: string }>,
+  live?: Pick<import('./live-control.ts').LiveControl,'work'|'wait'|'paused'>,
 ) {
   const { id, input } = run
-  if (input.scope !== 'applicable' || run.question || !run.patchHash || !input.tests.length)
+  await guardOrigin(store,run)
+  assertProjectAttempt(store,run)
+  await assertProjectEnvironment(store,run)
+  const executionMode = requireCheckBoundary(input)
+  const previewOnly=input.scope==='proposal_only'&&input.recipe==='canvas'&&!!input.graph?.stopAt&&
+    !!run.team&&!!teamReview&&input.graph.edges.some(e=>/\.(?:final|finalChecks)$/.test(e.from))
+  if ((input.scope !== 'applicable'&&!previewOnly) || run.question || !run.patchHash || !input.tests.length)
     throw new Problem(403, 'NOT_APPLICABLE')
-  const tests = input.tests.map((p) => p.replaceAll('\\', '/'))
+  const baselineTests = input.tests.map((p) => p.replaceAll('\\', '/'))
+  const tests = input.graph ? workspaceTests(input) : baselineTests
   const targets = input.targets ?? []
   const root = input.dir
-  const work = join(store.dir, 'attempts', run.attemptId, 'r-' + randomUUID().slice(0, 10))
+  const work = join(attemptRoot(store,run.attemptId), 'r-' + randomUUID().slice(0, 10))
   await mkdir(work)
   const trees = store.read<Trees>('trees', id)
   const { base, candidate } = trees
@@ -138,6 +157,9 @@ export async function prepareReview(
   if (repository !== run.repository) throw new Problem(409, 'REPOSITORY_CHANGED')
   const ours = await inspectDisk(root, allPaths)
   const local = strings(ours)
+  if(tests.some(p=>!baselineTests.includes(p)&&
+    (local.some(f=>f.path===p)||!candidate.some(f=>f.path===p))))
+    throw new Problem(409,'TEST_CREATION_CONFLICT')
   const step = (update: Partial<Run>) => {
     signal.throwIfAborted()
     return store.advance(id, update)
@@ -151,7 +173,8 @@ export async function prepareReview(
     reason: undefined,
     decisionHash: undefined,
   })
-  const merged = await mergeTrees(base, local, candidate, join(work, 'merge'))
+  const merge = () => mergeTrees(base, local, candidate, join(work, 'merge'))
+  const merged = await (live ? live.work('workspace.merge',signal,merge) : merge())
   if (!merged.changed.length) throw new Problem(409, 'NO_EFFECT')
   const writeSet = new Set(
     [...input.files, ...(input.create ?? []), ...(input.moves?.map((m) => m.to) ?? [])].map((p) =>
@@ -184,7 +207,8 @@ export async function prepareReview(
     throw new Problem(409, 'ASSERTION_REMOVED')
   }
   const inputs = [base, candidate, local, final]
-  const hashes = inputs.map((f) => suiteHash(f, tests))
+  const suites = [baselineTests, tests, baselineTests, tests]
+  const hashes = inputs.map((f,i) => suiteHash(f, suites[i]))
   const names = ['base', 'candidate', 'ours', 'final']
   const cache = new Map<string, { cases: NonNullable<Check['base']>; from: string }>()
   if (
@@ -203,7 +227,7 @@ export async function prepareReview(
   const localDefinitions = changedPaths(base, local).filter(
     (p) => locked || tests.includes(p) || sensitivePath(p),
   )
-  const sensitive = localDefinitions.length > 0 || merged.changed.some(sensitivePath)
+  const sensitive = tests.length!==baselineTests.length || localDefinitions.length > 0 || merged.changed.some(sensitivePath)
   if (force || hashes.some((h) => !cache.has(h))) {
     const binding = hashBody([generation, repository, hashes, localDefinitions, merged.patch, force])
     const changedDefinitions = localDefinitions
@@ -222,16 +246,18 @@ export async function prepareReview(
     let result = force ? undefined : cache.get(hashes[i])
     if (!result) {
       step({ state: 'preparing', phase: 'checking_' + names[i] })
-      if (suiteHash(files, tests) !== hashes[i]) throw new Problem(409, 'CHECK_INPUT_CHANGED')
-      const cases = await checkSlot(
+      if (suiteHash(files, suites[i]) !== hashes[i]) throw new Problem(409, 'CHECK_INPUT_CHANGED')
+      const inspect = () => checkSlot(
         join(work, 'slot-' + names[i]),
         files,
-        tests,
+        suites[i],
         signal,
         undefined,
-        undefined,
+        executionMode,
         store,
+        hashes[i],
       )
+      const cases = await (live ? live.work('check.final.'+names[i],signal,inspect) : inspect())
       if (!cases?.length) throw new Problem(409, 'INCOMPLETE_REPORT')
       result = { cases, from: names[i] }
       cache.set(hashes[i], result)
@@ -261,7 +287,21 @@ export async function prepareReview(
     teamReview && a.eligible && b.eligible && !missing
       ? await teamReview(final, check, merged.patch)
       : undefined
+  // Grant only in the PC preparation path. The current runner
+  // configuration alone says nothing about where older reports ran.
+  const kind = testRunner(tests[0])
+  const isolatedPcCheck = executionMode === 'isolated' &&
+    (kind === 'pytest' || kind === 'vitest') && !requiresLocalInference() &&
+    !input.automation && !input.localOnly && !sensitive && !existing.length &&
+    !input.remove?.length && !input.create?.length && !input.moves?.length &&
+    merged.changed.every(p=>/\.(?:[mc]?[jt]sx?|py)$/i.test(p) && !tests.includes(p)) &&
+    !looksSecret(merged.patch) && !missing && !verdict?.reason &&
+    candidateCheck.status==='passed' && check.status==='passed' &&
+    results.every(cases=>cases.length && cases.every(t=>t.status==='passed')) &&
+    !run.team?.reviews.some(v=>v.verdict!=='approved')
+    ? kind : undefined
   const evidenceHash = hashBody([
+    isolatedPcCheck,
     verdict?.verdictHash,
     run.team?.selectionHash,
     candidateCheck,
@@ -276,6 +316,27 @@ export async function prepareReview(
   const oursHash = hashBody(ours),
     finalHash = hashBody(final),
     policyHash = policy()
+  if (inputs.some((files, i) => suiteHash(files, suites[i]) !== hashes[i]))
+    throw new Problem(409, 'CHECK_INPUT_CHANGED')
+  if(previewOnly){
+    // Do not persist a Prepared record, issue a review hash, or enter waiting_approval.
+    await checkDisk(root,ours,repository)
+    signal.throwIfAborted()
+    const target=input.graph!.stopAt!
+    const role=store.get(id).team?.roles[target]
+    const reason=missing?'MISSING_TEST':a.reason??b.reason??verdict?.reason??
+      (role&&role.state!=='completed'?(role.reason??'NO_SELECTED_BRANCH'):undefined)
+    const ready=a.eligible&&b.eligible&&!missing&&!!verdict&&(!role||role.state==='completed')
+    store.step(id,{
+      state:ready?'report_ready':'stopped',
+      phase:'graph_report',
+      check,
+      reason:reason??(ready?undefined:'CHECK_FAILED'),
+      summary:'선택 출력 · '+target+' · 최종 검사 '+check.status+' · 승인 및 적용 없음'+
+        (role?.summary?'\n\n'+role.summary:''),
+    })
+    return
+  }
   const selectionHash = hashBody([input, repository, run.attemptId, merged.changed, sha(merged.patch)])
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString()
   const reviewHash = hashBody([
@@ -289,6 +350,7 @@ export async function prepareReview(
     expiresAt,
   ])
   const review: Review = {
+    isolatedPcCheck,
     verdictHash: verdict?.verdictHash,
     generation,
     reviewHash,
@@ -305,7 +367,10 @@ export async function prepareReview(
     policyHash,
     selectionHash,
   }
-  await checkDisk(root, ours, repository)
+  do {
+    if (live) await live.wait('approval',signal)
+    await checkDisk(root, ours, repository)
+  } while (live?.paused)
   signal.throwIfAborted()
   const ready = a.eligible && b.eligible && !missing && !verdict?.reason
   store.tx(() => {

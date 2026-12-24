@@ -3,6 +3,9 @@
 </p>
 
 <h1 align="center">DayDream</h1>
+<p align="center"><a href="docs/workflow-continuity.md">v2.4 후속 개발 · 복구부터 역할 대화와 유료 API까지</a> · <a href="docs/implementation-16.md">이전 16개 항목</a> · <a href="docs/canvas-files.md">캔버스 파일 작업</a> · <a href="docs/review-routing.md">후보와 리뷰</a> · <a href="docs/managed-tools.md">격리 에이전트</a></p>
+<p align="center"><a href="docs/owner-controls.md">PC 협업 제어와 격리 실행</a> · <a href="docs/project-recovery.md">프로젝트 정책과 복구</a> · <a href="docs/local-turns.md">로컬 모델의 도구 사용</a> · <a href="docs/collaboration-controls.md">공통 지시와 위임</a></p>
+<p align="center"><a href="docs/workflow-operations.md">프로젝트 등록 · 로컬 편집 · 실행 중 질문 · 실패 분석과 재설계</a></p>
 <p align="center">Windows에서 여러 AI에게 코딩과 테스트, 리뷰를 나누어 맡기는 개인용 작업 공간</p>
 <p align="center"><a href="#설치">설치</a> · <a href="docs/guide.md">사용 설명서</a> · <a href="SECURITY.md">보안</a> · <a href="LICENSE">개인 비상업적 이용 조건</a></p>
 
@@ -12,10 +15,18 @@
 
 ## 무엇을 할 수 있나요?
 
+- **팀별 후보 비교**와 **두 계획 병합**을 새 캔버스 초안으로 열 수 있습니다. [워크플로우 확장 안내](docs/workflow-extensions.md) · [세션과 인계](docs/session-extensions.md) · [비용 계획](docs/budget.md) · [백업 보관](docs/backup-policy.md)
+- **프로젝트 검색**에서 큰 저장소를 좁혀 보고 작업할 코드와 테스트를 직접 담습니다. [파일 검색·역할별 모델 추천·실행 기록](docs/project-index.md)
 - **캔버스**에서 작업 폴더와 파일을 고르고 계획, 구현, 테스트, 리뷰 노드를 연결합니다. 분기와 반복, 하위 워크플로우를 구성할 수 있습니다.
-- **라이브 스튜디오**에서 역할별 실행과 결과 전달을 확인합니다. PC에서 직접 선택한 역할은 공식 CLI로 열어 추가 지시를 입력하고 결과를 채택할 수 있습니다.
+- **[CLI 분할](docs/live.md)**을 누르면 실행 중인 캔버스와 역할별 CLI를 함께 봅니다. 노드와 터미널을 양방향으로 선택하고, 직접 참여할 역할의 공식 CLI에서 지시를 입력해 결과를 채택할 수 있습니다.
 - **변경 검토**에서 차이와 검사 결과를 확인합니다. 원본에 적용하려면 사용자의 별도 승인이 필요하며 영수증으로 Undo와 복구를 관리합니다.
 - **개인 봇과 모바일 PWA**로 검증된 로컬 모델의 작업을 예약하고 질문과 검토 요청을 처리합니다. 원격 연결은 기본으로 꺼져 있습니다.
+
+**모델 선택**　캔버스 노드의 **모델 찾기**와 새 실행의 **역할 배정 → 연결 확인**에서 기존 로그인과 로컬 모델을 우선합니다. 별도 키와 과금 동의가 있으면 PC 단일 실행과 PC 자문에서 유료 API를 사용할 수 있습니다. 캔버스의 계획·구현·테스트 작성·리뷰에 API를 배정하려면 [유료 역할 설정과 호출별 동의](docs/merge-paid.md)가 추가로 필요합니다. [모델 고르기](docs/guide.md#모델-고르기) · [선택형 API 설정](docs/guide.md#선택형-프론티어-api) · [v2.4 구현 현황](docs/v2.4-gaps.md)
+
+**후속 기능**　[21개 변경 항목과 사용 조건](docs/execution-extensions.md) · [실행 계획과 분기별 재배정](docs/plan-revisions.md) · [파일 작업과 복구](docs/file-operations.md)
+
+**실행 중 참여**　PC 라이브 스튜디오에서 다음 배정을 보류한 뒤 동료에게 질문하고, 답변을 다른 역할에 전달하거나 다음 지시 초안에 반영할 수 있습니다. [실행과 개입](docs/guide.md#라이브-스튜디오) · [Codex 개입과 선택형 API](docs/live.md) · [pytest와 Vitest 격리 설정](docs/validation.md) · [원격 알림과 키 관리](docs/remote-updates.md)
 
 ## 설치
 

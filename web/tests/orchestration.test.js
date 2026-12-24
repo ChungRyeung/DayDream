@@ -180,6 +180,8 @@ function panel() {
       elements.set(id, {
         value: '',
         dataset: {},
+        querySelector: sub => node(id+' '+sub),
+        querySelectorAll: () => [],
         style: {},
         classList: { toggle() {} },
         listeners: {},
@@ -253,6 +255,19 @@ test('a manual draft needs explicit submission, matches the queued role, and use
   controller.update({ run: team('run-b') })
   await flush()
   assert.equal(controller.draft('code', 'test'), false)
+})
+test('the host diagram includes non-agent nodes, and a staged CLI does not animate an unsent handoff',()=>{
+  const run=team()
+  const graph=run.input.graph
+  Object.assign(run.team.roles.fix,{attemptId:'now',state:'running'})
+  run.team.roles.plan.state='completed'
+  const live=snapshot([{...event(1,['plan'],'fix'),attempt:'old'}],
+    {console:{turns:[{role:'fix',attempt:'now',interactive:true,placed:true}]}})
+  const model=flowModel({run,live,allNodes:true})
+  assert.deepEqual(model.roles.map(x=>x.id).sort(),graph.nodes.map(n=>n.id).sort())
+  assert.doesNotMatch(edgeMarkup({run,graph,live}),/cv-pulse/)
+  live.events.push({...event(2,['plan'],'fix'),attempt:'now'})
+  assert.match(edgeMarkup({run,graph,live}),/cv-pulse/)
 })
 
 test('a role claimed mid-draft never redirects the text to another provider', async (t) => {

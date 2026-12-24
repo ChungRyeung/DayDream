@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { resolveRoute, dispatch, diagnostics } from '../daemon/providers.ts'
 import type { ProviderRequest } from '../daemon/provider-types.ts'
-import { runInput, type RunInput } from '../shared/contracts.ts'
+import { paidProviders, runInput, type RunInput } from '../shared/contracts.ts'
 import {
   requireLocalGraph,
   researchModel,
@@ -45,7 +45,7 @@ test('Inference origin is server-issued, request scoped and cannot leak to anoth
     withLocalInference(async () => {
       await Promise.resolve()
       assert.ok(requiresLocalInference())
-      for (const provider of ['codex', 'claude', 'gemini', 'openai-api', 'manual'] as const) {
+      for (const provider of ['codex', 'claude', 'gemini', ...paidProviders, 'manual'] as const) {
         await assert.rejects(resolveRoute({ ...base, provider }, true), /LOCAL_INFERENCE_REQUIRED/)
         await assert.rejects(diagnostics(provider), /LOCAL_INFERENCE_REQUIRED/)
       }

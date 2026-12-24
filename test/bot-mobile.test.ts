@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
+import { setTimeout as pause } from 'node:timers/promises'
 import { mobileFixture, model } from './fixtures/mobile.ts'
 import { rule, saveRule } from '../daemon/bot-state.ts'
 
@@ -301,6 +302,15 @@ test('a bot run needs an explicit grant; hiding the bot removes it permanently',
   await mobile('runs/' + run.id, undefined, 403)
   await api('remote/run', { id: run.id, shared: true })
   await publish()
+  const deadline=Date.now()+20000
+  while(Date.now()<deadline&&!store.get(run.id).state.startsWith('waiting_')) await pause(20)
+  const snapshot=await mobile('snapshot')
+  assert.equal(snapshot.runs[0].needsResponse,true)
+  assert.equal(snapshot.bots[0].pending,1)
+  assert.equal(snapshot.bots[0].inboxPending,0)
+  assert.equal((await mobile(path)).pending,1)
+  assert.deepEqual(await mobile('bots'),snapshot.bots)
+  assert.ok(!('linkedAttention' in snapshot.bots[0]))
   assert.equal((await mobile(path)).items[0].runId, run.id)
   assert.equal((await mobile('events')).runs[0].id, run.id)
   assert.equal((await mobile('runs/' + run.id)).allowedActions.includes('retry'), false)

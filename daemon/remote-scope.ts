@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { basename } from 'node:path'
-import { clean, looksSecret, Problem, type Run } from '../shared/contracts.ts'
+import { clean, looksSecret, isPaid, Problem, type Run } from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
 import { analyze } from '../web/graph.js'
 import { getFlow, type FlowRecord } from './flow-library.ts'
+import { memoryRef, memorySources } from './flow-memory.ts'
 import { planCanvas, type CanvasPlan } from './flow-plan.ts'
 import { policy } from './review.ts'
 import type { Engine } from './engine.ts'
@@ -64,7 +65,8 @@ function flowInfo(f: FlowRecord) {
     scope: f.graph.scope,
     files: (workspace?.files ?? []).map(label),
     tests: (workspace?.tests ?? []).map(label),
-    questions,
+    questions: questions.filter(q => !nodes.find(n => n.id === q.id)?.config.duringRun),
+    duringRun: questions.filter(q => nodes.find(n => n.id === q.id)?.config.duringRun),
     goal: label(nodes.find((n) => n.kind === 'Input')?.config.goal ?? ''),
     models: models(nodes.filter((n) => n.kind === 'Agent').map((n) => n.config)),
   }
@@ -93,20 +95,16 @@ function projectPin(p: CanvasPlan) {
     p.repository,
   ])
 }
-type Publication = { id: string; version: number; pin: string; routes: Record<string, string> }
+type MemoryAccess = {root:string;refs:ReturnType<typeof memoryRef>[]}
+type Publication = { id: string; version: number; pin: string; routes: Record<string, string>; memory?:MemoryAccess }
 type Access = {
   epoch: string
   flows: Record<string, Publication>
-  runs: Record<string, { grant: string; flow?: string }>
+  runs: Record<string, { grant: string; flow?: string; explicit?: true }>
 }
 const ref = (id: string, version: number) => id + '/' + version
-function ancestry(r: Run) {
-  const sources = [r.parentId, r.input.rerun?.parentId]
-  for (const role of Object.values(r.team?.roles ?? {})) {
-    for (const memory of role.memories ?? [])
-      if (/^[\da-f-]{36}$/i.test(memory.source)) sources.push(memory.source)
-  }
-  return [...new Set(sources.filter((id): id is string => !!id))]
+function planMemory(plan:CanvasPlan):MemoryAccess {
+  return {root:plan.input.dir,refs:plan.summary.roles.flatMap(r=>r.memories.map(memoryRef))}
 }
 // The same resolver protects summaries, direct IDs, command receipts, streams and descendants.
 export class RemoteScope {
@@ -131,12 +129,26 @@ export class RemoteScope {
     return bot?.shared === true && bot.localOnly === false && isAllowedLocalModel(bot.provider, bot.model)
   }
   ordinary(run: Run, access: Access, seen = new Set<string>()): boolean {
+    if (run.input.graph?.nodes.some(n=>n.kind==='Agent' && isPaid(n.config.provider))) return false
     if (run.input.localOnly || run.route?.localOnly || run.input.graph?.localOnly || seen.has(run.id))
       return false
     const botId = run.input.automation?.botId
     if (botId !== undefined && !this.sharedBot(botId)) return false
-    const chain = new Set(seen).add(run.id)
-    return ancestry(run).every((p) => !!access.runs[p] && this.ordinary(this.store.get(p), access, chain))
+    const refs=Object.values(run.team?.roles??{}).flatMap(r=>(r.memories??[]).map(memoryRef))
+    return this.sourcesVisible({root:run.input.dir,refs},access,new Set(seen).add(run.id),
+      [run.parentId,run.input.rerun?.parentId])
+  }
+  private sourcesVisible(memory:MemoryAccess,access:Access,seen=new Set<string>(),parents:(string|undefined)[]=[]){
+    try {
+      const sources=new Set([...parents,...memorySources(this.store,memory.root,memory.refs)])
+      return [...sources].every(id=>!id||!!access.runs[id]&&this.ordinary(this.store.get(id),access,seen))
+    } catch {return false}
+  }
+  private publicationVisible(p:Publication,a:Access){
+    if(p.memory)return this.sourcesVisible(p.memory,a)
+    // A legacy publication did not pin which session supplied its memories.
+    try{return !getFlow(this.store,p.id,p.version).graph.nodes.some(n=>n.config.memoryIds?.length)}
+    catch{return false}
   }
   visible(id: string, a = this.access()) {
     if (!a.runs[id]) denied()
@@ -146,20 +158,22 @@ export class RemoteScope {
   }
   inherit(runId: string, flow?: string) {
     const a = this.access()
-    if (!this.ordinary(this.store.get(runId), a) || (flow && !a.flows[flow])) denied()
+    if (!this.ordinary(this.store.get(runId), a) || (flow && (!a.flows[flow]||!this.publicationVisible(a.flows[flow],a)))) denied()
     a.runs[runId] = { grant: randomUUID(), flow }
     this.save(a)
   }
   flow(id: string, version: number, a = this.access()) {
     const publication = a.flows[ref(id, version)]
-    if (!publication) denied()
+    if (!publication||!this.publicationVisible(publication,a)) denied()
     const f = getFlow(this.store, id, version)
     if (f.graph.localOnly) denied()
     requireLocalGraph(f.graph)
     return f
   }
   flows(a: Access) {
-    return Object.values(a.flows).flatMap(({ id, version }) => {
+    return Object.values(a.flows).flatMap(publication => {
+      if(!this.publicationVisible(publication,a))return []
+      const {id,version}=publication
       // Old cloud publications remain revocable on the PC. They never become
       // launchable again just because a phone cached their previous version.
       const f = getFlow(this.store, id, version)
@@ -197,13 +211,27 @@ export class RemoteScope {
   }
   private revise(a: Access) {
     // Removing an ancestor must not resurrect descendants on a later re-share.
-    for (const id of Object.keys(a.runs)) if (!this.ordinary(this.store.get(id), a)) delete a.runs[id]
+    let removed
+    do {
+      removed=false
+      for (const [id,r] of Object.entries(a.runs)) {
+        if ((r.flow&&!a.flows[r.flow])||!this.ordinary(this.store.get(id), a)){
+          delete a.runs[id]
+          removed=true
+        }
+      }
+      for (const [key,p] of Object.entries(a.flows)) if(!this.publicationVisible(p,a)){
+        delete a.flows[key]
+        removed=true
+      }
+    } while(removed)
     this.save({ ...a, epoch: randomUUID() })
   }
   prune() {
     // Unrelated private bot edits must not advance mobile cursors.
     const a = this.access()
-    if (Object.keys(a.runs).some((id) => !this.ordinary(this.store.get(id), a))) this.revise(a)
+    if (Object.keys(a.runs).some((id) => !this.ordinary(this.store.get(id), a))||
+        Object.values(a.flows).some(p=>!this.publicationVisible(p,a))) this.revise(a)
     this.onPrune()
   }
   shareRun(id: string, shared: boolean) {
@@ -211,6 +239,7 @@ export class RemoteScope {
     if (shared) {
       if (!this.ordinary(this.store.get(id), a)) denied()
       a.runs[id] ??= { grant: randomUUID() }
+      a.runs[id].explicit = true
     } else delete a.runs[id]
     this.revise(a)
   }
@@ -230,34 +259,36 @@ export class RemoteScope {
     // Resolve even the currently inactive branches. This is planning only, never a launch.
     const info = flowInfo(f)
     if (
-      info.questions.some((q) => q.choices.some((v) => v !== label(v))) ||
+      [...info.questions, ...info.duringRun].some((q) => q.choices.some((v) => v !== label(v))) ||
       info.models.some((m) => m !== label(m))
     )
       denied()
     const answers = Object.fromEntries(info.questions.map((q) => [q.id, q.choices[0] ?? 'PC']))
     const plan = await withLocalInference(() =>
-      planCanvas(this.engine, { graph: f.graph, flowId: id, version, answers }, { inspectAll: true }),
+      planCanvas(this.engine, { graph: f.graph, flowId: id, version, answers }, { inspectAll: true, mobileHuman:true }),
     )
     verifyLocalRoutes(plan, true)
     const a = this.access()
     if (a.epoch !== epoch || this.engine.stopped) denied()
     const routes = Object.fromEntries(plan.summary.roles.map((r) => [r.id, routeHash(r)]))
-    a.flows[key] = { id, version, pin: projectPin(plan), routes }
+    const memory=planMemory(plan)
+    if(!this.sourcesVisible(memory,a))denied()
+    a.flows[key] = { id, version, pin: projectPin(plan), routes, memory }
     this.revise(a)
   }
   published(r: Run) {
     const { flowId, flowVersion } = r.input
-    return !!(flowId && flowVersion && this.access().flows[ref(flowId, flowVersion)])
+    const a=this.access(),p=flowId&&flowVersion&&a.flows[ref(flowId, flowVersion)]
+    return !!p&&this.publicationVisible(p,a)
   }
   validate(plan: CanvasPlan) {
     verifyLocalRoutes(plan)
     const { flowId, flowVersion } = plan.input
     const key = ref(flowId!, flowVersion!)
-    const p = this.access().flows[key]
-    for (const role of plan.summary.roles)
-      for (const item of role.memories) if (/^[\da-f-]{36}$/i.test(item.source)) this.visible(item.source)
+    const a=this.access(),p = a.flows[key]
     if (
       !p ||
+      !this.publicationVisible(p,a) || !this.sourcesVisible(planMemory(plan),a) ||
       plan.input.localOnly ||
       p.pin !== projectPin(plan) ||
       plan.summary.roles.some((r) => r.reason !== 'BRANCH_NOT_SELECTED' && routeHash(r) !== p.routes[r.id])

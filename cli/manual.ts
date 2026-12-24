@@ -1,3 +1,4 @@
+import { clientAttempt } from '../daemon/attempt-space.ts'
 import { spawn } from 'node:child_process'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join, relative, isAbsolute } from 'node:path'
@@ -8,6 +9,9 @@ import type { connect } from './client.ts'
 type Api = Awaited<ReturnType<typeof connect>>['api']
 export type Editor = 'shell' | 'code'
 type Lease = {
+  external?: string[]
+  writable?: string[]
+  projectRevision?: number
   folder: string
   stateVersion: number
   files: string[]
@@ -62,7 +66,7 @@ export function validateLease(r: Run, node?: string) {
 export async function readLease(api: Api, r: Run, node?: string) {
   validateLease(r, node)
   const lease = await api<Lease>('/runs/' + id.parse(r.id) + '/open')
-  const expected = join(home, 'attempts', id.parse(r.attemptId), 'handoff')
+  const expected = join(clientAttempt(home,id.parse(r.attemptId),lease.folder),'handoff')
   if (
     lease.stateVersion !== r.stateVersion ||
     !isAbsolute(lease.folder) ||
@@ -97,6 +101,18 @@ function executable(kind: Editor) {
     } catch {}
   }
   throw Error(kind === 'shell' ? 'SHELL_UNAVAILABLE' : 'EDITOR_UNAVAILABLE')
+}
+// Only called after the PC host has resolved an active, exclusive handoff.
+export async function launchOnDesktop(kind:Editor,folder:string) {
+  const exe=executable(kind)
+  if(!isAbsolute(folder)||relative(folder,realpathSync.native(folder))||!lstatSync(folder).isDirectory())
+    throw Error('STALE_HANDOFF')
+  const args=kind==='shell'?['-NoLogo','-NoProfile']:['--new-window','--disable-extensions',folder]
+  await new Promise<void>((accept,reject)=>{
+    const child=spawn(exe,args,{cwd:folder,detached:true,stdio:'ignore',shell:false,windowsHide:false,env:editorEnv(process.env)})
+    child.once('error',()=>reject(Error('EDITOR_OPEN_FAILED')))
+    child.once('spawn',()=>{child.unref();accept()})
+  })
 }
 export async function openLease(api: Api, r: Run, kind: Editor, node?: string) {
   const exe = executable(kind)

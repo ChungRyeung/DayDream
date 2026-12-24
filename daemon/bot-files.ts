@@ -1,3 +1,5 @@
+import { protectedWorkRoot } from './attempt-space.ts'
+import { registryPath } from './ownership.ts'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -542,6 +544,14 @@ export class BotFiles {
     requireSafe(!view.conflicts.length, 'BOT_FILE_CONFLICT')
     return view
   }
+  compareMemory(botId:string,baseVersion:number,currentVersion:number,edited?:string) {
+    const prior=this.load(botId)
+    requireSafe(prior.version===currentVersion && baseVersion<=currentVersion,'BOT_FILES_STALE')
+    const original=this.engine.store.read<Revision>(releases(botId),String(baseVersion))
+    requireSafe(original.version===baseVersion,'BOT_FILES_STALE')
+    return {base:original.memory,current:prior.memory,
+      diff:edited===undefined ? undefined : difference(prior.memory,botMemory.parse(edited))}
+  }
   edit(botId: string, version: number, input: z.input<typeof editInput>): BotFileView {
     const { role, memory, skills, source, reason, conversationIds } = editInput.parse(input)
     const prior = this.load(botId)
@@ -680,6 +690,11 @@ export class BotFiles {
   }
   previewImport(input: string): ImportPreview {
     const root = directory(input)
+    requireSafe(!protectedWorkRoot(root),'BOT_IMPORT_PRIVATE')
+    for(const base of [registryPath,this.engine.home]){
+      for(const diff of [relative(base,root),relative(root,base)])
+        requireSafe(diff==='..'||diff.startsWith('..'+sep)||isAbsolute(diff),'BOT_IMPORT_PRIVATE')
+    }
     const source = relative(this.engine.home, root)
     requireSafe(source.startsWith('..' + sep) || isAbsolute(source), 'BOT_IMPORT_PRIVATE')
     for (const part of root.slice(parse(root).root.length).split(sep)) {

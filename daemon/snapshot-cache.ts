@@ -11,6 +11,9 @@ const magic = 'Agent Canvas disposable Git snapshot v1\n'
 // Trust is process-local. A previous daemon's cache cannot authorize a hit.
 const trusted = new Map<string, { key: string; digest: string }>()
 const writing = new Set<string>()
+// Deduplicate cold builds for the same selection across simultaneous branches.
+// Waiters still re-read the trusted image and hydrate their own detached tree.
+const building = new Map<string, Promise<Outcome>>()
 
 type Outcome = { detachedHead: string; cache: 'hit' | 'miss' | 'bypass'; cacheBytes: number }
 type Image = { head: string; index: string; objects: [string, string][] }
@@ -32,6 +35,37 @@ async function readSingle(path: string) {
   } finally {
     await handle.close()
   }
+}
+// Shared state of the disposable mirror must remain unchanged across the
+// temporary checkout. No alternates, pre-existing registrations or links.
+export async function mirrorStamp(git: string, registered = false) {
+  const inventory: string[] = []
+  let bytes = 0
+  async function visit(dir: string, prefix: string) {
+    const st = await lstat(dir, { bigint: true })
+    requireSafe(st.isDirectory() && !st.isSymbolicLink())
+    inventory.push([prefix, st.dev, st.ino, st.birthtimeNs].join(':'))
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const name = prefix + entry.name
+      requireSafe(inventory.length < 1024 && name.length < 512)
+      if (name === 'worktrees') {
+        requireSafe(registered && entry.isDirectory())
+        continue
+      }
+      requireSafe(!['commondir', 'objects/info/alternates', 'objects/info/http-alternates'].includes(name))
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) await visit(path, name + '/')
+      else {
+        requireSafe(entry.isFile())
+        const data = await readSingle(path)
+        bytes += data.length
+        requireSafe(bytes < limit * 2)
+        inventory.push(name + ':' + sha(data))
+      }
+    }
+  }
+  await visit(git, '')
+  return { hash: sha(JSON.stringify(inventory.sort())), bytes }
 }
 async function pack(dir: string, head: string) {
   const git = join(dir, '.git')
@@ -88,6 +122,24 @@ async function hydrate(dir: string, image: Image) {
 // checkDir must reject every link in the ancestry. The source selection hash
 // covers the root identity, selected bytes, ref and index state, and plan.
 export async function cachedDetached(
+  root: string,
+  key: string,
+  dir: string,
+  init: () => Promise<string>,
+  checkDir: (path: string) => Promise<string>,
+): Promise<Outcome> {
+  const id=join(root,key)
+  const pending=building.get(id)
+  if(pending) {
+    await pending.catch(()=>undefined)
+    return materialize(root,key,dir,init,checkDir)
+  }
+  const current=materialize(root,key,dir,init,checkDir)
+  building.set(id,current)
+  try {return await current}
+  finally {if(building.get(id)===current) building.delete(id)}
+}
+async function materialize(
   root: string,
   key: string,
   dir: string,

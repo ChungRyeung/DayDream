@@ -68,6 +68,17 @@ async function fixture(t: TestContext, team = false, cloud = false) {
     while (Date.now() < until) {
       const r = store.get(id)
       if (!active.includes(r.state) && !engine.slots.has(id)) return r
+      // PC live intervention has priority. Explicitly defer the question
+      // before testing which stopped turns the phone may retry.
+      if (r.phase === 'agent_question_code') {
+        const path='runs/'+id+'/live'
+        const {revision,questions}=await pc(path)
+        if (questions.length) {
+          const [{role,attempt,questionId}]=questions
+          assert.equal(role,'code')
+          await pc(path,{revision,action:'deferRole',role,attempt,questionId})
+        }
+      }
       if (r.state === 'waiting_tool_approval' && r.tool) {
         assert.ok(!r.tool.sensitive)
         await pc('tool-requests/' + r.tool.id + '/decision', {

@@ -11,7 +11,7 @@ import type { ProviderRequest } from './provider-types.ts'
 
 type FileText = { path: string; content: string }
 type Request = ProviderRequest & {
-  expectedProfile?: { version: string | null; executable?: string | null }
+  expectedProfile?: { version: string | null; executable?: string | null; nativeSession?: boolean; nativeStamp?: string }
 }
 type Diagnosis = {
   profileId: string
@@ -23,6 +23,8 @@ type Diagnosis = {
   controls: 'unconfirmed' | 'flags_checked'
   mode: 'text_proposal'
   models: string[]
+  modelSource?: 'codex-cli' | 'codex-bundled'
+  efforts?: Record<string, string[]>
 }
 type Managed = typeof runManaged
 
@@ -242,30 +244,64 @@ export async function inspectCodex(
     else if (login.code === 0 && chat) result.auth = 'chatgpt'
     else if (key) result.auth = 'api_key'
     if (result.auth !== 'chatgpt') result.reasons.push('CODEX_CHATGPT_LOGIN_REQUIRED')
-    // The offline catalog constrains explicit selectors. It cannot establish
-    // a particular account's entitlement to a listed model.
+    // Let the signed-in CLI refresh its own catalog. Never read credentials or
+    // treat a hidden model as a selectable entry. A listing is not an entitlement.
     if (!result.reasons.length && help.stdout.includes('--model')) {
-      try {
-        const catalog = await run(executable, ['debug', 'models', '--bundled', ...featureArgs], {
-          cwd,
-          env: restrictedEnv(source),
-          signal,
-          timeoutMs: 15000,
-          maxBytes: 4 * 1024 * 1024,
-        })
-        if (catalog.code === 0) {
-          const rows: unknown = JSON.parse(catalog.stdout).models
-          if (Array.isArray(rows))
-            result.models = rows.flatMap((r) =>
-              r?.visibility === 'list' &&
-              typeof r.slug === 'string' &&
-              /^[a-z0-9][a-z0-9._-]{0,127}$/.test(r.slug)
-                ? [r.slug]
-                : [],
-            )
+      for (const bundled of source.AC_CODEX_CATALOG === 'bundled' ? [true] : [false, true]) {
+        try {
+          const catalog = await run(
+            executable,
+            [
+              'debug',
+              'models',
+              ...(bundled ? ['--bundled'] : []),
+              ...featureArgs,
+              '-c',
+              'model_provider="openai"',
+            ],
+            {
+              cwd,
+              env: restrictedEnv(source),
+              signal,
+              timeoutMs: 15000,
+              maxBytes: 4 * 1024 * 1024,
+            },
+          )
+          if (catalog.code === 0) {
+            const rows: unknown = JSON.parse(catalog.stdout).models
+            if (Array.isArray(rows) && rows.length) {
+              result.models = [
+                ...new Set<string>(
+                  rows.flatMap((r) =>
+                    r?.visibility === 'list' &&
+                    typeof r.slug === 'string' &&
+                    !looksSecret(r.slug) &&
+                    /^[a-z0-9][a-z0-9._-]{0,127}$/.test(r.slug)
+                      ? [r.slug]
+                      : [],
+                  ),
+                ),
+              ]
+              result.modelSource = bundled ? 'codex-bundled' : 'codex-cli'
+              result.efforts = Object.fromEntries(
+                result.models.map((id) => {
+                  const levels = rows.find(
+                    (r) => r?.slug === id && r.visibility === 'list',
+                  )?.supported_reasoning_levels
+                  return [
+                    id,
+                    ['low', 'medium', 'high', 'xhigh', 'max'].filter(
+                      (e) => Array.isArray(levels) && levels.some((l) => l?.effort === e),
+                    ),
+                  ]
+                }),
+              )
+              break
+            }
+          }
+        } catch (e) {
+          if (signal?.aborted || (e as NodeJS.ErrnoException).code === 'JOB_UNKNOWN') throw e
         }
-      } catch (e) {
-        if (signal?.aborted || (e as NodeJS.ErrnoException).code === 'JOB_UNKNOWN') throw e
       }
     }
   } catch (e) {
@@ -459,6 +495,8 @@ export async function requestCodex(request: Request) {
   if (!profile.available || !profile.executable) throw failure(profile.reasons[0] ?? 'CODEX_UNAVAILABLE')
   if (signal.aborted) throw failure('CANCELLED')
   if (request.model && !profile.models.includes(request.model)) throw failure('UNSUPPORTED_MODEL')
+  if (request.effort && !profile.efforts?.[request.model ?? '']?.includes(request.effort))
+    throw failure('UNSUPPORTED_EFFORT')
   if (
     request.expectedProfile &&
     (request.expectedProfile.version !== profile.version ||
@@ -467,10 +505,56 @@ export async function requestCodex(request: Request) {
     throw failure('CODEX_PROFILE_CHANGED')
   const progress = providerProgress('codex', request)
   try {
+    if (request.native) {
+      if ((request.task && !(request.native.workflow && request.task === 'plan')) ||
+          !request.model || request.localOnly || process.env.DAYDREAM_CODEX_LIVE !== '1' ||
+          !request.expectedProfile?.nativeSession || !request.expectedProfile.nativeStamp)
+        throw failure('NATIVE_SCOPE_DENIED')
+      const { liveCodex } = await import('./codex-live.ts')
+      const native = request.native
+      const reply = await liveCodex({
+        executable: profile.executable,
+        cwd,
+        env: restrictedEnv(process.env),
+        featureArgs,
+        homeStamp: request.expectedProfile.nativeStamp,
+        workflow: native.workflow,
+        questionThread:native.questionThread,
+        requestExcerpt:native.workflow?request.requestExcerpt:undefined,
+        plan: request.task === 'plan',
+        effort: request.effort,
+        beforeSteer: request.beforeSteer,
+        progress: text => request.onProgress?.({ kind: 'status',text }),
+        model: request.model,
+        input,
+        signal,
+        resume: native.resume,
+        expectedAccount: native.expectedAccount,
+        ...(native.expectedPreviousTurn ? { expectedPreviousTurn: native.expectedPreviousTurn } : {}),
+        beforeSend: async () => {
+          await request.beforeSend?.()
+          progress.start()
+        },
+        onStart: (data) => {
+          native.onStart(data)
+          // Question and role links are private to the PC, never role events.
+          if(!native.questionThread)request.onSession(data.thread)
+        },
+      })
+      if (signal.aborted) throw failure('CANCELLED')
+      if ((await readdir(cwd)).length) throw failure('CODEX_SCRATCH_CHANGED')
+      request.onReply?.(reply.usage, request.model)
+      return progress.finish({
+        ...(request.task ? parseRole(reply.text,request) : parseProposal(reply.text, request)),
+        usage: reply.usage,
+        actualModel: request.model,
+      })
+    }
     const result = await runManaged(
       profile.executable,
       [
         ...execArgs,
+        ...(request.effort ? ['-c', 'model_reasoning_effort="' + request.effort + '"'] : []),
         ...(request.model ? ['--model', request.model] : []),
         '--cd',
         cwd,

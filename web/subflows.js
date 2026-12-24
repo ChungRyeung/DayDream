@@ -2,6 +2,7 @@ import { e, kv, fold, json, checked, opt, errorText, subflowErrors as labels } f
 import { isMember, fragmentLabel } from './fragments.js'
 import { subtitle, title, rolesKO, scopeKO } from './canvas-model.js'
 import { analyze } from './graph.js'
+import { delegationPanel } from './delegate.js'
 
 const btn = (action, text, attrs = '', style = 'tiny') =>
   `<button type="button" class="${style}" data-sf="${action}" ${attrs}>${e(text)}</button>`
@@ -52,7 +53,7 @@ export async function openSubflows({ s, app, commit, stage, load, replace }) {
   dialog(
     '하위 흐름',
     `<section class="sf-panel">
- <div class="sf-tabs">${tab('select', '노드 묶기')}${tab('saved', '보관함 · ' + flows.length)}${tab('pins', '현재 배선 · ' + pins.length)}${tab('recipe', '레시피')}</div>
+ <div class="sf-tabs">${tab('select', '노드 묶기')}${tab('delegate','업무 배정')}${tab('saved', '보관함 · ' + flows.length)}${tab('pins', '현재 배선 · ' + pins.length)}${tab('recipe', '레시피')}</div>
  <div id="sf-main"></div></section>`,
   )
   const $ = (q) => modal.querySelector(q)
@@ -175,6 +176,10 @@ export async function openSubflows({ s, app, commit, stage, load, replace }) {
   })
   async function act(b) {
     const a = b.dataset.sf
+    if(a==='delegate'){
+      mode(a)
+      return delegationPanel(g,body,app,finish,current,s)
+    }
     if (a === 'select') return init()
     if (a === 'saved') return saved()
     if (a === 'pins') return active()

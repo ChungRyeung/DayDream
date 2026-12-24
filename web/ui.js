@@ -32,15 +32,26 @@ export const split = (value) =>
 export const checked = (on) => (on ? ' checked' : '')
 export const opt = (key, label, selected, off = false) =>
   `<option value="${e(key)}"${key === selected ? ' selected' : ''}${off ? ' disabled' : ''}>${e(label)}</option>`
+export const paidHosts = {
+  'openai-api': 'api.openai.com',
+  'anthropic-api': 'api.anthropic.com',
+  'gemini-api': 'generativelanguage.googleapis.com',
+  'xai-api': 'api.x.ai',
+}
+export const isPaid = (provider) => Object.hasOwn(paidHosts, provider)
 export const providers = {
   codex: 'Codex',
-  'openai-api': 'OpenAI API · 별도 과금',
   claude: 'Claude Code',
   gemini: 'Gemini CLI',
   ollama: 'Ollama',
   lmstudio: 'LM Studio',
+  isolated: '격리 에이전트',
   manual: '직접 편집',
   antigravity: 'Antigravity',
+  'openai-api': 'OpenAI API · 별도 과금',
+  'anthropic-api': 'Anthropic API · 별도 과금',
+  'gemini-api': 'Gemini API · 별도 과금',
+  'xai-api': 'xAI API · 별도 과금',
 }
 export const names = {
   A: '후보 A',
@@ -134,6 +145,11 @@ const labels = {
   decision_deny: '권한 거절',
   session_observed: '세션 확인',
   waiting_local_model: '로컬 모델 대기',
+  waiting_local_ram:'로컬 모델 대기 · RAM 여유 또는 예약 한도 부족',
+  waiting_local_vram:'로컬 모델 대기 · VRAM 부족 또는 측정 대기',
+  waiting_local_shared_gpu:'로컬 모델 대기 · GPU 한도 미지정으로 순차 배정',
+  waiting_local_memory_turn:'로컬 모델 대기 · 앞선 메모리 요청 처리 중',
+  local_memory_ready:'로컬 추론 메모리 예약 완료',
 }
 Object.assign(labels, {
   approved: '승인',
@@ -142,6 +158,7 @@ Object.assign(labels, {
   report_ready: '검토 완료',
   confirm: '확인',
   review_permission: '리뷰 전달 승인',
+  paid_permission: '유료 API 전송 동의',
   deny: '거부',
 })
 export const label = (key) => e(Object.hasOwn(labels, key) ? labels[key] : key || '대기')
@@ -254,14 +271,16 @@ export const tasks = (r) =>
 export const providerName = (role) =>
   [providers[role?.provider] || role?.provider, role?.actualModel || role?.model].filter(Boolean).join(' · ')
 export const status = (r) =>
-  r.state === 'waiting_tool_approval' && r.tool?.stage === 'review'
-    ? 'review_permission'
+  pendingHuman(r)?'needs_clarification':r.state === 'waiting_tool_approval' && r.tool?.stage === 'review'
+    ? (r.tool.command?.[0]==='paid.node'?'paid_permission':'review_permission')
     : r.questionId && r.state === 'stopped'
       ? 'needs_clarification'
       : r.state
 export const postNeedsReview = (r) =>
   r.state === 'applied' && !!r.postTest && !['passed', 'running'].includes(r.postTest)
+export const pendingHuman = r=>r.state==='running' && Object.values(r.team?.human??{}).some(x=>!x.answer&&Date.parse(x.expiresAt)>Date.now())
 export const waiting = (r) =>
+  pendingHuman(r)||
   postNeedsReview(r) ||
   /^(waiting_|recovery_required|review_blocked|stopped|failed|unknown|paused|reject_pending)/.test(r.state) ||
   (r.state === 'running' && Object.values(r.team?.roles ?? {}).some((x) => x.questionId))
@@ -295,10 +314,38 @@ export const subflowErrors = {
 export const errorText = (key) => {
   const msg = {
     ...subflowErrors,
+    CLAUDE_MODEL_CONFIG_INVALID: 'AC_CLAUDE_MODELS에 Opus·Sonnet·Haiku 전체 모델 ID를 쉼표로 구분해 등록하세요.',
     DIRECT_API_DISABLED: 'PC에서 별도 API 프로필을 먼저 활성화하세요.',
+    UNSUPPORTED_EFFORT:'선택 모델에서 지원하는 추론 강도를 확인하세요.',
+    UNSUPPORTED_OUTPUT_LIMIT:'로컬 모델의 출력 범위는 256~4096토큰입니다.',
+    TTY_OUTPUT_LIMIT_UNSUPPORTED:'직접 참여 CLI에서는 출력 상한을 강제할 수 없습니다. 자동 역할로 실행하세요.',
+    GIT_REQUIRED:'Git 저장소에 있는 작업 폴더에서만 확인할 수 있습니다.',
     DIRECT_KEY_REQUIRED: '별도 API 전용 자격을 등록하세요.',
+    DIRECT_KEY_REFERENCE_REQUIRED: '연결 상태에서 사용할 키 별칭을 선택하세요.',
+    DIRECT_KEY_REFERENCE_INVALID: '키 파일, 소유자 권한과 현재 Windows 계정을 확인하고 별칭을 다시 선택하세요.',
+    DIRECT_KEY_REFERENCE_STALE: '키 연결이 변경되었습니다. 연결 상태를 다시 확인하세요.',
     DIRECT_MODEL_REQUIRED: '별도 API 프로필의 모델 ID를 확인하세요.',
-    DIRECT_SCOPE_DENIED: '직접 API는 PC의 새 단일 실행에서만 사용할 수 있습니다.',
+    DIRECT_MODEL_MISMATCH: '응답 모델이 선택과 달라 결과를 거부했습니다. 추가 호출 전 제공자 사용량을 확인하세요.',
+    NATIVE_SCOPE_DENIED:'PC에서 Codex 모델을 명시하고 대화 저장이 허용된 역할을 선택하세요. 역할 기록에는 스킬·훅·기억과 추가 맥락을 연결할 수 없습니다.',
+    NATIVE_RESUME_BLOCKED:'이전 Codex 연결이 만료됐거나 사용됐거나 작업 범위가 달라졌습니다. 작업 폴더에서 역할 대화를 확인하세요.',
+    CLAUDE_RESUME_CHANGED:'Claude Code 연결이 만료되었거나 계정·프로젝트·자료가 바뀌었습니다. 기록 목록을 다시 열거나 새 대화를 시작하세요.',
+    CLAUDE_RESUME_UNAVAILABLE:'현재 역할과 CLI 조합에서는 공식 대화 기록을 이어갈 수 없습니다. 기본 CLI 열기를 사용하세요.',
+    ORIGIN_REVIEW_REQUIRED:'이 폴더에 보류된 Git 변경이 있습니다. PC 작업 폴더 탭에서 Git 기준 변경·격리 확인을 여세요.',
+    REPO_TAMPERED:'원본 저장소의 Git 기준이 바뀌어 작업을 격리했습니다. 원인을 확인한 뒤 새로 계획하세요.',
+    MEMORY_SOURCE_CHANGED:'근거 파일이나 세션의 사용 범위가 바뀌었습니다. 프로젝트 기억의 근거를 확인하고 다시 고정하세요.',
+    MEMORY_SOURCE_OUT_OF_SCOPE:'근거 파일이 이 역할의 전송 범위에 없습니다. 범위를 검토하거나 해당 기억을 제외하세요.',
+    SETTING_VERSION_CHANGED:'공유 설정의 버전 또는 기본 연결이 바뀌었습니다. 설정을 다시 불러오세요.',
+    SETTING_MODEL_CHANGED:'역할의 모델과 연결 설정이 다릅니다. 연결한 모델로 갱신하거나 역할에서 직접 모델을 선택하세요.',
+    HOOK_REQUIRED:'이 실행에서는 훅을 건너뛸 수 없습니다. 훅을 검토하고 허용하거나 작업을 취소하세요.',
+    ALLOW_ONCE_REQUIRED:'이 조건에서는 훅 승인을 저장할 수 없습니다. 이번 실행에만 허용하거나 작업을 취소하세요.',
+    HOOK_REPLAN_REQUIRED:'호스트 훅의 실행 조건이 달라졌습니다. 현재 정의를 확인하고 새 실행을 계획하세요.',
+    GEMINI_PROFESSIONAL_USE_REQUIRED:'Gemini API는 이용 조건을 충족한 전문·업무용으로만 사용할 수 있습니다.',
+    STALE_TURN:'실행 상태가 바뀌었거나 이전 지시를 처리 중입니다. 최신 상태를 확인하세요.',
+    STEER_UNKNOWN:'현재 턴에 지시가 전달됐는지 확인할 수 없습니다. 자동 재전송을 중단했습니다.',
+    CODEX_LIVE_CONFIG:'Codex 개인 설정과 격리 옵션을 확인하지 못했습니다. 기본 단일 실행을 사용하세요.',
+    DIRECT_SCOPE_DENIED: '직접 API는 PC 수동 실행에서만 사용할 수 있습니다. 캔버스에서는 DAYDREAM_CANVAS_API=1과 노드별 비용 설정이 필요하며 훅은 사용할 수 없습니다.',
+    DIRECT_COST_REQUIRED: '비용 계획에 유료 노드의 두 단가와 출력 한도 256~4096토큰을 지정하세요.',
+    DIRECT_CONSENT_REQUIRED: 'PC에서 전송 본문과 별도 과금에 대한 새 동의가 필요합니다.',
     DIRECT_CONSENT_REQUIRED: '현재 전송 계획을 확인하고 별도 과금에 동의하세요.',
     DIRECT_RESULT_UNKNOWN: '요청 결과를 확인하지 못했습니다. 재시도 전에 사용량을 확인하세요.',
     DIRECT_LIMIT: '직접 API의 사용 한도나 호출 빈도를 확인하세요.',
@@ -315,6 +362,13 @@ export const errorText = (key) => {
     BOT_PAUSED: 'PC에서 먼저 봇을 재개하세요.',
     BOT_AUTHORITY_CHANGED: '실행 권한이 변경되었습니다. 규칙을 수정하고 새로 승인하세요.',
     BOT_PROJECT_CHANGED: '작업 폴더가 바뀌었습니다. 폴더를 확인하고 봇 설정을 다시 저장하세요.',
+    PROJECT_TRANSFER_DENIED: '등록한 외부 전송 범위를 초과했습니다. 허용된 파일만 선택하거나 로컬 전용으로 실행하세요.',
+    PROJECT_WRITE_DENIED: '프로젝트에서 변경 제안을 허용하지 않은 파일입니다.',
+    FILE_OPERATIONS_PC_REQUIRED: '생성·삭제·이동이 있는 흐름은 PC에서 직접 실행하세요.',
+    OUTPUT_PC_REQUIRED: '선택 출력은 PC에서 실행하세요. 전체 흐름을 공유하려면 원래 캔버스로 돌아가세요.',
+    FILE_OWNER_REQUIRED: '파일 작업마다 대상 경로를 맡을 구현 담당자 한 명이 필요합니다. 실행 조건을 확인하세요.',
+    MOVE_REQUIRES_BOTH: '이동할 원본과 목적지 경로를 같은 구현 담당자에게 배정하세요.',
+    PROJECT_PACKAGES_DISABLED: '오프라인 패키지 준비가 차단되어 있습니다. 프로젝트 설정에서 검토하세요.',
     BOT_PROJECT_REQUIRED: '작업 폴더의 절대 경로를 입력하세요.',
     BOT_PROJECT_PRIVATE: '개인 저장소와 분리된 작업 폴더를 지정하세요.',
     BOT_WORKSPACE_MISMATCH: '워크플로우의 작업 폴더와 봇의 작업 폴더가 같아야 합니다.',
@@ -346,6 +400,11 @@ export const errorText = (key) => {
     BOT_GH_LOGIN_OR_ACCESS: 'GitHub 로그인과 저장소 접근 권한을 확인하세요.',
     BOT_GITHUB_SOURCE_CHANGED: 'GitHub 계정이나 저장소가 바뀌었습니다. 다시 승인하세요.',
     DELIVERY_UNKNOWN: '모델의 처리 결과가 불확실합니다. 이력을 먼저 확인하세요.',
+    INVALID_SOURCE_RANGE: '원문의 유효한 구간을 다시 선택하세요.',
+    RESTORE_POINT_STALE: '복원 지점의 출처 또는 기준이 달라졌습니다. 원래 턴을 다시 여세요.',
+    RESTORE_SCOPE_DENIED: '같은 프로젝트에서 지원하는 CLI 또는 로컬 모델을 선택하세요.',
+    POINT_LIMIT: '사용하지 않는 복원 지점을 회수하세요. 한 세션에 최대 32개까지 저장합니다.',
+    CHECKPOINT_FILE_SET_CHANGED: '복원 지점과 같은 코드 파일 목록을 사용하세요.',
     PRECHECK_FAILED: '사전 테스트가 실패했습니다.',
     PRECHECK_TIMEOUT: '사전 테스트 제한 시간 60초를 초과했습니다.',
     NO_CHANGES: '선택한 파일에 변경이 없습니다.',
@@ -357,6 +416,17 @@ export const errorText = (key) => {
     INVALID_CRON_DATE: '도래할 수 없는 날짜입니다.',
     CHECKUP_READ_ONLY: '둘러보기에는 읽기 전용 흐름을 사용하세요.',
     TEST_REQUIRED: '사전 테스트에 사용할 파일을 캔버스 작업 폴더 노드에 추가하세요.',
+    PYTEST_UNAVAILABLE: 'pytest를 쓸 PC의 DAYDREAM_PYTEST_PYTHON에 pytest가 설치된 python.exe 절대 경로를 등록하고 데몬을 다시 시작하세요.',
+    VITEST_UNAVAILABLE: 'Vitest를 쓸 PC의 DAYDREAM_VITEST_CLI에 설치된 Vitest 4의 vitest.mjs 절대 경로를 등록하고 데몬을 다시 시작하세요.',
+    MIXED_TEST_RUNNERS: '한 번에 한 종류의 검사기만 사용할 수 있습니다.',
+    CHECK_PC_APPROVAL_REQUIRED: '외부 검사기는 PC에서 한 번씩 승인해야 합니다. 자동 사전 검사에 사용할 수 없습니다.',
+    OFFLINE_CHECK_REQUIRED:'로컬 전용·원격·자동화의 외부 검사는 네트워크가 차단된 로컬 검사 이미지가 필요합니다. PC에서 격리 검사 환경을 지정하세요.',
+    OFFLINE_RUNNER_CONFIG:'Docker 실행 파일의 절대 경로와 고정 이미지 ID 설정을 확인하세요.',
+    OFFLINE_IMAGE_REQUIRED:'등록한 로컬 Linux 이미지가 없거나 볼륨을 요구합니다. 자동으로 다운로드하지 않습니다.',
+    OFFLINE_CHECK_FAILED:'격리된 검사에서 유효한 결과를 받지 못했습니다. 일반 실행으로 전환하지 않았습니다.',
+    PRIVATE_WORKTREE_HELD: '비공개 worktree의 소유권 또는 정리 상태를 확인할 수 없어 실행을 중단했습니다. 시도 폴더의 wt와 .ac-private-worktree를 PC에서 확인하세요.',
+    INVALID_SETUP_PROFILE: 'daydream.check.json의 포트 또는 PC에서 승인한 격리 이미지의 준비 명령을 확인하세요. 봇 사전 검사에서는 준비 명령을 실행하지 않습니다.',
+    SUBTASK_TARGET_INVALID: '대기 중인 로컬 구현·테스트 담당을 선택하고 기존 지시가 있는지 확인하세요.',
     REMOTE_ORIGIN_INVALID: '경로나 쿼리 없이 HTTPS 주소만 입력하세요.',
     REMOTE_PORT_INVALID: '8765와 8767을 제외한 1024~65535 포트를 사용하세요.',
     REMOTE_ALREADY_ENABLED: '원격 제어를 끈 뒤 주소와 포트를 변경하세요.',
@@ -427,7 +497,18 @@ export const errorText = (key) => {
       '로컬 서버나 모델 설정이 변경되었습니다. 연결 확인 후 실행 계획을 다시 검토하세요.',
     LOCAL_CONTEXT_LIMIT:
       '모델의 문맥 길이를 초과했습니다. 입력 파일과 지시를 줄이거나 더 큰 문맥을 지원하는 모델을 선택하세요.',
-    LOCAL_OUTPUT_LIMIT: '수정안이 출력 한도에서 잘렸습니다. 작업을 작은 단위로 나누고 다시 시도하세요.',
+    LOCAL_OUTPUT_LIMIT: '수정안이 출력 한도에서 잘렸습니다. 집중 → 컨텍스트에서 중단 위치를 확인하고 작업 범위를 좁혀 주세요.',
+    LOCAL_TOOLS_PC_REQUIRED:'PC 단일 실행이나 팀·캔버스의 코드 또는 테스트 담당에 Ollama나 LM Studio를 지정하고 호출 한도를 선택하세요.',
+    LOCAL_CORRECTION_REQUIRED:'일부 파일의 편집 충돌이 남아 있어 제안을 멈췄습니다. 충돌 구간을 다시 읽고 수정하세요.',
+    LOCAL_SYNTAX_SCOPE:'구문 분석은 변경된 .js, .mjs, .cjs 파일 1~8개만 지원합니다.',
+    TEST_APPEND_ONLY:'기존 테스트 본문을 유지한 채 끝에 새 테스트를 추가하세요.',
+    ISOLATED_SCOPE_DENIED:'격리 에이전트는 PC 로컬 전용 실행에서 훅, 추가 호출, 출력 한도, 추론 강도 없이 사용하세요.',
+    ISOLATED_COMMAND_FAILED:'격리된 에이전트가 작업을 마치지 못했습니다. 이미지의 프로그램과 시간·메모리 한도를 확인하세요.',
+    INVALID_ISOLATED_RESULT:'격리 사본의 파일 범위, 응답 형식 또는 종료 상태가 올바르지 않습니다.',
+    LOCAL_READ_CHANGED:'이전 읽기 이후 파일 지문이 바뀌었습니다. 이전 참조를 제거하고 현재 파일의 줄을 새로 선택하세요.',
+    LOCAL_READ_RANGE:'선택한 파일의 실제 줄 번호를 지정하세요. 한 번에 최대 16개 구간, 구간당 최대 240줄입니다.',
+    LOCAL_REPEATED_TOOL:'같은 작업이 반복되어 로컬 도구 호출을 중단했습니다.',
+    LOCAL_TOOL_LIMIT:'추가 작업 한도에 도달했습니다. 필요한 파일과 줄을 좁혀 다시 요청하세요.',
     LOCAL_STALE_PROPOSAL: '요청 당시의 자료와 현재 자료가 달라졌습니다. 입력과 실행 계획을 다시 확인하세요.',
     REGRESSION: '새로 실패한 검사가 있습니다. 실패한 테스트의 입력과 기대값, 구현을 함께 확인하세요.',
     MISSING_TEST: '기존 검사 중 결과를 찾을 수 없는 항목이 있습니다.',
@@ -438,13 +519,25 @@ export const errorText = (key) => {
     REVIEW_BLOCKED: '필수 리뷰에서 변경을 차단했습니다. 지적된 문제를 먼저 해결하세요.',
     REVIEW_SCOPE_MISMATCH: '리뷰 결과에 기록된 파일과 실제 검토 범위가 일치하지 않습니다.',
     BUDGET_EXHAUSTED: '호출 한도에 도달했거나 필수 리뷰를 위해 남은 호출이 예약되어 있습니다.',
+    SHARED_RULE_CHANGED: '공통 요구사항이 변경되었습니다. 새 시도 상태를 확인하세요.',
+    SHARED_RULE_UNAVAILABLE: '지금은 공통 규칙을 변경할 수 없습니다. 호출 한도와 직접 참여·예약·일시정지 상태를 확인하세요.',
+    SHARED_RULE_REPLAN_REQUIRED: '공통 요구사항 변경 이력이 있습니다. 새 실행 지시에 변경사항을 포함하고 수신자를 다시 선택하세요.',
+    COST_PLAN_CHANGED: '요율을 지정한 모델 또는 역할이 달라졌습니다. 비용 계획을 다시 검토하세요.',
+    COST_PLAN_EXHAUSTED: '남은 예상 예산으로 이번 호출을 예약할 수 없습니다. 비용 내역을 확인하세요.',
+    COST_USAGE_UNKNOWN: '사용량 미보고로 다음 호출을 보류했습니다. 이전 호출의 실제 사용량을 확인하세요.',
+    COST_MODEL_MISMATCH: '응답 모델과 요율의 모델이 달라 다음 호출을 보류했습니다.',
     CHECK_DENIED: '검사 또는 추가 전송을 허용하지 않았습니다.',
     SIBLING_NOT_RETRIED: '다른 후보를 재시도하는 동안 이 후보는 다시 호출하지 않았습니다.',
     DEPENDENCY_REQUIRED: '필수 테스트나 설정 묶음은 포함해야 합니다.',
+    CORRECTION_CHANGED:'이전 실행이나 수정 요청의 대상이 달라졌습니다. 최신 후보를 다시 여세요.',
+    CORRECTION_TOO_LARGE:'수정 요청이 너무 큽니다. 직전 패치 첨부를 해제하거나 전달 항목 수를 줄이세요.',
     STALE_GROUP: '이전 후보의 변경 묶음입니다. 현재 후보에서 다시 선택하세요.',
     LOCAL_NO_EDITS: '모델이 변경된 내용을 반환하지 않았습니다. 지시를 구체화해 다시 시도하세요.',
     MODEL_REQUIRED: '설치한 모델의 정확한 ID를 입력하세요.',
     STALE_APPROVAL: '최종본이 바뀌었거나 기한이 지났습니다. 다시 준비하세요.',
+    APPLY_POLICY_INVALID: 'PC 적용 정책 설정을 읽을 수 없습니다. 원본 변경을 보류했습니다.',
+    APPLY_POLICY_LIMIT: 'PC에서 정한 최대 적용 경로 수를 넘었습니다. 변경 묶음을 줄이고 최종본을 다시 준비하세요.',
+    APPLY_POLICY_SUFFIX: 'PC 적용 정책이 보호하는 파일입니다. 보호된 경로를 제외하고 변경안을 다시 준비하세요.',
     PLAN_CHANGED: '전송 자료가 바뀌었습니다. 다시 미리보세요.',
     BASE_CHANGED: '선택한 파일이 바뀌었습니다. 기준을 다시 확인하세요.',
     STALE_RUN: '더 최근 상태가 있습니다. 대상과 버전을 다시 확인하세요.',

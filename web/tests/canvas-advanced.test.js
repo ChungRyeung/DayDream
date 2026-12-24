@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { template, analyze, advancedKinds, ports, semantic } from '../graph.js'
+import { template, analyze, advancedKinds, ports, semantic, affected, proofsForCandidate } from '../graph.js'
+import { materialize, linkDefaults } from '../setting-defaults.js'
+import { impact, rerunInspector } from '../rerun-impact.js'
+import { distribute } from '../delegate.js'
 import {
   details,
   toolbar,
@@ -57,7 +60,7 @@ const fakeDialog = () => {
   return app
 }
 
-test('3B palette adds typed conditions, retries, questions and settings on top of the six standard nodes', () => {
+test('3B palette adds typed conditions, retries, questions, merge and settings on top of the six standard nodes', () => {
   const g = draft('empty')
   const s = state(g)
   assert.match(toolbar(s), /data-cv="advanced"/)
@@ -73,7 +76,8 @@ test('3B palette adds typed conditions, retries, questions and settings on top o
     safe(card)
     safe(controls(g, n.id))
   }
-  assert.equal(new Set(g.nodes.map((n) => n.id)).size, 4)
+  assert.equal(new Set(g.nodes.map((n) => n.id)).size, advancedKinds.length)
+  assert.ok(find(g, 'merge'))
   assert.match(controls(g, 'settings'), /data-cv="memories"/)
   assert.match(controls(g, 'condition'), /data-cvf="op"/)
   assert.match(controls(g, 'human'), /data-cvf="choices"/)
@@ -149,6 +153,8 @@ test('3B joins and Red/Green controls track the real Check settings and precise 
   assert.match(controls(g, c.id), /처음 통과한 후보/)
   assert.doesNotMatch(controls(g, c.id), /data-cvf="minSuccess"/)
   assert.match(changeSummary(initial, g), /후보 합류/)
+  assert.equal(analyze(g).allowed, true)
+  ofKind(g, 'Retry').config.role = 'test'
   assert.equal(analyze(g).allowed, false)
   assert.ok(analyze(g).errors.some((x) => x.code === 'INVALID_RETRY'))
 })
@@ -202,10 +208,20 @@ test('3B partial rerun only replays selected nodes and previews reuse, checks an
   assert.match(details(s), /이 노드부터 다시 실행/)
   const app = fakeDialog()
   let replay
+  // The inspector binds rerun checkboxes once, then reads their live state.
+  app.modal.values = [{value:'review',checked:false}]
+  const fields = new Map()
+  const root = {querySelector(key) {
+    if(!fields.has(key))fields.set(key,{value:''})
+    return fields.get(key)
+  }}
+  app.modal.querySelector = key=>key==='[data-replay-inspector]'?root:null
   rerunSelection(s, app, (r) => (replay = r))
   assert.match(app.body, /name="again" value="review" checked/)
   assert.throws(() => app.submit(), /다시 계산/)
-  app.modal.values = checkboxes('review')
+  app.modal.values[0].checked = true
+  app.modal.values[0].onchange()
+  assert.match(root.querySelector('[data-replay-count]').textContent,/시작점 1개/)
   app.submit()
   assert.deepEqual(replay, { parentId: 'prior', from: ['review'] })
   s.run = null
@@ -236,6 +252,86 @@ test('3B partial rerun only replays selected nodes and previews reuse, checks an
   assert.match(html, /README/)
   assert.match(html, /재사용/)
 })
+test('Rerun previews include paid calls and switching a model clears inherited and model-specific settings',()=>{
+  const g=draft('fix-and-test')
+  const c=find(g,'fix').config
+  c.provider='openai-api'
+  assert.match(impact(g,null,[]).get('fix').join(' '), /전송 동의/)
+  Object.assign(c,{provider:'codex',model:'old',modelMode:'inherit',effort:'high'})
+  const roles=g.nodes.filter(n=>n.kind==='Agent')
+  const index=roles.findIndex(n=>n.id==='fix')
+  const ui=rerunInspector(g,null,[{provider:'codex',models:['new'],available:true,efforts:{new:['high']}}])
+  const root={querySelector:key=>({value:key==='[data-reroute="'+index+'"]'?'0':''})}
+  const read=ui.connect({querySelector:()=>root,querySelectorAll:()=>[]})
+  const {working,from}=read()
+  assert.deepEqual(from,['fix'])
+  assert.equal(find(working,'fix').config.model,'new')
+  assert.equal(find(working,'fix').config.modelMode,'replace')
+  assert.equal(find(working,'fix').config.effort,undefined)
+  assert.equal(c.modelMode,'inherit')
+})
+test('Default settings reuse a manual pin, reach future agents, and unbind only automatic links', () => {
+  const g=draft('fix-and-test')
+  const n=insert(g,'Settings',{x:130,y:610})
+  const pin={id:'6b5cb8df-63af-48bb-91ff-97b31b81e935',version:1,digest:'a'.repeat(64)}
+  const config={settingsLayer:'project',modelDefault:'codex=example-model',context:'project'}
+  n.config={...config,settingPin:pin}
+  connect(g,n.id+'.settings','review.settings')
+  const row={layer:'project',value:{...pin,config,name:'default'}}
+  materialize(g,[row])
+  assert.equal(g.nodes.filter(n=>n.kind==='Settings').length,1)
+  assert.equal(find(g,'fix').config.model,'example-model')
+  assert.equal(find(g,'fix').config.modelMode,'inherit')
+  assert.deepEqual(analyze(g).errors,[])
+  const fresh=insert(g,'Agent',{x:180,y:230})
+  linkDefaults(g,fresh)
+  assert.equal(fresh.config.model,'example-model')
+  assert.equal(fresh.config.modelMode,'inherit')
+  assert.ok(n.config.autoTargets.includes(fresh.id))
+  Object.assign(fresh.config,{model:'manual',modelMode:'replace'})
+  materialize(g,[row])
+  assert.equal(fresh.config.model,'manual')
+  assert.equal(g.edges.filter(w=>w.from===n.id+'.settings'&&w.to===fresh.id+'.settings').length,1)
+  materialize(g,[{layer:'project',value:null}])
+  assert.deepEqual(g.edges.filter(w=>w.from===n.id+'.settings'),[{from:n.id+'.settings',to:'review.settings'}])
+  assert.deepEqual(n.config,{...config,settingPin:pin})
+  assert.equal(find(g,'fix').config.model,undefined)
+  assert.equal(fresh.config.model,'manual')
+})
+test('File delegation respects inherited hooks and cleans up automatic wires of new writers',()=>{
+  const g=draft('fix-and-test')
+  ofKind(g,'Workspace').config.files.push('other.mjs')
+  g.maxCalls=12
+  const n=insert(g,'Settings',{x:130,y:610})
+  const pin={id:'6b5cb8df-63af-48bb-91ff-97b31b81e935',version:1,digest:'b'.repeat(64)}
+  const config={settingsLayer:'project',hooks:['guard']}
+  n.config={...config,settingPin:pin}
+  connect(g,n.id+'.settings','review.settings')
+  materialize(g,[{layer:'project',value:{...pin,config,name:'team'}}])
+  find(g,'fix').config.inheritance='empty'
+  assert.throws(()=>distribute(g,'fix',[1,2]),/훅/)
+  n.config.optionalHooks=true
+  const {graph,roles}=distribute(g,'fix',[1,2])
+  assert.ok(find(graph,n.id).config.autoTargets.includes(roles[1].id))
+  materialize(graph,[])
+  assert.deepEqual(graph.edges.filter(e=>e.from===n.id+'.settings'),[{from:n.id+'.settings',to:'review.settings'}])
+})
+test('Changing per-file assertions or the import invalidates writers before replay',()=>{
+  const g=draft('retry')
+  const check=ofKind(g,'Check').config
+  Object.assign(ofKind(g,'Workspace').config,{create:['other.test.mjs']})
+  Object.assign(check,{proofRows:'other.test.mjs | param | assert.equal(total(2, 3, 1), 7) | 7',testModule:'total.mjs'})
+  const [claim]=proofsForCandidate(g,'combined')
+  assert.equal(claim.newTest,true)
+  assert.equal(claim.testModule,'total.mjs')
+  for(const changes of [{proofRows:check.proofRows.replace('param','case1')},{testModule:'other.mjs'}]){
+    const next=copy(g)
+    Object.assign(ofKind(next,'Check').config,changes)
+    const ids=affected(g,next)
+    for(const id of ['fix','spec','review','check'])assert.ok(ids.includes(id))
+    assert.match(changeSummary(g,next),/회귀 조건|테스트 모듈/)
+  }
+})
 test('3B scoped project memory records are explicitly pinned, selected by ID only and forgotten', async () => {
   const g = draft(),
     n = insert(g, 'Settings', { x: 350, y: 900 })
@@ -264,6 +360,8 @@ test('3B scoped project memory records are explicitly pinned, selected by ID onl
     value: {
       '#cv-memo-text': '<script>',
       '#cv-memo-source': 'file.md',
+      '#cv-memo-file': '',
+      '#cv-memo-session': '',
       '#cv-memo-until': '2099-12-31T01:00',
     }[k],
   })

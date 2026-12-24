@@ -20,7 +20,7 @@ test('V89 PC request journal survives a lost reply and rejects a changed digest 
   const body = { ...input, planHash: (await api('plan', input)).context.planHash }
   const key = randomUUID(),
     hash = sha(JSON.stringify(body))
-  const submit = (payload: object, path = 'runs') =>
+  const submit = (payload: object, path = 'runs', nonce?: string) =>
     pc.inject({
       url: '/api/' + path,
       method: 'POST',
@@ -30,6 +30,7 @@ test('V89 PC request journal survives a lost reply and rejects a changed digest 
         'x-canvas': 'local-test',
         'idempotency-key': key,
         'x-canvas-recorded': '1',
+        ...(nonce ? { 'x-canvas-retry': nonce } : {}),
       },
     })
   assert.equal((await submit(body)).statusCode, 409)
@@ -38,14 +39,26 @@ test('V89 PC request journal survives a lost reply and rejects a changed digest 
   assert.equal((await submit({ ...body, goal: 'other' })).statusCode, 409)
   assert.equal((await submit(body, 'plan')).statusCode, 409)
   assert.equal(store.list().length, 0)
-  const res = await submit(body)
+  // A confirmed retry invalidates both a delayed original and any earlier
+  // retry in transit. Only the latest nonce can enter the handler.
+  const retry = { key, path: '/runs', hash, confirm: true }
+  assert.equal((await api('ui/outbox'))[0].unreceived, true)
+  const stale = await api('ui/outbox/retry', retry)
+  const current = await api('ui/outbox/retry', retry)
+  assert.equal((await submit(body)).statusCode, 409)
+  assert.equal((await submit(body, 'runs', stale.nonce)).statusCode, 409)
+  assert.equal(store.list().length, 0)
+  const res = await submit(body, 'runs', current.nonce)
   assert.equal(res.statusCode, 200, res.body)
   const pending = await api('ui/outbox')
   assert.equal(pending.length, 1)
   assert.equal(pending[0].runId, res.json().id)
   assert.ok(!JSON.stringify(pending).includes(input.goal))
   assert.equal((await api('requests/' + key)).run.id, res.json().id)
-  assert.equal((await submit(body)).json().id, res.json().id)
+  assert.equal(pending[0].unreceived, false)
+  assert.equal((await api('ui/outbox/retry', retry, 409)).error, 'RETRY_UNPROVEN')
+  assert.equal((await submit(body, 'runs', current.nonce)).statusCode, 409)
+  assert.equal((await submit(body)).statusCode, 409)
   assert.equal(store.list().length, 1)
   await api('ui/outbox/ack', { key, hash: '0'.repeat(64) }, 409)
   await api('ui/outbox/ack', { key, hash })

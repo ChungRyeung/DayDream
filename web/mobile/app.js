@@ -6,6 +6,7 @@ import {
   permitted,
   payload,
   notificationChanges,
+  notificationView,
   notices,
   topic,
 } from './state.js'
@@ -21,7 +22,7 @@ let invitation,
   pairingTimer,
   pairedOnce,
   pairBusy = false
-let source, watchdog, reconnect, heartbeat, noticeTimer, installer
+let source, watchdog, reconnect, heartbeat, noticeTimer, installer, appliedCursor
 let epoch = 0,
   readId = 0,
   decision,
@@ -29,7 +30,153 @@ let epoch = 0,
   previous,
   registration
 let topics = []
+let pushSettings, pushReading = 0, pushBusy = false
 const prefs = 'canvas.mobile.alerts'
+const reminderPrefix='daydream-status-'
+let reminderTag='',reminderQueue=Promise.resolve(),ackTimer
+const reminderTopics=()=>topics.filter(t=>t!=='complete'&&Object.hasOwn(notices,t)).sort()
+async function getReminders(reg){
+  return (await reg.periodicSync.getTags()).filter(tag=>tag.startsWith(reminderPrefix))
+}
+function scheduleReminders(enable){
+  // Registration names contain only notification categories. Never store
+  // an account, pairing identifier, command or cursor in the browser.
+  reminderQueue=reminderQueue.then(async()=>{
+    const reg=registration
+    if(!reg?.periodicSync)return
+    try{
+      for(const tag of await getReminders(reg))await reg.periodicSync.unregister(tag)
+      reminderTag=''
+      if(enable&&s.online&&s.session){
+        const active=reminderTopics()
+        if(!active.length)throw Error()
+        const tag=reminderPrefix+active.join('.')
+        await reg.periodicSync.register(tag,{minInterval:60*60*1000})
+        reminderTag=tag
+      }
+    }catch{
+      notice('백그라운드 알림 설정을 변경할 수 없습니다. 브라우저의 사이트 권한을 확인하세요.')
+    }
+    if(s.page==='settings')render()
+  }).catch(()=>{})
+}
+function acknowledge(mine){
+  if(ackTimer)return
+  ackTimer=setTimeout(()=>{
+    ackTimer=undefined
+    if(!s.online||!s.session||mine!==epoch||!appliedCursor)return
+    void api('/events/bookmark',{cursor:appliedCursor},{'X-CSRF-Token':s.session.csrfToken}).catch(()=>{})
+  },600)
+}
+
+// Keep the endpoint in PushManager. Never persist the user's subscription in
+// app storage, or send the browser's encryption keys or auth secret to the PC.
+function applicationKey(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(value)) throw Error()
+  const raw = atob(value.replaceAll('-', '+').replaceAll('_', '/') + '=')
+  if (raw.length !== 65 || raw.charCodeAt(0) !== 4) throw Error()
+  return Uint8Array.from(raw, (ch) => ch.charCodeAt(0))
+}
+function sameServer(subscription, key) {
+  const registered = subscription?.options?.applicationServerKey
+  if (!registered) return false
+  const bytes = new Uint8Array(registered)
+  return bytes.length === key.length && key.every((byte, i) => byte === bytes[i])
+}
+async function loadPush() {
+  if (!s.online || s.page !== 'settings' || pushBusy) return
+  const read = ++pushReading
+  const reg = registration
+  if (!reg?.pushManager || !('Notification' in window)) {
+    pushSettings = { unsupported: true }
+    return render()
+  }
+  try {
+    const [pc, sub] = await Promise.all([api('/push'), reg.pushManager.getSubscription()])
+    if (read !== pushReading || !s.online) return
+    const key = pc.available ? applicationKey(pc.publicKey) : undefined
+    pushSettings = {
+      available: !!key,
+      publicKey: pc.publicKey,
+      canRemember: pc.canRemember, remember:pc.remember,
+      topics: pc.subscribed ? pc.topics : (topics.length?[...topics]:['waiting','question','failed','recovery']),
+      active: !!key && !!pc.subscribed && sameServer(sub, key) && Notification.permission === 'granted',
+      existing: !!sub || !!pc.subscribed,
+    }
+  } catch (error) {
+    if (read !== pushReading || !s.online) return
+    if (error.status === 401) return expired()
+    pushSettings = { failed: true }
+  }
+  if (s.page === 'settings') render()
+}
+async function unsubscribeBrowser() {
+  const reg = registration ?? await navigator.serviceWorker?.getRegistration('/')
+  const sub = await reg?.pushManager?.getSubscription()
+  if (sub && !(await sub.unsubscribe())) throw Error()
+  for (const n of (await reg?.getNotifications?.({ tag: 'daydream-push' })) ?? []) n.close()
+}
+async function changePush(action) {
+  if (action === 'reload') return loadPush()
+  if (pushBusy || !s.online || !s.session || !registration?.pushManager) return
+  const mine = epoch
+  const headers = { 'X-CSRF-Token': s.session.csrfToken }
+  const settings = pushSettings
+  if(action!=='disable'&&!settings?.topics?.length)return notice('푸시 알림 종류를 선택하거나 Web Push를 꺼 주세요.')
+  const manager = registration.pushManager
+  const current = () => s.online && epoch === mine
+  pushBusy = true
+  pushReading++
+  render()
+  let created
+  try {
+    if (action === 'disable') {
+      // Revoke locally even if the PC went offline after the button press.
+      const results = await Promise.allSettled([
+        api('/push', { disable: true }, headers), unsubscribeBrowser(),
+      ])
+      if (results.some((result) => result.status === 'rejected')) throw Error()
+      if (current()) notice('이 기기의 Web Push 알림을 껐습니다.')
+      return
+    }
+    if (!settings?.available || !['enable', 'replace'].includes(action)) return
+    const applicationServerKey = applicationKey(settings.publicKey)
+    if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted')
+      throw Error()
+    if (!current()) return
+    let sub = await manager.getSubscription()
+    if (!current()) return
+    if (sub && !sameServer(sub, applicationServerKey)) {
+      // A restart may rotate the PC's key. Never replace an existing
+      // subscription silently, including if the state changed in another tab.
+      if (action !== 'replace' || !settings.existing || !(await sub.unsubscribe())) throw Error()
+      sub = undefined
+    }
+    if (!current()) return
+    if (!sub) {
+      sub = created = await manager.subscribe({ userVisibleOnly: true, applicationServerKey })
+    }
+    if (!current()) throw Error()
+    const result = await api('/push', { publicKey: settings.publicKey, endpoint: sub.endpoint,
+      topics:settings.topics, remember:!!settings.canRemember&&!!settings.remember }, headers)
+    if (!result.subscribed || result.publicKey !== settings.publicKey) throw Error()
+    if (current()) notice('이 기기의 Web Push 알림을 켰습니다.')
+  } catch (error) {
+    if (created) await created.unsubscribe().catch(() => {})
+    if (!current()) return
+    if (error.status === 401) return expired()
+    notice(action === 'disable'
+      ? '해제 상태를 확인하세요. 필요하면 브라우저의 알림 권한을 취소하세요.'
+      : '등록하지 못했습니다. 브라우저 권한과 PC 알림 설정을 확인하세요.')
+  } finally {
+    pushBusy = false
+    if (s.online && s.page === 'settings') {
+      pushSettings = undefined
+      render()
+      void loadPush()
+    }
+  }
+}
 
 function notice(message) {
   status.textContent = message
@@ -62,6 +209,10 @@ function closeSheet() {
   s.flow = undefined
 }
 function reset() {
+  pushReading++
+  pushSettings = undefined
+  clearTimeout(ackTimer)
+  ackTimer=undefined
   epoch++
   readId++
   source?.close()
@@ -75,14 +226,16 @@ function reset() {
 }
 function unpaired(message) {
   reset()
+  scheduleReminders(false)
   clearAlerts([])
-  previous = uncertain = s.runId = s.botId = claim = undefined
+  appliedCursor = previous = uncertain = s.runId = s.botId = claim = undefined
   s.page = 'home'
   clearTimeout(pairingTimer)
   page.innerHTML = ui.welcome(message, !!invitation)
 }
 function expired() {
   invitation = undefined
+  void unsubscribeBrowser().catch(() => {})
   unpaired(pairedOnce ? '인증이 만료되었거나 연결이 해제되었습니다. 새 QR로 다시 연결하세요.' : '')
 }
 function connectionLost() {
@@ -178,6 +331,8 @@ async function askTopic(box) {
   } catch {
     /* Session preference only. */
   }
+  if(reminderTag)scheduleReminders(!!reminderTopics().length)
+  if(s.page==='settings')render()
 }
 async function clearAlerts(active) {
   try {
@@ -189,21 +344,13 @@ async function clearAlerts(active) {
   }
 }
 function notify(snapshot) {
-  const next = {
-    bots: snapshot.bots?.map(({ id, pending, questions }) => ({ id, pending, questions })) ?? [],
-    runs: snapshot.runs.map(({ id, state, generation, needsResponse }) => ({
-      id,
-      state,
-      generation,
-      needsResponse,
-    })),
-  }
+  const next = notificationView(snapshot)
   const active = next.runs.map(topic)
   if (next.bots.some((b) => !b.questions && b.pending)) active.push('waiting')
   if (next.bots.some((b) => b.questions?.length)) active.push('question')
   clearAlerts(active)
   for (const key of notificationChanges(previous, next)) {
-    if (!topics.includes(key) || !registration) continue
+    if (!topics.includes(key) || !registration || snapshot.pushTopics?.includes(key)) continue
     try {
       registration
         .showNotification('DayDream', {
@@ -238,7 +385,9 @@ function render() {
         : s.page === 'flows'
           ? ui.flows(s.snapshot)
           : s.page === 'settings'
-            ? ui.settings(s.session.device, s.last, topics, !!installer)
+            ? ui.settings(s.session.device, s.last, topics, !!installer,
+                {supported:!!registration?.periodicSync,active:!!reminderTag,allowed:!!reminderTopics().length},
+                pushBusy ? { busy: true } : pushSettings)
             : ui.home(s.snapshot)
     dock.innerHTML = ui.nav(s.page)
   }
@@ -257,6 +406,7 @@ function navigate(view, id) {
   page.focus({ preventScroll: true })
   if (s.runId) loadDetail()
   if (s.botId) loadBot()
+  if (view === 'settings') void loadPush()
 }
 
 async function loadBot() {
@@ -312,6 +462,7 @@ function snapshot(next) {
   s.last = Date.now()
   s.online = true
   s.snapshot = next
+  if (first && s.page === 'settings') void loadPush()
   notify(next)
   if (old === next.cursor && !first) return
   if (
@@ -374,8 +525,9 @@ async function connect() {
       }
       uncertain = undefined
     }
-    // Every stream begins with a full, device-scoped snapshot, even on reconnect.
-    source = new EventSource('/api/events')
+    // The phone keeps only a volatile cursor. When missing the PC can use
+    // the last confirmed mark for this exact cookie and sharing epoch.
+    source = new EventSource('/api/events' + (appliedCursor ? '?after=' + appliedCursor : ''))
     pulse()
     source.addEventListener('ping', () => {
       if (mine === epoch) pulse()
@@ -385,8 +537,12 @@ async function connect() {
       pulse()
       try {
         const next = JSON.parse(event.data)
-        if (next.cursor !== event.lastEventId) return connectionLost()
+        if (next.cursor !== event.lastEventId || !/^[a-f0-9]{64}$/.test(next.cursor)) return connectionLost()
         snapshot(next)
+        if (mine === epoch) {
+          appliedCursor = next.cursor
+          acknowledge(mine)
+        }
       } catch {
         connectionLost()
       }
@@ -406,6 +562,7 @@ function showDecision(button) {
   const r = s.detail
   let ref
   if (action === 'run') ref = s.flow = s.snapshot.flows[index]
+  if (action === 'human') ref = r?.human?.[index]
   if (action === 'bot-toggle') ref = s.bot?.rules[index]
   if (action === 'bot-reply' || action === 'bot-retract') ref = s.bot?.items[index]
   if (!permitted(s, action, ref)) return notice('최신 상태를 확인하세요.')
@@ -460,6 +617,7 @@ async function submit(form) {
   try {
     const result = await api(path, body, headers)
     if (action === 'logout') {
+      void unsubscribeBrowser().catch(() => notice('브라우저 설정에서 알림 권한도 해제하세요.'))
       notice('연결을 해제했습니다.')
       return unpaired()
     }
@@ -494,7 +652,17 @@ document.addEventListener('submit', (event) => {
   if (event.target.id === 'decision') submit(event.target)
 })
 document.addEventListener('change', (event) => {
+  if(pushSettings && event.target.matches('[data-push-topic]')){
+    const name=event.target.dataset.pushTopic
+    pushSettings.topics=event.target.checked?[...new Set([...pushSettings.topics,name])]:
+      pushSettings.topics.filter(t=>t!==name)
+  }
+  if(pushSettings && event.target.matches('[data-push-persist]'))pushSettings.remember=event.target.checked
   if (event.target.matches('[data-topic]')) askTopic(event.target)
+  if(event.target.matches('[data-reminder]')){
+    event.target.disabled=true
+    scheduleReminders(event.target.checked)
+  }
 })
 document.addEventListener('click', (event) => {
   const button = event.target.closest('button')
@@ -504,6 +672,7 @@ document.addEventListener('click', (event) => {
   if (nav === 'reload') return connect()
   if (!s.online || s.pending) return
   if (!navigator.onLine || Date.now() - heartbeat > 18000) return connectionLost()
+  if (button.dataset.push) return void changePush(button.dataset.push)
   if (button.dataset.choice !== undefined && decision?.action === 'bot-reply') {
     const input = modal.querySelector('textarea[name="answer"]')
     input.value = decision.ref.question.choices[button.dataset.choice]
@@ -556,7 +725,15 @@ export function start(token) {
     navigator.serviceWorker
       .register('/sw.js')
       .then(() => navigator.serviceWorker.ready)
-      .then((reg) => (registration = reg))
+      .then(async(reg) => {
+        registration=reg
+        void loadPush()
+        if(reg.periodicSync){
+          reminderTag=(await getReminders(reg))[0]||''
+          if(invitation||!reminderTopics().length)scheduleReminders(false)
+          if(s.page==='settings')render()
+        }
+      })
       .catch(() => {})
     navigator.serviceWorker.addEventListener('message', (event) => {
       if (event.data === 'mobile-home' && !s.pending) {

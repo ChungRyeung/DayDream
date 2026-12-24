@@ -97,15 +97,27 @@ export default async function* report(source) {
     }
     const err = details.error?.cause
     // Identify a real failed equality assertion without exporting its values.
-    const assertion =
-      status === 'failed' &&
-      err?.code === 'ERR_ASSERTION' &&
-      ['strictEqual', 'equal'].includes(err.operator) &&
-      ['string', 'number', 'boolean', 'object'].includes(typeof err.expected) &&
-      (err.expected === null || typeof err.expected !== 'object')
-        ? createHash('sha256').update(JSON.stringify(err.expected)).digest('hex')
-        : undefined
-    cases.push({ id, file: relative(root, file).replaceAll('\\', '/'), status, cause, assertion })
+    let assertion
+    if(status==='failed' && err?.code==='ERR_ASSERTION' &&
+      ((['strictEqual','equal'].includes(err.operator) &&
+        (err.expected===null || ['string','number','boolean'].includes(typeof err.expected))) ||
+       (err.operator==='deepStrictEqual' && err.expected!==null && typeof err.expected==='object'))){
+      try {
+        const serialized=JSON.stringify(err.expected)
+        if(serialized?.length<=2048)assertion=createHash('sha256').update(serialized).digest('hex')
+      } catch { /* A non-JSON expected value cannot substantiate a proof. */ }
+    }
+    const path=relative(root, file).replaceAll('\\', '/')
+    const valueType=value=>value===null?'null':Array.isArray(value)?'array':typeof value
+    const frame=status==='failed'&&normalized(err?.stack).replaceAll('\\','/')
+      .match(/^\s+at [^\n]*?<slot>\/([^\n:]{1,256}):(\d+):\d+\)?\s*$/m)
+    const hint=status==='failed'?{
+      ...(err?.code==='ERR_ASSERTION'?{expectedType:valueType(err.expected),actualType:valueType(err.actual)}:{}),
+      category:/^(AssertionError|TypeError|RangeError|ReferenceError)$/.test(err?.name)?String(err.name):undefined,
+      operator:typeof err?.operator==='string'&&/^(equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|notDeepEqual|notDeepStrictEqual|match|doesNotMatch|throws|rejects|ok|fail)$/.test(err.operator)?err.operator:undefined,
+      path:frame?frame[1]:path,line:frame?Number(frame[2]):event.line,
+    }:undefined
+    cases.push({ id, file:path, status, cause, assertion, hint })
   }
   if (suites !== summary.counts.suites || cases.length !== summary.counts.tests) return
   yield '\n' +

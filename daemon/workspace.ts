@@ -3,9 +3,14 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
-import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, parse, relative, resolve, sep, delimiter } from 'node:path'
+import { preparePrivateBase, type CheckoutOwner } from './private-worktree.ts'
 import { cachedDetached } from './snapshot-cache.ts'
+import { takeWarm } from './warm-pool.ts'
+import { assertProjectEdits, pinAttempt, projectFor, samePaths, type ProjectPolicy } from './project-policy.ts'
+import { basename } from 'node:path'
+import { isolation } from './edition.ts'
 
 export type Operations = { create?: string[]; remove?: string[]; moves?: { from: string; to: string }[] }
 export type Selection = Operations & { dir: string; files: string[]; base: 'commit' | 'current' | 'selected' }
@@ -16,13 +21,15 @@ export type Snapshot = Operations & {
   files: TextFile[]
   baseHash: string
   detachedHead?: string
-  cache?: 'hit' | 'miss' | 'bypass'
+  cache?: 'hit' | 'miss' | 'bypass' | 'prepared'
   cacheBytes?: number
+  privateWorktree?: { preparationMs: number; mirrorBytes: number; checkoutBytes: number; borrowedBytes?: number }
   preparationMs: number
 }
 
 const maxFile = 128 * 1024
 const maxTotal = 256 * 1024
+export { diskFile as readSelectedFile }
 const windows = process.platform === 'win32'
 const git = windows
   ? join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'cmd', 'git.exe')
@@ -137,7 +144,7 @@ async function diskFile(root: string, path: string) {
   }
 }
 
-function plumbing(cwd: string, args: string[], allowed = [0], limit = 1024 * 1024) {
+function plumbing(cwd: string, args: string[], allowed = [0], limit = 1024 * 1024, objects?:string) {
   // No inherited Git state, automatic fetch, pager or shell. Only fixed
   // read-only commands touch source repositories. Writes use private slots.
   const env: NodeJS.ProcessEnv = {
@@ -150,6 +157,7 @@ function plumbing(cwd: string, args: string[], allowed = [0], limit = 1024 * 102
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
     GIT_CEILING_DIRECTORIES: dirname(cwd),
+    ...(objects ? { GIT_ALTERNATE_OBJECT_DIRECTORIES:objects } : {}),
   }
   const flags = [
     '--no-pager',
@@ -244,6 +252,16 @@ async function repoInfo(root: string, selected?: string[]) {
   }
 }
 
+// Exclude ordinary saves and index refreshes. Selected index entries are
+// checked separately by repositoryIdentity. Never send ref names to clients.
+export async function originStamp(root:string){
+  const info=await repoInfo(await directory(root))
+  if(!info)return {scope:sha(resolve(root).toLowerCase()),git:false,head:null,branch:null,refs:null,stash:null,identity:null}
+  const stash=await plumbing(info.cwd,['rev-parse','--verify','--quiet','refs/stash'],[0,1])
+  return {scope:sha(resolve(info.cwd).toLowerCase()),git:true,head:info.head,branch:info.branch&&sha(info.branch),
+    refs:info.refs??null,stash:stash.length?sha(stash):null,identity:sha(JSON.stringify(info.gitId))}
+}
+
 // An uncommitted index may still own a staged file whose working copy
 // was deleted. Literal pathspecs alone miss alternate case/Unicode forms.
 async function checkUnbornAliases(cwd: string, names: string[], head?: string | null) {
@@ -312,6 +330,64 @@ async function commitFiles(cwd: string, entries: GitEntry[]) {
   return files
 }
 
+// PC inspector only. Never run a project's git diff driver or return an unrelated path.
+export async function selectedGitDiff(input: Selection & { tests?: string[] }, mode: string, home: string) {
+  requireThat(['staged', 'unstaged', 'all'].includes(mode), 'INVALID_INPUT')
+  const root = await directory(input.dir)
+  requireThat(!root.split(sep).some((p) => privateName.test(p)), 'SECRET_DETECTED')
+  const paths = [
+    ...new Set(
+      [
+        ...input.files,
+        ...(input.tests ?? []),
+        ...(input.create ?? []),
+        ...(input.moves ?? []).map((m) => m.to),
+      ].map(approvedPath),
+    ),
+  ].sort()
+  requireThat(paths.length > 0 && paths.length <= 32, 'INVALID_SELECTION')
+  const repo = await repoInfo(root, paths)
+  requireThat(repo, 'GIT_REQUIRED')
+  const rows = await gitEntries(repo.cwd, repo.head, root, paths)
+  const stamp = async () => JSON.stringify(await repoInfo(root, paths))
+  async function read(side: 'head' | 'index' | 'disk') {
+    const out: TextFile[] = []
+    let size = 0
+    for (const row of rows) {
+      const path = row.path
+      if (side === 'disk') {
+        if (!(await diskStat(root, path))) continue
+        out.push((await diskFile(root, path)).file)
+      } else {
+        const oid = row[side]
+        if (!oid) continue
+        out.push(textFile(path, await plumbing(repo!.cwd, ['cat-file', 'blob', oid], [0], maxFile)))
+      }
+      size += Buffer.byteLength(out.at(-1)!.content)
+      requireThat(size <= maxTotal, 'FILE_TOO_LARGE')
+    }
+    return out
+  }
+  const before = await read(mode === 'unstaged' ? 'index' : 'head')
+  const after = await read(mode === 'staged' ? 'index' : 'disk')
+  requireThat((await stamp()) === JSON.stringify(repo), 'BASE_CHANGED')
+  const parent = await directory(home)
+  requireThat(!inside(root, parent) && !inside(parent, root), 'OVERLAPPING_WORKSPACE')
+  const tmp = join(parent, 'inspect-' + randomUUID())
+  let patch = ''
+  if (changedPaths(before, after).length) {
+    try {
+      patch = await diffTrees(before, after, tmp)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }
+  if (mode !== 'staged')
+    requireThat(JSON.stringify(after) === JSON.stringify(await read('disk')), 'BASE_CHANGED')
+  requireThat((await stamp()) === JSON.stringify(repo), 'BASE_CHANGED')
+  return { mode, patch, patchHash: sha(patch), head: repo.head }
+}
+
 function normalizeOperations(paths: string[], ops: Operations) {
   const create = (ops.create ?? []).map(approvedPath)
   const remove = (ops.remove ?? []).map(approvedPath)
@@ -377,7 +453,9 @@ export async function repositoryIdentity(dir: string, paths: string[]) {
   return sha(JSON.stringify([ids, selected, await repoInfo(root, selected)]))
 }
 
-async function collect(input: Selection) {
+// Only the registration preview supplies a prospective policy. Run requests
+// cannot choose an older revision or manufacture an exception to the PC scope.
+async function collect(input: Selection, prospective?: ProjectPolicy) {
   const { dir, files: selection, base } = input
   requireThat(['current', 'selected', 'commit'].includes(base), 'INVALID_BASE')
   requireThat(Array.isArray(selection) && selection.length <= 32, 'INVALID_SELECTION')
@@ -388,6 +466,16 @@ async function collect(input: Selection) {
   await checkMoveNames(root, [...create, ...remove, ...moves.flatMap((m) => [m.from, m.to])])
   const rootId = await stat(root)
   requireThat(rootId && rootId.isDirectory(), 'UNSAFE_PATH')
+  const registration=prospective??projectFor(root)
+  const project=registration?.enabled?registration:undefined
+  if(project) {
+    requireThat(!relative(root,project.root)&&project.identity===[rootId.dev,rootId.ino].join(':'),
+      'PROJECT_REVISION_CHANGED')
+    const allowed=[...project.files,...project.tests]
+    requireThat(base===project.base&&(project.allowSubset?
+      paths.every(p=>allowed.includes(p))&&project.tests.every(t=>paths.includes(t)):samePaths(paths,allowed))&&
+      targets.every(p=>project.operations.includes(p)), 'PROJECT_POLICY_MISMATCH')
+  }
   const repo = await repoInfo(root)
   const head = repo?.head ?? null
   const diskIds: string[] = []
@@ -412,26 +500,47 @@ async function collect(input: Selection) {
         'DESTINATION_TRACKED',
       )
   }
-  let files: TextFile[] = []
-  // In this allowlist-only profile, selected overlays every selected file
-  // and omits the rest of the project. Current can also work without Git.
+  const files: TextFile[] = []
+  // Older unregistered drafts overlay every selected file. A project can
+  // explicitly overlay just the approved subset on the selected HEAD blobs.
   if (base !== 'current') requireThat(head, 'COMMIT_REQUIRED')
-  if (base === 'commit' && repo && head) {
-    // Detect a save or deletion on disk without reading, hashing or sending
-    // the uncommitted contents. The model still sees only committed blobs.
-    for (const path of paths) {
+  const disk = new Set(base==='commit'?[]:base==='selected'&&project?project.disk.filter(p=>paths.includes(p)):paths)
+  const priorChanges:{path:string;to?:string;head:string}[]=[]
+  if(project?.absent.length){
+    requireThat(repo&&head&&base!=='commit','COMMIT_REQUIRED')
+    const missing=project.absent.map(p=>approvedPath(p.path))
+    const all=[...paths,...targets,...missing]
+    requireThat(all.length<=32&&new Set(all.map(key)).size===all.length,'INVALID_SELECTION')
+    const old=await gitEntries(repo.cwd,head,root,missing)
+    const destinations=new Set<string>()
+    for(const [i,row] of old.entries()){
+      const to=project.absent[i].to
+      requireThat(row.head&&!(await diskStat(root,row.path)),'PROJECT_REVISION_CHANGED')
+      if(to) {
+        requireThat(disk.has(to)&&!destinations.has(to)&&entries.some(x=>x.path===to&&!x.head),'INVALID_MOVE')
+        destinations.add(to)
+      }
+      priorChanges.push({path:row.path,to,head:row.head})
+    }
+  }
+  for (const [i,path] of paths.entries()) {
+    if (!disk.has(path)) {
+      requireThat(repo&&head,'COMMIT_REQUIRED')
       const info = await diskStat(root, path)
       diskIds.push(info ? stamp(info) : 'absent')
-    }
-    if (paths.length) files = await commitFiles(repo.cwd, entries)
-  } else {
-    for (const path of paths) {
+      files.push(...await commitFiles(repo.cwd,[entries[i]]))
+    } else {
       const { file, id } = await diskFile(root, path)
       diskIds.push(id)
       files.push(file)
     }
   }
   const manifest = files.map(metadata)
+  if(project) {
+    requireThat(project.configs.every(c=>manifest.some(f=>f.path===c.path&&f.hash===c.hash)),
+      'PROJECT_REVISION_CHANGED')
+    if(project.refs.length)await sharedProjectFiles(project)
+  }
   requireThat(manifest.reduce((sum, file) => sum + file.bytes, 0) <= maxTotal, 'SELECTION_TOO_LARGE')
   const baseHash = sha(
     JSON.stringify([
@@ -445,10 +554,11 @@ async function collect(input: Selection) {
       create,
       remove,
       moves,
+      ...(registration?[registration,priorChanges]:[]),
     ]),
   )
   const gitChanges = entries.map((entry, i) =>
-    compareEntry(entry, files[i], diskIds[i + targets.length] === 'absent', base !== 'commit'),
+    compareEntry(entry, files[i], diskIds[i + targets.length] === 'absent', disk.has(entry.path)),
   )
   return {
     preview: {
@@ -462,6 +572,11 @@ async function collect(input: Selection) {
       remove,
       moves,
       gitChanges,
+      ...(project?{projectPolicy:{revision:project.revision,base,fromDisk:[...disk],
+        fromCommit:paths.filter(p=>!disk.has(p)),priorChanges,shared:project.refs.map(f=>f.path),
+        stageRefs:project.stageRefs,command:project.command,worktree:project.worktree,
+        readPaths:[...project.files,...project.tests],writePaths:project.writePaths,sendPaths:project.sendPaths,
+        packages:project.packages,runner:project.runner,allowSubset:project.allowSubset,writable:project.writable}}:{}),
     },
     files,
   }
@@ -469,6 +584,34 @@ async function collect(input: Selection) {
 
 export async function preview(input: Selection) {
   return (await collect(input)).preview
+}
+
+export async function previewProject(policy:ProjectPolicy) {
+  const {preview}=await collect({dir:policy.root,base:policy.base,files:[...policy.files,...policy.tests],
+    create:policy.files.length?undefined:policy.operations},policy)
+  return preview
+}
+
+// Read only pre-approved, tracked plain files from the current enclosing
+// repository. These never enter the original write set or model input.
+export async function sharedProjectFiles(policy:ProjectPolicy):Promise<TextFile[]> {
+  if(!policy.refs.length)return []
+  const cwd=policy.sharedRoot
+  requireThat(cwd&&inside(cwd,policy.root)&&relative(cwd,policy.root),'UNSAFE_PATH')
+  const root=await directory(policy.root)
+  const repo=await repoInfo(root,[])
+  requireThat(repo&&!relative(repo.cwd,cwd),'PROJECT_REVISION_CHANGED')
+  const st=await stat(await directory(cwd))
+  requireThat(st&&[st.dev,st.ino].join(':')===policy.sharedIdentity,'PROJECT_REVISION_CHANGED')
+  const files:TextFile[]=[]
+  const tracked=await gitEntries(cwd,repo.head,cwd,policy.refs.map(ref=>approvedPath(ref.path)))
+  for(const [i,ref] of policy.refs.entries()){
+    requireThat(tracked[i].index&&!inside(root,join(cwd,ref.path)),'PROJECT_REVISION_CHANGED')
+    const {file}=await diskFile(cwd,ref.path)
+    requireThat(sha(file.content)===ref.hash,'PROJECT_REVISION_CHANGED')
+    files.push({path:approvedPath('daydream-shared/'+ref.path),content:file.content})
+  }
+  return files
 }
 
 export async function inspectProject(dir: string) {
@@ -482,8 +625,9 @@ export async function inspectProject(dir: string) {
     supportedBases: repo?.head ? ['commit', 'current', 'selected'] : ['current'],
     fileSelection: 'explicit',
     installScripts: false,
-    dependencySetup: 'npm-v3-selected-file-offline',
+    dependencySetup: 'npm-v2-v3-selected-file-offline',
     repositoryHooks: 'disabled',
+    privateWorktree: isolation.privateWorktree && !!repo?.head,
   }
 }
 
@@ -496,13 +640,14 @@ export { directory as checkedDirectory, inside, approvedPath }
 
 // A full clone would also include unapproved history and tracked secrets.
 // Recreate a detached repository exclusively from the approved raw blobs.
-async function initDetached(cwd: string, files: TextFile[]) {
+export async function initDetached(cwd: string, files: TextFile[], objects?:string) {
+  const run = (dir:string,args:string[])=>plumbing(dir,args,[0],1024*1024,objects)
   await plumbing(cwd, ['init', '--quiet', '--template='])
   await plumbing(cwd, ['config', '--local', 'core.hooksPath', nullFile])
   await plumbing(cwd, ['config', '--local', 'protocol.allow', 'never'])
   if (files.length) {
     const ids = (
-      await plumbing(cwd, ['hash-object', '-w', '--no-filters', '--', ...files.map((f) => f.path)])
+      await run(cwd, ['hash-object', '-w', '--no-filters', '--', ...files.map((f) => f.path)])
     )
       .toString()
       .trim()
@@ -511,15 +656,15 @@ async function initDetached(cwd: string, files: TextFile[]) {
       ids.length === files.length && ids.every((id) => /^[a-f0-9]{40,64}$/.test(id)),
       'GIT_INIT_FAILED',
     )
-    await plumbing(cwd, [
+    await run(cwd, [
       'update-index',
       '--add',
       ...files.flatMap((f, i) => ['--cacheinfo', '100644,' + ids[i] + ',' + f.path]),
     ])
   } else await plumbing(cwd, ['read-tree', '--empty'])
-  const tree = (await plumbing(cwd, ['write-tree'])).toString().trim()
+  const tree = (await run(cwd, ['write-tree'])).toString().trim()
   const id = (
-    await plumbing(cwd, [
+    await run(cwd, [
       '-c',
       'user.name=DayDream',
       '-c',
@@ -533,7 +678,7 @@ async function initDetached(cwd: string, files: TextFile[]) {
     .toString()
     .trim()
   requireThat(/^[a-f0-9]{40,64}$/.test(id), 'GIT_INIT_FAILED')
-  await plumbing(cwd, ['update-ref', '--no-deref', 'HEAD', id])
+  await run(cwd, ['update-ref', '--no-deref', 'HEAD', id])
   return id
 }
 
@@ -546,8 +691,22 @@ export async function writeCopy(dir: string, files: TextFile[]) {
   }
 }
 
+// The candidate is always detached and self-contained. Only the temporary
+// host preparer may use the original project's read-only objects environment.
+async function borrowedBase(parent:string, root:string, files:TextFile[], head:string, owner?:CheckoutOwner) {
+  const repo=await repoInfo(root,files.map(f=>f.path))
+  requireThat(repo && repo.head===head && head.length===40,'BORROW_UNAVAILABLE')
+  const objects=await directory(join(repo.cwd,'.git','objects'))
+  requireThat(!objects.includes(delimiter) && !/[\r\n"]/.test(objects),'BORROW_UNAVAILABLE')
+  const before=JSON.stringify(repo)
+  const result=await preparePrivateBase(parent,head,files,owner,{objects,init:initDetached})
+  requireThat(before===JSON.stringify(await repoInfo(root,files.map(f=>f.path))),'BASE_CHANGED')
+  return result
+}
+
 export async function snapshot(
-  input: Selection & { attemptDir: string; expectedHash: string; cacheRoot?: string },
+  input: Selection & { attemptDir: string; expectedHash: string; cacheRoot?: string; worktreeOwner?: CheckoutOwner },
+  privateWorktree = isolation.privateWorktree,
 ): Promise<Snapshot> {
   const started = Date.now()
   const {
@@ -555,12 +714,20 @@ export async function snapshot(
     files,
   } = await collect(input)
   requireThat(baseHash === input.expectedHash, 'BASE_CHANGED')
+  const profile=projectFor(root)
+  if(profile?.enabled){
+    if(profile.worktree==='independent') privateWorktree=false
+    if(profile.worktree==='private'){
+      requireThat(privateWorktree&&head&&!files.some(f=>/(^|\/)\.gitattributes$/i.test(f.path)),'UNSUPPORTED_WORKTREE')
+    }
+  }
   const parent = await directory(input.attemptDir)
   requireThat(!inside(root, parent) && !inside(parent, root), 'OVERLAPPING_WORKSPACE')
   // a/ and b/ give git diff --no-index --no-prefix standard patch paths.
   const baseDir = join(parent, 'a')
   const candidateDir = join(parent, 'b')
-  for (const dir of [baseDir, candidateDir]) await writeCopy(dir, files)
+  const linked = privateWorktree && head && !files.some((f) => /(^|\/)\.gitattributes$/i.test(f.path))
+  if (!linked) await writeCopy(baseDir, files)
   const cacheRoot = input.cacheRoot
   const init = () => initDetached(candidateDir, files)
   const eligible =
@@ -569,18 +736,26 @@ export async function snapshot(
     isAbsolute(cacheRoot) &&
     resolve(cacheRoot) === cacheRoot &&
     [root, parent].every((path) => !inside(path, cacheRoot) && !inside(cacheRoot, path))
-  const detached = eligible
+  const prepared = eligible && input.worktreeOwner
+    ? await takeWarm(input.worktreeOwner.store,cacheRoot,baseHash,candidateDir,directory) : undefined
+  if(!prepared)await writeCopy(candidateDir,files)
+  const detached = prepared ?? (eligible
     ? await cachedDetached(cacheRoot, baseHash, candidateDir, init, directory)
-    : { detachedHead: head ? await init() : undefined, cache: 'bypass' as const, cacheBytes: 0 }
+    : { detachedHead: head ? await init() : undefined, cache: 'bypass' as const, cacheBytes: 0 })
   const { detachedHead } = detached
+  const worktree = linked && detachedHead ? isolation.borrowObjects && head
+    ? await borrowedBase(parent,root,files,head,input.worktreeOwner)
+    : await preparePrivateBase(parent, detachedHead, files,input.worktreeOwner) : undefined
   await verifyCopy(candidateDir, files, !!detachedHead)
   requireThat((await preview(input)).baseHash === baseHash, 'BASE_CHANGED')
+  pinAttempt(profile,basename(parent),baseHash)
   return {
     baseDir,
     candidateDir,
     files,
     baseHash,
     ...detached,
+    ...(worktree ? { privateWorktree: worktree } : {}),
     preparationMs: Date.now() - started,
     create,
     remove,
@@ -588,7 +763,7 @@ export async function snapshot(
   }
 }
 
-export async function verifyCopy(dir: string, expected: TextFile[], git = false) {
+export async function verifyCopy(dir: string, expected: TextFile[], git: boolean | 'linked' = false) {
   requireThat(relative(await directory(dir), dir) === '', 'UNSAFE_PATH')
   const names = new Set<string>()
   for (const { path, content } of expected) {
@@ -606,7 +781,7 @@ export async function verifyCopy(dir: string, expected: TextFile[], git = false)
     const prefix = pending.pop()!
     for (const entry of await readdir(join(dir, prefix), { withFileTypes: true })) {
       const name = prefix + entry.name
-      if (git && name === '.git' && entry.isDirectory()) continue
+      if (git && name === '.git' && (git === 'linked' ? entry.isFile() : entry.isDirectory())) continue
       requireThat(names.delete(name), 'COPY_CHANGED')
       if (entry.isDirectory()) pending.push(name + '/')
       else requireThat(entry.isFile(), 'COPY_CHANGED')
@@ -615,7 +790,7 @@ export async function verifyCopy(dir: string, expected: TextFile[], git = false)
   requireThat(!names.size, 'COPY_CHANGED')
 }
 
-export async function propose(source: Snapshot, edits: TextFile[]) {
+export function candidatePlan(source: Snapshot, edits: TextFile[]) {
   const { baseDir, candidateDir, files, detachedHead } = source
   const parent = dirname(baseDir)
   requireThat(baseDir === join(parent, 'a') && candidateDir === join(parent, 'b'), 'UNSAFE_PATH')
@@ -650,6 +825,13 @@ export async function propose(source: Snapshot, edits: TextFile[]) {
   requireThat(manifest.reduce((sum, f) => sum + f.bytes, 0) <= maxTotal, 'SELECTION_TOO_LARGE')
   const changed = changedPaths(files, candidate)
   requireThat(changed.length, 'NO_CHANGES')
+  assertProjectEdits(baseDir,changed)
+  return {before,next,candidate,changed,manifest}
+}
+export async function propose(source: Snapshot, edits: TextFile[]) {
+  const {baseDir,candidateDir,files,detachedHead}=source
+  const parent=dirname(baseDir)
+  const {before,next,candidate,changed,manifest}=candidatePlan(source,edits)
   await verifyCopy(baseDir, files)
   await verifyCopy(candidateDir, files, !!detachedHead)
   const oldDirs = new Set<string>()

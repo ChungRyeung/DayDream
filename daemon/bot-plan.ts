@@ -2,8 +2,8 @@ import { relative } from 'node:path'
 import { id } from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
 import { z } from '../shared/flow.ts'
-import { nextCron } from './automations.ts'
-import { githubRepo, connectGithub, type GithubSource } from './bot-events.ts'
+import { nextCron, roleAuthority } from './automations.ts'
+import { githubRepo, connectGithub, eventKinds, bitbucketSource, type GithubSource } from './bot-events.ts'
 import { botRoute, instructions } from './bot-model.ts'
 import { assertRuleModels, projectPin, iso, positive, type Bot, type Config, type Item } from './bot-state.ts'
 import { withLocalInference } from './provider-policy.ts'
@@ -13,24 +13,35 @@ import { policy } from './review.ts'
 import { getFlow } from './flow-library.ts'
 import { planCanvas } from './flow-plan.ts'
 import { ensure } from './team-plan.ts'
-import { preview } from './workspace.ts'
+import { collectSelection } from './workspace.ts'
+import { checkCommand, hasOfflineRunner } from './checks.ts'
+import { suiteHash } from './verify.ts'
+import { testRunner } from '../web/graph.js'
+import { registeredCondition } from './bot-conditions.ts'
 
 const common = z.strictObject({
   timeZone: z.string().trim().min(1).max(64).default('Asia/Seoul'),
   dailyLimit: positive.max(24),
+  dailyCalls: positive.max(2400).optional(),
+  wonPerHour: z.number().int().min(0).max(100000000).optional(),
   useMemory: z.boolean().default(false),
 })
 const flow = common.extend({
   flowId: id,
   version: positive,
-  precheck: z.enum(['always', 'changed', 'tests']),
+  precheck: z.enum(['always', 'changed', 'tests', 'failed_tests','registered']),
+  condition:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
 })
 const periodic = flow.extend({ minutes: positive.max(10080) })
 export const configSchema = z.discriminatedUnion('kind', [
   flow.extend({ kind: z.literal('cron'), cron: z.string().trim().min(1).max(128) }),
   periodic.extend({ kind: z.literal('interval') }),
   periodic.extend({ kind: z.literal('checkup'), precheck: z.literal('changed') }),
-  periodic.extend({ kind: z.literal('event'), repo: githubRepo }),
+  periodic.extend({
+    kind: z.literal('event'),
+    repo: githubRepo,
+    eventType: z.enum(eventKinds).optional(),
+  }),
   common.extend({ kind: z.literal('memory'), precheck: z.literal('always') }),
 ])
 export function day(c: Config, now: number) {
@@ -52,7 +63,7 @@ export function flowFor(engine: Engine, b: Bot, c: Config) {
   const ws = graph.nodes.find((n) => n.kind === 'Workspace')?.config
   ensure(ws?.dir && ws.files?.length && ws.base && !relative(ws.dir, b.dir), 'BOT_WORKSPACE_MISMATCH')
   ensure(c.kind !== 'checkup' || graph.scope === 'read_only', 'CHECKUP_READ_ONLY')
-  ensure(c.precheck !== 'tests' || !!ws.tests?.length, 'TEST_REQUIRED')
+  ensure(!['tests', 'failed_tests'].includes(c.precheck) || !!ws.tests?.length, 'TEST_REQUIRED')
   const questions = graph.nodes.filter((n) => n.kind === 'Human')
   return {
     graph,
@@ -91,8 +102,11 @@ export async function prepare(
   c: Config,
   source?: GithubSource,
   item?: Item,
+  selection?: Awaited<ReturnType<typeof collectSelection>>,
 ) {
-  const { graph, questions } = flowFor(engine, b, c)
+  const { graph, questions, source: workspace } = flowFor(engine, b, c)
+  if(c.eventType==='bitbucket_pr')
+    ensure(source && hashBody(source)===hashBody(bitbucketSource(c.repo!)),'BOT_AUTHORITY_CHANGED')
   const answers = Object.fromEntries(
     questions.map((n) => [n.id, item?.answers?.[n.id] ?? n.config.choices?.[0] ?? '…']),
   )
@@ -113,13 +127,35 @@ export async function prepare(
       : '')
   const plan = await withLocalInference(() => planCanvas(engine, input, { inspectAll: true, botContext }))
   const { summary } = plan
-  const roles = summary.roles.map(({ context, ...rest }) => rest)
-  const pin = hashBody([owner(b, f, c, source), summary.graphHash, plan.repository, roles])
+  const roles = summary.roles.map(roleAuthority).map(({ context, ...rest }) => rest)
+  const authority: unknown[] = [owner(b, f, c, source), summary.graphHash, plan.repository, roles]
+  let approvedSuite: string | undefined
+  let precheck: { command: string[]; tests: string[]; fingerprint: string; source?:string } | undefined
+  if (c.precheck==='registered') {
+    precheck=registeredCondition(c.condition,b.dir)
+    authority.push(precheck.fingerprint)
+  }
+  if (c.precheck === 'tests' || c.precheck === 'failed_tests') {
+    const { tests } = plan.input
+    ensure(tests.length && (tests.every((t) => testRunner(t) === 'node') || hasOfflineRunner(tests)),
+      'OFFLINE_CHECK_REQUIRED')
+    const selected = selection ?? await collectSelection(workspace)
+    ensure(selected.preview.baseHash === plan.input.expectedHash, 'BASE_CHANGED')
+    const suite = selected.files.filter((file) => tests.includes(file.path))
+    ensure(suite.length === tests.length, 'TEST_REQUIRED')
+    // Pin the exact test files and runner policy at consent. Source files may
+    // evolve between runs, but each launch binds its entire staged copy.
+    precheck = { command: checkCommand(tests), tests, fingerprint: suiteHash(suite, tests) }
+    authority.push(precheck)
+    approvedSuite = suiteHash(selected.files, tests)
+  }
+  const pin = hashBody(authority)
   ensure(!relative(plan.input.dir, b.dir), 'BOT_WORKSPACE_MISMATCH')
-  return { input, plan, pin }
+  return { input, plan, pin, approvedSuite, precheck }
 }
 export async function inspect(engine: Engine, b: Bot, f: Profile, c: Config, at = Date.now()) {
   day(c, at)
+  ensure((c.precheck==='registered')===!!c.condition,'BOT_CONDITION_REQUIRED')
   let time = at
   const nextSlots = Array.from({ length: 3 }, () => iso((time = nextAt(c, time))))
   let pin: string,
@@ -135,17 +171,19 @@ export async function inspect(engine: Engine, b: Bot, f: Profile, c: Config, at 
     files = ['MEMORY.md', '새 대화']
   } else {
     const flow = flowFor(engine, b, c)
-    if (c.kind === 'event') source = await connectGithub(c.repo!)
-    const view = await prepare(engine, b, f, c, source)
+    ensure(!c.dailyCalls || flow.graph.maxCalls<=c.dailyCalls,'BOT_DAILY_CALLS')
+    if (c.kind === 'event') source = c.eventType==='bitbucket_pr'?bitbucketSource(c.repo!):await connectGithub(c.repo!)
+    const selected = await collectSelection(flow.source)
+    const view = await prepare(engine, b, f, c, source, undefined, selected)
     pin = view.pin
-    const check = await preview(flow.source)
+    const check = selected.preview
     ensure(check.baseHash === view.plan.input.expectedHash, 'BASE_CHANGED')
     digest = hashBody(check.files)
     files = flow.source.files
     localOnly = !!flow.graph.localOnly
     name = flow.name + ' v' + c.version
     models = view.plan.summary.roles.map((r) => r.id + ' · ' + r.provider + (r.model ? ' / ' + r.model : ''))
-    details = view.plan.summary
+    details = { ...view.plan.summary, precheck: view.precheck }
   }
   const consentHash = hashBody([pin, b.version, f.version, digest])
   return {
@@ -158,7 +196,7 @@ export async function inspect(engine: Engine, b: Bot, f: Profile, c: Config, at 
       name,
       files,
       models,
-      nextSlots,
+      nextSlots:c.eventType==='bitbucket_pr'?[]:nextSlots,
       source: source && { login: source.login, repo: source.repo },
       details,
     },

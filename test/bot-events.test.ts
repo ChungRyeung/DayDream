@@ -126,6 +126,63 @@ test('DEV-32 · polling keeps a fixed lower bound across same-second pages and f
   )
 })
 
+test('DEV-32 · workflow failures match actor, repository and attempt without passing CI output', async (t) => {
+  const run = {
+    id: 88,
+    run_attempt: 2,
+    status: 'completed',
+    conclusion: 'failure',
+    updated_at: new Date().toISOString(),
+    actor: user,
+    triggering_actor: user,
+    repository,
+    head_repository: repository,
+    display_title: 'SECRET-DO-NOT-SEND',
+  }
+  const start = new Date(Date.now() - 60000).toISOString()
+  const result = await pollGithub(
+    source,
+    start,
+    async (path) => {
+      if (!path.includes('?')) return readSource(path)
+      const url=new URL('https://api.github.com/'+path)
+      assert.equal(url.pathname,'/repos/Acme/Board/actions/runs')
+      const {created,...params}=Object.fromEntries(url.searchParams)
+      assert.deepEqual(params,{actor:'Owner',status:'failure',per_page:'50',page:'1'})
+      const [lower,upper]=created.split('..')
+      assert.equal(lower,'1970-01-01T00:00:00Z')
+      assert.ok(Date.parse(upper)>=Date.parse(start)&&Date.parse(upper)<=Date.now())
+      return {
+        workflow_runs: [
+          run,
+          { ...run, triggering_actor: { id: 93 } },
+          { ...run, head_repository: { id: 2 } },
+          { ...run, actor: { id: 93 }, triggering_actor: { id: 93 } },
+          { ...run, conclusion: 'success' },
+        ],
+      }
+    },
+    'workflow_failure',
+  )
+  assert.equal(result.events.length, 1)
+  assert.equal(result.events[0].id, 'github:15:workflow_failure:88:2')
+  assert.doesNotMatch(JSON.stringify(result.events), /DO-NOT-SEND/)
+  const received: BotEvent[] = []
+  const { start: listen, send } = await receiver(t, (event) => {
+    received.push(event)
+  })
+  await listen()
+  const deliver = (workflow_run: typeof run) =>
+    send(JSON.stringify({ action: 'completed', repository, sender: user, workflow_run }), {
+      'x-github-event': 'workflow_run',
+    })
+  assert.equal(await deliver({ ...run, conclusion: 'success' }), 202)
+  assert.equal(await deliver({ ...run, triggering_actor: { ...user, id: 12 } }), 401)
+  assert.equal(await deliver(run), 202)
+  assert.equal(await deliver(run), 202)
+  assert.deepEqual(received, result.events)
+})
+
 test('External comments stay within a single boundary, drop controls and redact common credentials', () => {
   const text = sanitizeEventBody(
     [

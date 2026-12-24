@@ -1,3 +1,5 @@
+import {guardOrigin} from './origin.ts'
+import { attemptRoot } from './attempt-space.ts'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdir, readFile, writeFile, lstat, statfs } from 'node:fs/promises'
@@ -21,12 +23,14 @@ import {
   type FileAttributes,
 } from './effects.ts'
 import { readPrepared, policy, sameDisk, checkDisk, checkedMoves, type Prepared } from './review.ts'
+import { assertProjectEnvironment } from './checks.ts'
 import { repositoryIdentity } from './merge.ts'
-import { Ownership } from './ownership.ts'
-import { checkSlot, compareChecks } from './checks.ts'
+import { Ownership,type GroupLease } from './ownership.ts'
+import { checkSlot, compareChecks, requireCheckBoundary } from './checks.ts'
 import { suiteHash } from './verify.ts'
 import type { Store } from './store.ts'
 import { checkedDirectory, checkMoveNames } from './workspace.ts'
+import { beforeApply, afterEffect } from './lifecycle.ts'
 
 type Direction = ReceiptView['direction']
 type Intent = {
@@ -67,6 +71,7 @@ function fail(text: string): never {
 }
 function publicReceipt(r: Journal): ReceiptView {
   const { root, epoch, operations, repository, paths, approval, decision, ...safe } = r
+  if(safe.backupExpiredAt)delete safe.backupHash
   return safe
 }
 function expected(op: Op) {
@@ -200,7 +205,35 @@ export class Writer {
   constructor(store: Store, registry: Ownership) {
     this.store = store
     this.registry = registry
-    this.reconcile()
+    if(!store.recoveryOnly) this.reconcile()
+  }
+  // An offline reader never creates a missing ownership marker, processes
+  // unrelated receipts or upgrades locks when its authority is unclear.
+  async recoverOffline(id:string, keep:boolean, confirm?:string) {
+    if(!this.store.recoveryOnly)fail('DATABASE_RECOVERY_ONLY')
+    const r=this.journal(id)
+    if (!incomplete(r.state))fail('RECOVERY_NOT_REQUIRED')
+    this.assertOwner(r)
+    const before=await this.observe(id)
+    const action=keep?'confirm-kept':'recover'
+    const digest=hashBody([this.store.profileId,action,id,r.epoch,before.observation])
+    if (!confirm) return {...before,action,confirm:digest}
+    if(confirm!==digest)fail('STALE_CONFIRMATION')
+    if(r.state==='preparing'&&!r.operations.some(o=>o.intent||o.applied)) {
+      r.state='aborted_before_write'
+      r.problem='INTERRUPTED_BEFORE_WRITE'
+      this.record(r,'aborted_before_write')
+      this.registry.release(id,r.epoch)
+      return publicReceipt(r)
+    }
+    if (r.state!=='partial') {
+      r.state='partial'
+      r.problem='RECOVERY_REQUIRED'
+      this.record(r,'interrupted')
+    }
+    const after=await this.observe(id)
+    if(hashBody(after.actual)!==hashBody(before.actual))fail('STALE_OBSERVATION')
+    return this.restore(randomUUID(),id,action,{version:r.version,observation:after.observation})
   }
   journal(id: string) {
     return this.store.read<Journal>('receipt', id)
@@ -210,6 +243,7 @@ export class Writer {
   }
   private persist(r: Journal, phase: string, update: Partial<Run> = {}) {
     this.store.save('receipt', r.id, r)
+    afterEffect(this.store,r,phase)
     return this.store.revise(r.runId, {
       state: viewState(r.state),
       phase,
@@ -237,8 +271,37 @@ export class Writer {
     // Reserve is committed in the shared DB first. A reservation alone cannot
     // have produced any effects without a pending receipt in this locked DB.
     for (const m of markers) {
+      if (m.receipt.startsWith('batch-')) {
+        const g=this.store.find<{lease?:GroupLease}>('file-group',m.receipt.slice(6))
+        if(g?.lease){
+          if(g.lease.id!==m.receipt||g.lease.epoch!==m.epoch)throw new Problem(423,'LOCK_EPOCH_MISMATCH')
+          continue
+        }
+        // A parent can be left between reservation and claim, or commit and release.
+        this.registry.release(m.receipt,m.epoch)
+        continue
+      }
+      if (m.receipt.startsWith('file-')) {
+        const file = this.store.find<{state:string; epoch:string}>('file-receipt', m.receipt)
+        if (file && ['pending','partial'].includes(file.state)) {
+          if (file.epoch !== m.epoch) throw new Problem(423,'LOCK_EPOCH_MISMATCH')
+          continue
+        }
+      }
       if (!ids.includes(m.receipt) || !incomplete(this.journal(m.receipt).state))
         this.registry.release(m.receipt, m.epoch)
+    }
+    for (const id of this.store.keys('file-receipt')) {
+      const file = this.store.read<{id:string; state:string; version:number; problem?:string}>('file-receipt', id)
+      if (!['pending','partial'].includes(file.state)) continue
+      if (!markers.some(m => m.receipt === id)) throw new Problem(423, 'OWNERSHIP_UNCONFIRMED')
+      if (file.state === 'pending') {
+        file.state = 'partial'
+        file.problem = 'INTERRUPTED'
+        file.version++
+        this.store.tx(() => this.store.save('file-receipt', id, file))
+        this.registry.remember(file)
+      }
     }
     for (const id of ids) {
       const r = this.journal(id)
@@ -293,6 +356,7 @@ export class Writer {
         return o ? expected(o) : f
       })
       await checkDisk(r.root, expectedFiles, r.repository)
+      await guardOrigin(this.store,this.store.get(r.runId))
     } else {
       const groups = pendingReverseGroups(r)
       const files = r.operations.filter((op) => groups.has(op.group)).map(expected)
@@ -331,6 +395,7 @@ export class Writer {
     await this.backupData(r)
   }
   async backupData(r: Journal) {
+    if (r.backupExpiredAt) fail('BACKUP_EXPIRED')
     if (!r.backupHash) fail('NO_BACKUP')
     await checkedDirectory(join(this.store.dir, 'backups'))
     const stat = await lstat(this.file(r))
@@ -469,6 +534,7 @@ export class Writer {
   private async perform(r: Journal, p: Prepared) {
     try {
       await this.guard(r, p)
+      await assertProjectEnvironment(this.store,this.store.get(r.runId))
       await preflight(
         r.root,
         r.operations.map((op) => op.before),
@@ -476,6 +542,7 @@ export class Writer {
       await this.backup(r)
       this.boundary?.('backup_verified', r.id)
       await this.guard(r, p)
+      await assertProjectEnvironment(this.store,this.store.get(r.runId))
       r.state = 'pending'
       this.record(r, 'pending', true)
       // An aborted proof transaction exercises every destination and backup
@@ -514,14 +581,16 @@ export class Writer {
       try {
         await this.guard(r, p)
         hash = suiteHash(p.final, p.tests)
+        const mode = requireCheckBoundary(this.store.get(r.runId).input)
         const cases = await checkSlot(
-          join(this.store.dir, 'attempts', this.store.get(r.runId).attemptId, 'post-' + r.id),
+          join(attemptRoot(this.store,this.store.get(r.runId).attemptId), 'post-' + r.id),
           p.final,
           p.tests,
           new AbortController().signal,
           undefined,
-          undefined,
+          mode,
           this.store,
+          hash,
         )
         await this.guard(r, p)
         const report = compareChecks(p.review.check.candidate, cases)
@@ -551,9 +620,11 @@ export class Writer {
     this.registry.release(r.id, r.epoch)
     return publicReceipt(r)
   }
-  async apply(key: string, runId: string, body: Approval) {
+  async apply(key: string, runId: string, body: Approval, parent?:GroupLease) {
     const { stateVersion, ...choice } = body
     const decision = hashBody([runId, 'apply', choice])
+    if(!this.store.receipt(key)&&!this.store.get(runId).receiptId)
+      await guardOrigin(this.store,this.store.get(runId))
     let fresh: Journal | undefined
     let existing: string | undefined
     let reserved: { id: string; epoch: string } | undefined
@@ -580,8 +651,9 @@ export class Writer {
         )
           fail('STALE_APPROVAL')
         const p = readPrepared(this.store, run)
+        beforeApply(this.store,run.id,p.review.reviewHash,p.review.changed)
         const id = randomUUID()
-        const epoch = this.registry.reserve(p.root, id)
+        const epoch = this.registry.reserve(p.root, id,parent)
         reserved = { id, epoch }
         fresh = newReceipt(run, p, body, decision, id, epoch)
         return this.persist(fresh, 'backup_preparing', { decisionHash: decision })
@@ -657,6 +729,7 @@ export class Writer {
     id: string,
     action: 'undo' | 'recover' | 'confirm-kept',
     body: { version: number; groups?: string[]; observation?: string },
+    parent?:GroupLease,
   ) {
     const replay = () => {
       const old = this.store.receipt(key)
@@ -675,6 +748,7 @@ export class Writer {
       committed = false
     try {
       if (action === 'undo') {
+        if(r.backupExpiredAt) fail('BACKUP_EXPIRED')
         if (!['applied', 'partially_undone'].includes(r.state)) fail('UNDO_NOT_AVAILABLE')
         const left = r.groups.filter((g) => !g.restored).map((g) => g.id)
         const selected = body.groups ?? left
@@ -684,7 +758,7 @@ export class Writer {
           selected.some((g) => !left.includes(g))
         )
           fail('INVALID_GROUP')
-        r.epoch = this.registry.reserve(r.root, id)
+        r.epoch = this.registry.reserve(r.root, id,parent)
         reserved = true
         r.direction = 'undo'
         r.selected = selected

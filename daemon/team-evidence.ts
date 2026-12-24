@@ -28,7 +28,8 @@ export function sealRole(store: Store, run: Run, role: AgentRole, save = false) 
         asset.patchHash === role.patchHash &&
         role.patch &&
         sha(role.patch) === role.patchHash &&
-        asset.edits.every((e) => permitted?.includes(e.path)),
+        asset.edits.every((e) => permitted?.includes(e.path) &&
+          (!role.writePaths || role.writePaths.includes(e.path))),
       'DAMAGED_ROLE_PATCH',
     )
   }
@@ -40,6 +41,7 @@ export function sealRole(store: Store, run: Run, role: AgentRole, save = false) 
     role.signature,
     role.inputHash,
     role.feedbackHash,
+    ...(role.hostPlanHash ? [role.hostPlanHash] : []),
     role.summary,
     role.verdict,
     role.findings,

@@ -52,6 +52,7 @@ test('P5-1 / V34 · webhook racing a poll has one owner, one durable event, and 
     url: 'https://github.com/Acme/Board/issues/4#issuecomment-42',
   }
   for (const changes of [
+    { eventType: 'workflow_failure' as const },
     { actorId: 23 },
     { repo: 'Acme/Other' },
     { repositoryId: 16 },

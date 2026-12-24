@@ -72,6 +72,15 @@ test('V60 · reject protected ACLs before review without changing the original',
   execFileSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [file(source), '/inheritance:d'], {
     windowsHide: true,
   })
+  // A restricted Windows token can make icacls report success while
+  // leaving the fixture's DACL inherited. Check that precondition separately.
+  const protectedAcl = execFileSync(
+    join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:AC_TEST_PATH -ErrorAction Stop).AreAccessRulesProtected'],
+    { env: { SystemRoot: process.env.SystemRoot, AC_TEST_PATH: file(source) }, windowsHide: true, encoding: 'utf8' },
+  ).trim()
+  if (protectedAcl === 'False') return t.skip('Windows sandbox kept the fixture ACL inherited')
+  assert.equal(protectedAcl, 'True')
   await assert.rejects(inspect(source, target), /UNSAFE_FILE_ATTRIBUTES/)
   assert.equal(await content(source), before)
   assert.deepEqual(await readdir(dir), [source])

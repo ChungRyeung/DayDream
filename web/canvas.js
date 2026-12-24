@@ -1,3 +1,6 @@
+import { draftGraph } from './draft-graph.js'
+import {settingVersions,takeDefault} from './setting-versions.js'
+import {defaultsManager,linkDefaults} from './setting-defaults.js'
 import {
   memoryManager,
   questions,
@@ -7,6 +10,7 @@ import {
   replyBody,
   mayAnswer,
 } from './canvas-advanced.js'
+import {editBudget,costHistory} from './budget.js'
 import {
   compatible,
   defaultTemplate,
@@ -14,6 +18,7 @@ import {
   defaultInstruction,
   template,
   analyze,
+  projectOutput,
   kinds,
   advancedKinds,
   validateShape,
@@ -37,6 +42,7 @@ import {
   insert,
 } from './canvas-model.js'
 import { setupStage } from './canvas-stage.js'
+import { checkpointBoard } from './context-timeline.js'
 import {
   cb,
   skeleton,
@@ -59,13 +65,14 @@ import {
 } from './canvas-view.js'
 import { roleSkills } from './actions.js'
 import { ttyPicker } from './tty-picker.js'
-import { e, providers, fold, json, errorText, kv } from './ui.js'
+import { e, providers, paidHosts, fold, json, errorText, kv } from './ui.js'
 
 // A connection check may start CLI processes. Probe each assigned provider once,
 // and keep unrelated servers and paid profiles out of this workflow's check.
 export async function probeAssignments(graph, post, all = false) {
   const active = new Set(graph.nodes.filter((n) => n.kind === 'Agent').map((n) => n.config.provider))
-  const requested = ['codex', 'claude', 'gemini', 'ollama', 'lmstudio'].filter(
+  const requested = ['codex', 'claude', 'gemini', 'ollama', 'lmstudio',
+    ...(graph.localOnly?['isolated']:Object.keys(paidHosts).filter(p=>active.has(p)))].filter(
     (p) => (all || active.has(p)) && (!graph.localOnly || isLocal(p)),
   )
   const results = await Promise.all(
@@ -85,6 +92,8 @@ export function canvasEditor(root, app) {
     dirty: false,
     selected: '',
     tab: 'node',
+    // Kept out of graph serialization, subflows, shared settings and replay.
+    apiRefs: new WeakMap(),
     panel: true,
     view: { x: 0, y: 0, z: 1 },
     undo: [],
@@ -98,6 +107,7 @@ export function canvasEditor(root, app) {
   const narrow = () => matchMedia('(max-width: 899px)').matches
   const isOpen = () => !root.hidden
   const editable = () => !s.run && isOpen()
+  const settingDefaults=defaultsManager(app,s,editable,commit)
   const closeMenu = () => {
     $('#cv-palette').hidden = true
   }
@@ -137,6 +147,8 @@ export function canvasEditor(root, app) {
       s.pending = null
       s.edge = null
       s.selected = ''
+      if(s.run)sessionStorage.removeItem('ddNode')
+      if(s.run)app.pick(s.run.id,'')
       closeMenu()
       if (narrow()) s.panel = false
       paint()
@@ -195,17 +207,22 @@ export function canvasEditor(root, app) {
       if (match) match.focus({ preventScroll: true })
     }
   }
-  function choose(id, reveal = true) {
+  function choose(id, reveal = true, notify = true) {
     if (!find(s.graph, id)) return
     s.selected = id
+    if(s.run)sessionStorage.ddNode=s.run.id+'/'+id
     s.group = []
     s.edge = null
     s.pending = null
-    s.panel = true
+    if(!s.docked) s.panel = true
+    else if(find(s.graph,id).kind!=='Agent')s.panel=true
+    else if(s.autoPanel)s.panel=false
+    s.autoPanel=s.docked && find(s.graph,id).kind!=='Agent'
     s.tab = 'node'
     closeMenu()
     paint()
     if (reveal) stage.reveal(active())
+    if (notify && s.run) app.pick(s.run.id,id)
   }
   function selectedTab(tab) {
     s.tab = tab
@@ -271,12 +288,22 @@ export function canvasEditor(root, app) {
     commit((g) => connect(g, from, to), undefined, true)
     toast(from + ' → ' + to + ' 연결됨')
   }
-  function add(kind, at, origin) {
+  function add(kind, at, origin,advisor) {
     if (!editable() || !catalog.includes(kind)) return
     const point = at || stage.atCenter()
     let name
     commit((g) => {
-      name = insert(g, kind, point, origin).id
+      const node=insert(g, kind, point, origin)
+      if(kind==='Settings'&&origin){
+        delete node.config.autoDefault
+        delete node.config.autoTargets
+      }
+      if(kind==='Agent')linkDefaults(g,node)
+      name=node.id
+      if(advisor){
+        node.label=advisor==='antigravity'?'Antigravity ACP 자문':'다중 API 자문'
+        node.config={duringRun:true,advisor,question:'어떤 구현 방향을 권장하나요?',choices:[]}
+      }
     })
     if (name) choose(name)
   }
@@ -290,21 +317,27 @@ export function canvasEditor(root, app) {
   }
   function load(graph, record = null, run = null) {
     if (!validateShape(graph)) throw Error('저장한 워크플로우의 형식을 확인하세요.')
-    if (!run) previousDraft = null
+    if (!run) {
+      imported=''
+      if(s.docked)app.leave()
+      previousDraft = null
+    }
     Object.assign(s, {
       graph: copy(graph),
       advanced: graph.nodes.some((n) => advancedKinds.includes(n.kind)),
       rerun: null,
+      rerunOrigin:null,
       group: [],
       record,
       run,
+      live:null,
       initial: graph,
       dirty: false,
       tab: run ? 'trace' : 'node',
       last: null,
       undo: [],
       redo: [],
-      panel: !narrow(),
+      panel: !s.docked && !narrow(),
       selected: '',
       profiles: [],
     })
@@ -331,15 +364,54 @@ export function canvasEditor(root, app) {
       if (n.id === 'review' && n.y > 430) n.y += 36
     }
     load(g)
+    await settingDefaults.auto()
     if (name === 'four-providers') toast('연결 확인 후 계획 노드에서 Ollama 모델을 선택하세요.')
     if (name === 'five-providers')
       toast('연결 확인 후 계획과 테스트 범위 리뷰 노드의 로컬 모델을 선택하세요.')
   }
   const example = async () => defaults ?? (defaults = await get('/ui/defaults'))
+  let imported=''
+  function importDraft(d){
+    const graph=draftGraph(d), signature=JSON.stringify(graph)
+    if(imported===signature && (previousDraft || (s.graph && !s.run)))return open()
+    const apply=()=>{
+      load(graph)
+      imported=signature
+      s.dirty=true
+      toast('집중 화면의 작업을 복사했습니다. 역할·권한·비용 계획을 다시 검토하세요.')
+    }
+    if(previousDraft || (s.graph && !s.run)){
+      void open()
+      return dialog('집중 화면의 작업 가져오기',
+        '<p>작업 폴더와 목표, 선택 파일 및 역할을 새 캔버스 초안으로 복사합니다. 기존 캔버스의 미저장 변경을 유지하려면 취소하세요.</p>',
+        '새 초안으로 열기',()=>{modal.close();apply()})
+    }
+    apply()
+  }
+  const views=new Map()
+  function remember() {
+    if(!s.run || !s.graph)return
+    views.set(s.run.id,{selected:s.selected,tab:s.tab,view:copy(s.view),scroll:$('#cv-detail').scrollTop})
+    if(views.size>60)views.delete(views.keys().next().value)
+  }
   async function open(run) {
+    remember()
     if (run?.input?.graph) {
+      if(s.run?.id===run.id) {
+        root.hidden=false
+        document.body.classList.add('cv-open')
+        sessionStorage.acCanvas='run'
+        sync(run)
+        return
+      }
       if (!s.run && s.graph) previousDraft = { ...s, view: copy(s.view) }
       load(run.input.graph, null, run)
+      const saved=views.get(run.id)
+      if(saved){
+        Object.assign(s,{selected:saved.selected,tab:saved.tab,view:copy(saved.view)})
+        paint()
+        $('#cv-detail').scrollTop=saved.scroll
+      }
     } else if (previousDraft && s.run) {
       Object.assign(s, previousDraft)
       previousDraft = null
@@ -367,11 +439,13 @@ export function canvasEditor(root, app) {
     closeMenu()
     paint()
   }
-  function exit(id) {
+  function exit(id, tab = 0) {
+    if(s.docked)app.leave()
+    remember()
     root.hidden = true
     document.body.classList.remove('cv-open')
     sessionStorage.acCanvas = 'focus'
-    app.focus(id)
+    app.focus(id, tab)
   }
   function replace(fn) {
     if (
@@ -412,51 +486,76 @@ export function canvasEditor(root, app) {
     paint(true)
     toast(value.name + ' · v' + value.version + ' 저장됨')
   }
-  async function reviewPlan(answers) {
-    if (!s.analysis.allowed) {
+  async function reviewPlan(answers, handoff=false, target) {
+    const draft=s.graph
+    const graph=target?projectOutput(draft,target):copy(draft)
+    if(target){
+      const plan=analyze(graph)
+      if(!plan.allowed)return dialog('선택한 출력의 배선 확인',
+        plan.errors.map(x=>'<p>'+e([x.node,x.message].filter(Boolean).join(' · '))+'</p>').join(''))
+    }else if (!s.analysis.allowed) {
       selectedTab('plan')
       toast('배선과 필수 입력을 확인하세요.')
       return
     }
-    if (s.rerun?.from.some((id) => !find(s.graph, id))) return rerunSelection(s, app, beginRerun)
-    if (!answers && questions(s.graph).length) {
-      return dialog('실행 전 질문', questionsMarkup(s.graph), '답변하고 실행 검토', () =>
-        reviewPlan(readAnswers(modal)),
-      )
+    if (!target&&s.rerun?.from.some((id) => !find(s.graph, id))) return rerunSelection(s, app, beginRerun)
+    if (!answers && questions(graph).length) {
+      return dialog('실행 전 질문', questionsMarkup(graph), '답변하고 실행 검토', () => {
+        if(s.graph!==draft)throw Error('PLAN_CHANGED')
+        return reviewPlan(readAnswers(modal),false,target)
+      })
     }
-    const draft = s.graph,
-      graph = copy(draft)
     const body = {
       ...(answers ? { answers } : {}),
-      ...(s.rerun ? { rerun: s.rerun } : {}),
+      ...(!target&&s.rerun ? { rerun: s.rerun } : {}),
       graph,
-      ...(s.record && !s.dirty ? { flowId: s.record.id, version: s.record.version } : {}),
+      ...(!target&&s.record && !s.dirty ? { flowId: s.record.id, version: s.record.version } : {}),
     }
-    const plan = await post('/flows/plan', body)
+    const ws=ofKind(graph,'Workspace')?.config
+    const eligible = body.flowId && !body.rerun && !graph.localOnly && !graph.stopAt &&
+      !ws?.create?.length && !ws?.remove?.length && !ws?.moves?.length &&
+      graph.nodes.some(n=>n.kind==='Human' && n.config.duringRun) &&
+      !graph.nodes.some(n=>n.config.advisor&&n.config.advisor!=='off') &&
+      graph.nodes.every(n=>n.kind!=='Agent'||['ollama','lmstudio'].includes(n.config.provider))
+    const plan = await post(handoff ? '/remote/handoff/plan':'/flows/plan', body)
     if (s.graph !== draft) throw Error('PLAN_CHANGED')
-    const picker = ttyPicker('/flows/run', body, plan)
+    const picker = handoff ? {html:'',selected:()=>[]} : ttyPicker('/flows/run', body, plan)
+    const transfer = handoff ?
+      '<p class="ask">등록 기기 모두에 이 실행의 코드·질문·검사 결과가 공개됩니다. 휴대폰에서 질문 응답과 허용된 검토·승인을 할 수 있습니다. 로컬 모델로만 실행하고 직접 CLI 개입은 허용하지 않습니다.</p>' :
+      eligible ? '<label><input type="checkbox" data-mobile-handoff> PC에서 시작하고 휴대폰에도 공개해 실행 중 질문 받기</label><p>같은 버전을 휴대폰 연결에서 먼저 게시하세요. 선택하면 실제 시작 전에 별도 검토합니다.</p>' : ''
+    const omitted=target?draft.nodes.filter(n=>!find(graph,n.id)):[]
+    const focus=target?kv('선택 출력',target)+kv('포함 노드',graph.nodes.map(n=>n.id).join(' · '))+
+      (omitted.length?kv('실행 제외',omitted.map(n=>n.id).join(' · ')):'')+
+      '<p class="note">선행 노드에서 새로 시작합니다. 원래 초안과 이전 실행은 유지됩니다.</p>':''
     dialog(
-      '워크플로우 실행 검토',
-      picker.html + preview(graph, plan, s, answers),
-      '확인하고 실행',
+      target ? '선택한 출력까지 실행 검토' : handoff ? '휴대폰 공유 실행 최종 검토' : '워크플로우 실행 검토',
+      focus + transfer + picker.html + preview(graph, plan, target?{graph}:s, answers),
+      handoff ? '공개하고 PC에서 실행' : '확인하고 실행',
       async () => {
+        if(s.graph!==draft)throw Error('PLAN_CHANGED')
+        if(!handoff && modal.querySelector('[data-mobile-handoff]')?.checked)
+          return reviewPlan(answers,true)
         const interactive = picker.selected(modal)
         const run = await mutate(
-          '/flows/run',
-          { ...body, planHash: plan.planHash, allowSend: true },
+          handoff?'/remote/handoff/run':'/flows/run',
+          { ...body, planHash: plan.planHash, allowSend: true,...(handoff?{handoffEpoch:plan.handoffEpoch}:{}) },
           '워크플로우를 시작했습니다.',
           true,
           interactive,
         )
         await open(app.current()?.id === run.id ? app.current() : run)
-        if (interactive.length) app.openStudio()
+        if (interactive.length) app.openStudio(interactive[0].split('/')[1] || interactive[0])
       },
     )
   }
-  function beginRerun(rerun) {
+  function beginRerun(rerun, changes) {
     const pick = () => {
       if (s.run) load(s.run.input.graph)
       s.rerun = rerun
+      s.rerunOrigin=changes?.base??null
+      if(changes?.fields.length)commit(g=>{
+        for(const id of changes.fields)find(g,id).config=copy(find(changes.working,id).config)
+      })
       s.tab = 'node'
       choose(rerun.from[0])
     }
@@ -506,9 +605,37 @@ export function canvasEditor(root, app) {
 
   async function action(el) {
     const { cv, id, tab, index, kind, key, version } = el.dataset
+    if (el.dataset.checkpoint && (el.dataset.checkpoint !== s.run?.id || s.run?.id !== app.current()?.id))
+      throw Error('실행 기록을 다시 선택하세요.')
+    if (el.dataset.revision && el.dataset.revision !== String(app.current()?.stateVersion))
+      throw Error('실행 상태가 바뀌었습니다. 최신 기록을 열고 다시 선택하세요.')
     switch (cv) {
+      case 'cost-plan': {
+        if(s.run){
+          const current=app.current()
+          return dialog('호출별 비용 내역',costHistory(current?.id===s.run.id?current:s.run))
+        }
+        const graph=s.graph
+        return editBudget(graph,app,plan=>{
+          if(!editable()||s.graph!==graph)throw Error('PLAN_CHANGED')
+          commit(g=>{if(plan)g.costPlan=plan;else delete g.costPlan},undefined,true)
+        })
+      }
       case 'exit':
         return exit(id)
+      case 'checkpoints':
+        if (!s.run?.input?.graph) return
+        if (app.current()?.id === s.run.id) s.run = app.current()
+        return dialog('노드별 체크포인트', checkpointBoard(s.run))
+      case 'checkpoint-node':
+        if (!s.run || !find(s.graph, id)) throw Error('노드를 다시 선택하세요.')
+        modal.close()
+        return choose(id)
+      case 'checkpoint-context':
+        if (app.current()?.id !== s.run?.id || !Object.hasOwn(s.run?.team?.roles ?? {}, id))
+          throw Error('실행 기록을 다시 선택하세요.')
+        modal.close()
+        return exit(id, 3)
       case 'panel':
         s.panel = !s.panel
         paint(true)
@@ -556,12 +683,14 @@ export function canvasEditor(root, app) {
       }
       case 'fork': {
         const source = s.run.input
+        if (el.dataset.checkpoint) modal.close()
         const restore = async () => {
           const v =
             source.flowId && source.flowVersion
               ? await get('/flows/' + source.flowId + '/versions/' + source.flowVersion)
               : null
           load(source.graph, v)
+          if (el.dataset.checkpoint && id) choose(id)
         }
         return replace(restore)
       }
@@ -573,6 +702,33 @@ export function canvasEditor(root, app) {
         const { automationPanel } = await import('./automations.js')
         return automationPanel(app, s, open)
       }
+      case 'settings-defaults':return settingDefaults.manage()
+      case 'settings-refresh':return settingDefaults.refresh(true)
+      case 'settings-versions': {
+        const selected=active()
+        if(!editable()||selected?.kind!=='Settings')return
+        return settingVersions(app,selected,config=>{
+          if(editable()&&active()===selected)commit(g=>{find(g,selected.id).config=copy(config)})
+        })
+      }
+      case 'settings-unpin':
+        if(editable()&&active()?.kind==='Settings')commit(g=>{
+          delete activeIn(g).config.settingPin
+          delete activeIn(g).config.autoDefault
+          delete activeIn(g).config.autoTargets
+        })
+        return
+      case 'settings-model':
+        if(editable()&&active()?.kind==='Agent')commit(g=>{
+          const n=activeIn(g)
+          n.config.model=takeDefault(g,n)
+          n.config.modelMode='inherit'
+          delete n.config.effort
+          delete n.config.localSteps
+          delete n.config.localCheck
+          delete n.config.localDetail
+        })
+        return
       case 'subflows': {
         const { openSubflows } = await import('./subflows.js')
         return openSubflows({ s, app, commit, stage, load, replace, arrange })
@@ -583,6 +739,23 @@ export function canvasEditor(root, app) {
       case 'pin-memory':
       case 'forget-memory':
         return manageMemory(cv, id)
+      case 'gemini-consult': {
+        const {consultation}=await import('./consultation.js')
+        return consultation(app,s.run,id)
+      }
+      case 'human-answer': {
+        const run=s.run,q=run?.team?.human?.[id]
+        if(!q||q.answer)throw Error('STALE_QUESTION')
+        return dialog('실행 중 질문',questionsMarkup(run.input.graph,id),'답변하고 계속',async()=>{
+          const answer=readAnswers(modal)[id]
+          if(!answer||answer.length>1024)throw Error('답변은 1~1,024자로 입력하세요.')
+          await mutate('/runs/'+run.id+'/human',{node:id,questionId:q.questionId,answer},'답변을 전달했습니다.',true)
+        })
+      }
+      case 'corrections': {
+        const {corrections}=await import('./corrections.js')
+        return corrections(s.run,app,async next=>open(app.current()?.id===next.id?app.current():next))
+      }
       case 'answer': {
         const parent = s.run
         const role = parent?.team?.roles[id]
@@ -620,6 +793,7 @@ export function canvasEditor(root, app) {
         return rerunSelection(s, app, beginRerun, id)
       case 'full-run':
         s.rerun = null
+        s.rerunOrigin=null
         return paint(true)
       case 'advanced':
         if (!$('.cv-kinds').offsetWidth) {
@@ -637,6 +811,9 @@ export function canvasEditor(root, app) {
         return closeMenu()
       case 'add':
         return add(kind, el.closest('#cv-palette') ? place : null)
+      case 'add-acp':
+      case 'add-panel':
+        return add('Human',null,null,el.dataset.cv==='add-acp'?'antigravity':'panel')
       case 'duplicate':
         return duplicate()
       case 'remove':
@@ -684,6 +861,12 @@ export function canvasEditor(root, app) {
         return dialog('캔버스 사용법', help)
       case 'preview':
         return reviewPlan()
+      case 'run-to':
+        if(editable()&&id)return reviewPlan(undefined,false,id)
+        return
+      case 'release-output':
+        if(editable()&&s.graph.stopAt)return commit(g=>{delete g.stopAt})
+        return
       case 'validate': {
         const report = await post('/flows/validate', { graph: s.graph })
         dialog(
@@ -696,8 +879,75 @@ export function canvasEditor(root, app) {
         return probe()
       case 'probe-all':
         return probe(true)
+      case 'api-draft':
+      case 'api-reference': {
+        const graph = s.graph, node = active()
+        const current = () => {
+          if (window.self !== window.top || location.protocol !== 'http:' || location.hostname !== '127.0.0.1')
+            throw Error('DIRECT_SCOPE_DENIED')
+          if (!editable() || graph !== s.graph || active() !== node || node?.kind !== 'Agent' ||
+              s.group?.length > 1 || graph.localOnly !== false || graph.scope === 'read_only' ||
+              graph.localInference || graph.automation || graph.botId)
+            throw Error('온라인 전송을 허용하는 편집 초안에서 에이전트 하나만 선택하세요.')
+        }
+        current()
+        const { apiDraft, apiReference } = await import('./api-draft.js')
+        current()
+        if (cv === 'api-reference')
+          return apiReference(app, s.apiRefs.get(graph)?.get(node.id), current, async (id) => {
+            await app.select(id)
+            modal.close()
+            exit()
+          })
+        return apiDraft(app, node, current, (ref) => {
+          const links = s.apiRefs.get(graph) ?? new Map()
+          links.set(node.id, ref)
+          s.apiRefs.set(graph, links)
+          if (editable() && graph === s.graph) paint(true)
+          toast('별도 실행을 시작했습니다. 선택한 노드의 API 결과 참고에서 확인하세요.')
+        })
+      }
+      case 'model-advice': {
+        if (!editable() || active()?.kind !=='Agent')return
+        const draft=s.graph,n=active(),current=n.config
+        if(draft.fragments?.some(f=>Object.values(f.members).includes(n.id)))
+          throw Error('고정된 하위 흐름입니다. 고정을 푼 뒤 모델을 변경하세요.')
+        const ws=ofKind(draft,'Workspace')?.config
+        const {adviseModel}=await import('./model-advice.js')
+        const profiles=s.profiles
+        return adviseModel({dialog,modal},{
+          role:current.role,current,profiles,
+          others:draft.nodes.filter(x=>x.kind==='Agent'&&x.id!==n.id).map(x=>x.config),
+          allowed:['codex','claude','gemini','ollama','lmstudio'],
+          localOnly:draft.localOnly,
+          resourceBound:!!(current.skills?.length||current.hooks?.length||current.memoryIds?.length||
+            draft.edges.some(e=>e.to===n.id+'.settings')),
+          goal:[ofKind(draft,'Input')?.config.goal,current.instruction].filter(Boolean).join('\n'),
+          fileCount:(ws?.files?.length||0)+(ws?.tests?.length||0),
+          calls:s.analysis.calls,maxCalls:draft.maxCalls,dir:ws?.dir,runs:app.usageRuns?.(),
+          costPlan:draft.costPlan,nodeId:n.id,
+        },replacement=>{
+          if(!editable()||draft!==s.graph||active()!==n||profiles!==s.profiles)throw Error('PLAN_CHANGED')
+          commit(g=>{
+            const c=find(g,n.id).config
+            for(const key of ['effort','localSteps','localCheck','localDetail'])delete c[key]
+            Object.assign(c,replacement,{modelMode:'replace'})
+          },n.id,true)
+          toast('에이전트 모델을 변경했습니다. 전송 범위를 다시 확인하세요.')
+        })
+      }
       case 'resources':
         return resources()
+      case 'project-index': {
+        if (!editable() || active()?.kind !== 'Workspace') return
+        const draft=s.graph, workspace=active()
+        const { pickProjectFiles }=await import('./project-index.js')
+        return pickProjectFiles({post,dialog,modal},workspace.config,({files,tests})=>{
+          if (!editable() || draft!==s.graph || active()!==workspace)throw Error('PLAN_CHANGED')
+          commit(g=>Object.assign(find(g,workspace.id).config,{files,tests}),workspace.id,true)
+          toast('작업 폴더에 코드를 담았습니다. 역할별 담당 경로를 확인하세요.')
+        })
+      }
       case 'project': {
         const data = await post('/project', { dir: active().config.dir })
         return dialog('작업 폴더 확인', json(data))
@@ -717,7 +967,7 @@ export function canvasEditor(root, app) {
   }
   const activeIn = (g) => find(g, s.selected)
   function changeDirectory(g, n, dir) {
-    if (changeWorkspace(g, n, dir)) toast('작업 폴더가 변경되어 스킬·훅·프로젝트 기억 연결을 해제했습니다.')
+    if (changeWorkspace(g, n, dir)) toast('작업 폴더가 바뀌어 기존 파일 작업과 스킬·훅·프로젝트 기억 연결을 초기화했습니다.')
   }
   const panelChanges = (el) => {
     if (el.id === 'cv-active') {
@@ -727,7 +977,12 @@ export function canvasEditor(root, app) {
     }
     if (!editable()) return
     if (el.id === 'cv-model-choice') {
-      commit((g) => (find(g, s.selected).config.model = el.value), undefined, true)
+      commit((g) => {
+        const c=find(g,s.selected).config
+        c.model=el.value
+        c.modelMode='replace'
+        for(const key of ['effort','localSteps','localCheck','localDetail'])delete c[key]
+      }, undefined, true)
       return
     }
     const { cvf: field, global } = el.dataset
@@ -741,6 +996,12 @@ export function canvasEditor(root, app) {
         const n = activeIn(g),
           c = global ? g : n.config
         if (field === 'mode') return switchMode(g, n, value)
+        if(field==='modelMode'){
+          if(value==='inherit')c.model=takeDefault(g,n)
+          if(value==='empty')c.model=''
+          delete c.effort
+        }
+        if(field==='provider'||field==='model')c.modelMode='replace'
         if (field === 'join' && value !== 'all_settled') c.minSuccess = 1
         if (field === 'redGreen') {
           if (!value) return clearRedGreen(c)
@@ -748,18 +1009,43 @@ export function canvasEditor(root, app) {
         }
         if (field === 'requireTest' && !value) clearRedGreen(c)
         if (field === 'op' && ['nonempty', 'passed', 'failed'].includes(value)) c.value = ''
+        if(n?.kind==='Agent'&&(['provider','model','modelMode','role'].includes(field)||(field==='localSteps'&&!value))){
+          delete c.localSteps
+          delete c.localCheck
+          delete c.localDetail
+        }
+        if(field==='localSteps'){
+          if(value)c.localSteps=Number(value)
+          return
+        }
+        if(field==='localCheck'||field==='localDetail'){
+          if(value){
+            if(!c.localSteps)throw Error('먼저 추가 호출 한도를 지정하세요.')
+            if(field==='localDetail'&&!c.localCheck)throw Error('먼저 중간 검사를 허용하세요.')
+            c[field]=true
+          }else{
+            delete c[field]
+            if(field==='localCheck')delete c.localDetail
+          }
+          return
+        }
         if (field === 'role' && n.kind === 'Agent') {
           if (n.label === rolesKO[c.role]) n.label = rolesKO[value]
           if (c.instruction === defaultInstruction(c.role)) c.instruction = defaultInstruction(value)
           c.required = true
           delete c.paths
+          if(value==='review'){delete c.readPaths;delete c.sendPaths}
+          if(!['test','code'].includes(value)){delete c.groupId;delete c.groupAttempts}
         }
         if (field === 'provider') {
+          delete c.effort
+          delete c.outputTokens
           c.model = value === 'ollama' ? defaultOllamaModel : ''
           c.skills = []
           c.hooks = []
         }
-        c[field] = value
+        if ((field==='effort'||field==='outputTokens')&&!value) delete c[field]
+        else c[field] = field==='outputTokens'?Number(value):value
       },
       undefined,
       true,
@@ -781,7 +1067,7 @@ export function canvasEditor(root, app) {
     const next = copy(s.graph),
       n = find(next, s.selected)
     const dest = global ? next : key === 'label' ? n : n.config
-    const list = ['paths', 'files', 'tests', 'targets', 'choices', 'skills', 'hooks'].includes(key)
+    const list = ['paths', 'readPaths','sendPaths','files', 'tests', 'create','remove','moves','targets', 'choices', 'skills', 'hooks'].includes(key)
     const value =
       el.type === 'number'
         ? Number(el.value)
@@ -800,11 +1086,16 @@ export function canvasEditor(root, app) {
     }
     if (key === 'dir' && n?.kind === 'Workspace') changeDirectory(next, n, value)
     else dest[key] = value
+    if(key==='model'&&n?.kind==='Agent'){
+      dest.modelMode='replace'
+      for(const field of ['effort','localSteps','localCheck','localDetail'])delete dest[field]
+    }
     s.graph = next
     s.analysis = analyze(next)
     const issues = $('#cv-node-issues')
     if (issues) issues.innerHTML = nodeIssues(s)
     if (key === 'model' && n?.kind === 'Agent') {
+      delete n.config.effort
       const controls = $('#cv-model-controls')
       if (controls) controls.innerHTML = modelControls(s, n)
     }
@@ -833,6 +1124,7 @@ export function canvasEditor(root, app) {
       return
     }
     safe(panelChanges)(el)
+    if(editable()&&(el.dataset.cvf==='dir'||el.dataset.cvf==='name'&&el.dataset.global))void settingDefaults.auto()
   })
   root.addEventListener('click', (ev) => {
     const el = ev.target.closest('[data-cv]')
@@ -849,7 +1141,7 @@ export function canvasEditor(root, app) {
     ev.dataTransfer.effectAllowed = 'copy'
   })
   function hotkeys(ev) {
-    if (document.body.classList.contains('studio-open')) return
+    if (document.body.classList.contains('studio-open') && (!s.docked || !root.contains(ev.target))) return
     if (!isOpen() || modal.open || ev.isComposing || isBusy() || stage.dragging()) return
     const key = ev.key.toLowerCase(),
       ctrl = ev.ctrlKey || ev.metaKey
@@ -915,7 +1207,7 @@ export function canvasEditor(root, app) {
     if (!isOpen() || !s.graph) return
     if (narrowLast !== narrow()) {
       narrowLast = narrow()
-      s.panel = !narrowLast
+      s.panel = !s.docked && !narrowLast
       paint(true)
     }
     stage.fitAll()
@@ -936,11 +1228,46 @@ export function canvasEditor(root, app) {
   }
   return {
     isOpen,
+    importDraft,
+    runId:()=>isOpen()?s.run?.id:null,
+    selection:()=>s.selected,
+    lastNode:id=>views.get(id)?.selected || (sessionStorage.ddNode?.startsWith(id+'/')?sessionStorage.ddNode.slice(id.length+1):''),
+    center:()=>{if(isOpen() && active())stage.reveal(active())},
+    follow(run,role){
+      if(!run?.input?.graph)return
+      if(!isOpen()||s.run?.id!==run.id) void open(run)
+      if(s.run?.id===run.id && role && s.selected!==role) choose(role,true,false)
+    },
+    events(data){
+      if(!s.run || s.run.id!==data?.runId || !s.docked)return
+      const key=frame=>JSON.stringify([frame?.revision,frame?.console?.revision,frame?.console?.turns?.map(t=>[t.call,t.placed,t.submitted,t.attached,t.changing])])
+      if(key(s.live)===key(data))return
+      s.live=data
+      if(!stage.dragging())stage.paint()
+    },
+    dock(on){
+      if(!!s.docked===on)return
+      s.docked=on
+      if(on){ s.fullPanel=s.panel;s.panel=false }
+      else {s.panel=!!s.fullPanel;s.live=null}
+      paint(true)
+      requestAnimationFrame(()=>{
+        if(!isOpen()||!s.graph)return
+        if(active())stage.reveal(active())
+        else stage.fitAll(true)
+      })
+    },
+    replan:run=>replace(()=>{
+      previousDraft=null
+      load(copy(run.input.graph))
+      toast('기존 흐름을 새 초안으로 열었습니다. 훅과 전송 범위를 확인한 뒤 새 계획을 작성하세요.')
+    }),
     workspace: () => (isOpen() && s.graph ? ofKind(s.graph, 'Workspace')?.config.dir : undefined),
     open,
     action,
     sync,
     hide() {
+      remember()
       root.hidden = true
       document.body.classList.remove('cv-open')
     },

@@ -24,6 +24,14 @@ function rows(picker) {
   return [...picker.html.matchAll(/data-tty-role="([^"]+)"/g)].map((m) => m[1])
 }
 
+test('an interactive terminal cannot bypass a role output limit', () => {
+  const { body, plan } = team({
+    code: { provider: 'ollama', model: 'gemma4:12b', outputTokens: 512 },
+    test: { provider: 'codex' },
+  })
+  assert.deepEqual(rows(ttyPicker('/runs', body, plan)), ['test'])
+  assert.throws(() => ttyHeaders('/runs', body, ['code']))
+})
 test('team choices are opt-in and per submission; the journal payload is unchanged', () => {
   const { body, plan } = team({
     code: { provider: 'codex' },

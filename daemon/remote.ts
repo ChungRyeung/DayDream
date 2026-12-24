@@ -3,12 +3,17 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { extname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { z } from '../shared/flow.ts'
+import { z, flowInput, flowRun } from '../shared/flow.ts'
+import { launchCanvas, planCanvas } from './flow-plan.ts'
+import { withLocalInference } from './provider-policy.ts'
 import { host, id, Problem } from '../shared/contracts.ts'
 import type { Engine } from './engine.ts'
 import { RemoteAuth } from './remote-auth.ts'
 import { RemoteScope, denied } from './remote-scope.ts'
 import { snapshot, detail } from './remote-view.ts'
+import { startNotifications } from './remote-notify.ts'
+import { RemotePush } from './remote-push.ts'
+import { notificationChanges, notificationView } from '../web/mobile/state.js'
 import { RemoteCommands } from './remote-commands.ts'
 import type { BotService } from './bots.ts'
 
@@ -75,6 +80,14 @@ function normalized(value: string) {
 }
 const param = (req: FastifyRequest) => id.parse((req.params as { id: string }).id)
 type Audit = { at: string; device?: string; route: string; method: string; status: number }
+type Bookmark = { device: string; epoch: string; expires: number; runs: Map<string, number> }
+type ResumeMark = {
+  cursor: string
+  epoch: string
+  expires: number
+  runs: [string, number][]
+}
+const markKind = 'mobile-last-displayed'
 export class Remote {
   app = Fastify({ logger: false, bodyLimit: 48 * 1024, exposeHeadRoutes: false, trustProxy: false })
   scope: RemoteScope
@@ -85,10 +98,18 @@ export class Remote {
   private origin?: string
   private port = 8766
   private streams = new Map<ServerResponse, string>()
+  private bookmarks = new Map<string, Bookmark>()
+  private stopNotifications?: () => void
+  private readonly push: RemotePush
+  private readonly notificationView: () => ReturnType<typeof snapshot>
   private audit: Audit[] = []
   constructor(pc: FastifyInstance, engine: Engine, token: string, bots: BotService) {
     const app = this.app
     const scope = (this.scope = new RemoteScope(engine, () => this.dropBuffered()))
+    bots.runVisible = id => {
+      try { scope.visible(id); return true } catch { return false }
+    }
+    this.notificationView = () => snapshot(scope, 'notify', bots.mobileList())
     const auth = (this.auth = new RemoteAuth(
       engine.store,
       () => this.origin,
@@ -97,6 +118,11 @@ export class Remote {
     const commands = (this.commands = new RemoteCommands(pc, token, scope, auth, bots))
     const devices = new WeakMap<FastifyRequest, string>()
     const device = (req: FastifyRequest) => devices.get(req) ?? denied()
+    this.push = new RemotePush((id) => {
+      auth.assertActive(id)
+      if (engine.stopped || !this.origin) denied()
+      return { view:notificationView(snapshot(scope,id,bots.mobileList())), epoch:scope.access().epoch }
+    })
     app.addHook('onRequest', async (req, reply) => {
       reply.headers(headers)
       const h = req.headers,
@@ -105,7 +131,7 @@ export class Remote {
         !origin ||
         engine.stopped ||
         h.host !== new URL(origin).host ||
-        req.url.includes('?') ||
+        (req.url.includes('?') && !/^\/api\/events\?after=[a-f0-9]{64}$/.test(req.url)) ||
         h['x-canvas'] !== undefined ||
         (h['x-forwarded-proto'] !== undefined && h['x-forwarded-proto'] !== 'https') ||
         (h.origin !== undefined && h.origin !== origin)
@@ -151,6 +177,29 @@ export class Remote {
     web(app)
     auth.register(pc, app)
     pc.get('/api/remote', async () => this.status())
+    // Handoff starts on the PC and is bound to a published version before
+    // the very first model call. A plain status share never upgrades a run.
+    for (const launch of [false,true]) {
+      pc.post('/api/remote/handoff/' + (launch?'run':'plan'), {bodyLimit:1024*1024}, async req => {
+        const body = (launch ? flowRun.extend({handoffEpoch:z.uuid()}) : flowInput).parse(req.body)
+        if (!body.flowId || !body.version || body.rerun || body.reply || body.graph.localOnly ||
+          !body.graph.nodes.some(n=>n.kind==='Human'&&n.config.duringRun)) denied()
+        const key = launch ? id.parse(req.headers['idempotency-key']) : undefined
+        if (key && engine.store.receipt(key)) return launchCanvas(engine,key,body)
+        const epoch=scope.access().epoch
+        if (!this.origin || (launch && (!('handoffEpoch' in body)||body.handoffEpoch!==epoch))) denied()
+        scope.flow(body.flowId,body.version)
+        return withLocalInference(async()=>{
+          const plan=await planCanvas(engine,body,{mobileHuman:true})
+          if (!this.origin || engine.stopped || epoch!==scope.access().epoch) denied()
+          const flow=scope.validate(plan)
+          if (!key) return {...plan.summary,handoffEpoch:epoch}
+          const run=launchCanvas(engine,key,body,plan)
+          scope.inherit(run.id,flow)
+          return run
+        })
+      })
+    }
     pc.get('/api/remote/audit', async () => this.audit)
     pc.post('/api/remote', async (req) => {
       const c = config.parse(req.body)
@@ -172,14 +221,83 @@ export class Remote {
       this.dropBuffered()
       return this.status()
     })
-    const stateFor = (d: string) => snapshot(scope, d, bots.mobileList())
+    // Only a cursor that the phone actually rendered is durable. The client
+    // never persists cursor contents or session credentials. Epoch rotation
+    // invalidates all earlier marks, including on a later re-share.
+    app.post('/api/events/bookmark', async req => {
+      const {cursor}=z.strictObject({cursor:z.string().regex(/^[a-f0-9]{64}$/)}).parse(req.body)
+      const d=device(req), mark=this.bookmarks.get(cursor)
+      if(!mark || mark.device!==d || mark.epoch!==scope.access().epoch ||
+         mark.expires<Date.now() || mark.runs.size>1000) return {saved:false}
+      const last=scope.store.find<ResumeMark>(markKind,d)
+      // A delayed acknowledgement from a previous connection cannot rewind a
+      // run already seen on a newer stream.
+      if(last?.epoch===mark.epoch && last.runs.some(([id,v])=>(mark.runs.get(id)??-1)<v))
+        return {saved:false}
+      scope.store.save(markKind,d,{cursor,epoch:mark.epoch,expires:Date.now()+7*86400000,
+        runs:[...mark.runs]} satisfies ResumeMark)
+      return {saved:true}
+    })
+    const restore=(d:string,after?:string):Bookmark|undefined=>{
+      try {
+        const saved=scope.store.find<ResumeMark>(markKind,d)
+        if(saved && (!after||saved.cursor===after)&&saved.expires>Date.now()&&saved.runs.length<=1000)
+          return {device:d,epoch:saved.epoch,expires:saved.expires,runs:new Map(saved.runs)}
+      }catch{ /* A missing or damaged mark is recoverable from current state. */ }
+    }
+    const stateFor = (d: string, after?: string, resume=false) => {
+      const state = {...snapshot(scope, d, bots.mobileList()),pushTopics:this.push.status(d).topics}
+      const epoch = scope.access().epoch
+      const memory = after ? this.bookmarks.get(after) : undefined
+      const prior = memory && memory.expires>Date.now()?memory:resume?restore(d,after):undefined
+      if (!this.bookmarks.has(state.cursor) && this.bookmarks.size >= 256)
+        this.bookmarks.delete(this.bookmarks.keys().next().value!)
+      this.bookmarks.set(state.cursor, {
+        device: d,
+        epoch,
+        expires: Date.now() + 15 * 60_000,
+        runs: new Map(state.runs.map((r) => [r.id, r.stateVersion])),
+      })
+      // Only replay transitions of runs visible at both ends of this grant.
+      // A new grant, expiry, gap or overflow gets just the current snapshot.
+      if (!prior || prior.device !== d || prior.epoch !== epoch || prior.expires < Date.now()) return state
+      const rows = []
+      for (const run of state.runs) {
+        const start = prior.runs.get(run.id)
+        if (start === undefined || start === run.stateVersion) continue
+        const length = run.stateVersion - start
+        if (length < 0 || length + rows.length > 2000) return state
+        for(let position=start;position<run.stateVersion;){
+          const events = scope.store.events(run.id, position)
+          if (!events.length || events.length>run.stateVersion-position ||
+             events.some((row,i)=>row.runId!==run.id||row.seq!==position+i+1))return state
+          rows.push(...events)
+          position+=events.length
+        }
+      }
+      if (!rows.length) return state
+      const replay = rows
+        .sort((a, b) => a.globalId - b.globalId)
+        .map(({ runId, state, at }) => ({ runId, state, at }))
+      return { ...state, replay }
+    }
     const botFor = (req: FastifyRequest) => {
       const key = param(req)
       if (!scope.sharedBot(key)) denied()
       return bots.mobileDetail(key)
     }
     app.get('/api/snapshot', async (req) => stateFor(device(req)))
-    app.get('/api/bots', async () => bots.mobileList())
+    app.get('/api/push', async (req) => this.push.status(device(req)))
+    app.post('/api/push', {bodyLimit:4096}, async (req) => this.push.configure(device(req),req.body))
+    // This endpoint exposes only coarse notification categories. It cannot
+    // acknowledge, start or control any work, even from a service worker.
+    app.get('/api/background', async req=>{
+      const state=snapshot(scope,device(req),bots.mobileList())
+      const categories=notificationChanges({runs:[],bots:[]},notificationView(state))
+      const sent=this.push.status(device(req)).topics
+      return {categories:categories.filter(k=>k!=='complete'&&!sent.includes(k))}
+    })
+    app.get('/api/bots', async req => snapshot(scope,device(req),bots.mobileList()).bots)
     app.get('/api/bots/:id', async (req) => botFor(req))
     app.get('/api/bots/:id/items', async (req) => ({ items: botFor(req).items }))
     app.get('/api/bots/:id/automations', async (req) => ({ rules: botFor(req).rules }))
@@ -210,7 +328,9 @@ export class Remote {
     )
     app.get('/api/events', async (req, reply) => {
       const d = device(req)
-      if (req.headers.accept !== 'text/event-stream') return stateFor(d)
+      const after = (req.query as { after?: string }).after ?? req.headers['last-event-id']
+      let resume = typeof after === 'string' ? after : undefined
+      if (req.headers.accept !== 'text/event-stream') return stateFor(d, resume, true)
       if ([...this.streams.values()].filter((v) => v === d).length >= 6)
         throw new Problem(429, 'STREAM_LIMIT')
       const stream = reply.raw
@@ -223,12 +343,13 @@ export class Remote {
       this.streams.set(stream, d)
       let cursor = '',
         heartbeat = Date.now()
-      // A reconnect always replaces the device view. Do not replay a global queue or trust Last-Event-ID.
+      // Never restore controls from replay. Only the new device view is authoritative.
       const tick = () => {
         try {
           if (stream.destroyed || engine.stopped || stream.writableNeedDrain) return stream.destroy()
           auth.assertActive(d)
-          const state = stateFor(d)
+          const state = stateFor(d, resume, true)
+          resume = state.cursor
           if (state.cursor !== cursor) {
             cursor = state.cursor
             stream.write('id: ' + cursor + '\ndata: ' + JSON.stringify(state) + '\n\n')
@@ -261,6 +382,9 @@ export class Remote {
     for (const s of this.streams.keys()) if (s.writableLength) s.destroy()
   }
   private disconnect(id?: string) {
+    this.push.forget(id)
+    if (id) this.scope.store.save(markKind,id,null)
+    for (const [cursor, mark] of this.bookmarks) if (!id || mark.device === id) this.bookmarks.delete(cursor)
     for (const [s, d] of this.streams)
       if (!id || id === d) {
         if (s.writableLength) s.destroy()
@@ -284,6 +408,8 @@ export class Remote {
       this.listener = server
       this.origin = origin
       this.port = (server.address() as { port: number }).port
+      this.stopNotifications = startNotifications(origin, this.notificationView)
+      this.push.start(this.scope.store,origin)
     } catch {
       throw new Problem(409, 'REMOTE_LISTEN_FAILED')
     } finally {
@@ -295,6 +421,9 @@ export class Remote {
     this.changing = true
     try {
       this.origin = undefined
+      this.push.close(rotate)
+      this.stopNotifications?.()
+      this.stopNotifications = undefined
       if (rotate) this.auth.rotate()
       this.auth.invalidatePair()
       this.disconnect()

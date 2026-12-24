@@ -1,4 +1,5 @@
 import { lastReply } from './run-evidence.ts'
+import { lifecycleEnabled,pcLifecycle } from './lifecycle.ts'
 import Fastify, { type FastifyRequest } from 'fastify'
 import { createRequire } from 'node:module'
 import { features, supported, isolation } from './edition.ts'
@@ -9,6 +10,7 @@ import { join } from 'node:path'
 import { arch, release, tmpdir } from 'node:os'
 import {
   cancel,
+  paidProviders,
   probeInput,
   prepareInput,
   approveInput,
@@ -30,26 +32,33 @@ import { prepareEffects } from './effects.ts'
 import { registryPath } from './ownership.ts'
 import { cleanAttempts, previewCleanup } from './gc.ts'
 import { fileURLToPath } from 'node:url'
-import { directEnabled } from './direct-api.ts'
+import { directEnabled, registerKeyReferences } from './direct-api.ts'
 import { registerOutbox } from './pc-outbox.ts'
+import { registerFileOperations } from './file-operations.ts'
+import { heldWorktrees, releaseWorktree } from './private-worktree.ts'
+import { z as leaseSchema } from 'zod'
 import { registerPc, publicPcRequest } from './pc-controls.ts'
 import { registerLiveControl } from './live-control.ts'
 import { registerStudio } from './studio.ts'
 import { registerWorkflowTTY } from './workflow-tty.ts'
+import { steerNative } from './native-session.ts'
 import { choice, ensure } from './team-plan.ts'
+import { previewSelection } from './candidate-selection.ts'
 import { challenge } from '../shared/local.ts'
 import { diagnostics } from './providers.ts'
 import { scanResources } from './resources.ts'
+import { projectFor } from './project-policy.ts'
 import { memoryRoutes } from './flow-memory.ts'
 import { registerSubflows } from './subflows.ts'
 import { registerAutomations } from './automations.ts'
 import { registerFlowLibrary } from './flow-library.ts'
 import { canvasRoutes, verifyResources } from './flow-plan.ts'
+import { paymentPreview, confirmPayment } from './canvas-consent.ts'
 import { assertCanvas } from './flow-guard.ts'
 import { conversation } from './conversation.ts'
 import { prepareRunner } from './runner.ts'
 import { exportFile } from './export.ts'
-import { inspectProject } from './workspace.ts'
+import { inspectProject, selectedGitDiff } from './workspace.ts'
 import { codeOf, Engine, inspectInput } from './engine.ts'
 
 function param(req: FastifyRequest) {
@@ -119,7 +128,8 @@ export async function diagnose(
     sandbox: 'read-only',
     directWorkspaceAccess: false,
     tools: 'disabled_by_flags',
-    tests: 'Node permission model + Windows Job Object, trusted projects only',
+    tests:
+      'Node permission model for node:test. Registered pytest and Vitest run with user permissions after PC approval. Trusted projects only.',
     strongIsolation: 'unverified',
   }
 }
@@ -173,6 +183,7 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
         input &&
         (input.recipe !== 'single' ||
           input.session ||
+          input.nativeCodex ||
           input.checkpoint ||
           input.localOnly ||
           (input.skills as string[] | undefined)?.length ||
@@ -184,6 +195,22 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
       throw new Problem(403, 'JSON_OBJECT_REQUIRED')
   })
   if (features.pc) registerOutbox(app, store)
+  if (features.pc) {
+    registerFileOperations(app, engine, key)
+    const ownerOnly=(req:FastifyRequest)=>{
+      if(req.headers.origin!==undefined||req.headers['sec-fetch-site']!==undefined)
+        throw new Problem(403,'PC_CLI_ONLY')
+    }
+    app.get('/api/worktrees',async req=>{ownerOnly(req);return heldWorktrees(store)})
+    app.post('/api/worktrees/:id/release',async req=>{
+      ownerOnly(req)
+      const runId=param(req)
+      if(engine.stopped||engine.slots.has(runId))throw new Problem(409,'PROJECT_BUSY')
+      const {confirm}=leaseSchema.strictObject({confirm:leaseSchema.string().regex(/^[a-f0-9]{64}$/).optional()}).parse(req.body)
+      engine.writer.registry.check(store.get(runId).input.dir)
+      return releaseWorktree(store,runId,confirm,confirm?key(req):undefined)
+    })
+  }
   app.setErrorHandler((error, _, reply) => {
     if (error instanceof Problem) return reply.code(error.status).send({ error: error.message })
     if (error instanceof Error && error.name === 'ZodError')
@@ -222,6 +249,7 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
       'recover',
       'profiles',
       ...(features.pc ? ['web_outbox'] : []),
+      ...(features.pc && lifecycleEnabled ? ['pc_lifecycle'] : []),
       'skills',
       'hooks',
       'context',
@@ -242,7 +270,7 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
       'bot_automations',
       'terminal',
       'skill_management',
-      ...(directEnabled() ? ['openai_direct'] : []),
+      ...paidProviders.filter((p) => directEnabled(p)).map((p) => p.replace('-api', '_direct')),
       'role_retry',
       'comments',
     ].filter(supported),
@@ -250,6 +278,7 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
     security,
   }))
   app.get('/api/providers', async () => diagnose(undefined, {}, store))
+  if (features.pc) registerKeyReferences(app)
   app.post('/api/providers/probe', async (req) => {
     const options = probeInput.parse(req.body)
     return diagnose(options.dir, options, store)
@@ -294,17 +323,31 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
       goal: '배송비가 수량에 곱해지지 않도록 고치고 수량이 3일 때 배송비가 한 번만 더해지는 회귀 테스트를 추가해 주세요.',
     }))
   conversation(app, engine, key, param)
-  app.post('/api/project', async (req) =>
-    inspectProject(probeInput.pick({ dir: true }).required().parse(req.body).dir),
-  )
+  app.post('/api/project', async (req) => {
+    const project=await inspectProject(probeInput.pick({ dir: true }).required().parse(req.body).dir)
+    return {...project,registration:features.pc?projectFor(project.root,store)?.revision??0:undefined}
+  })
   app.post('/api/preview', async (req) => inspectInput(home, selection.parse(req.body)))
   app.get('/api/runs', async () => store.list().map(view))
+  if(features.pc)app.get('/api/lifecycle',async()=>pcLifecycle(store))
+  app.get('/api/runs/snapshot', async () => ({
+    runs: store.list().map(view),
+    cursor: store.eventHighWater(),
+  }))
   app.get('/api/runs/:id', async (req) => view(store.get(param(req))))
+  if (features.pc)
+    app.post('/api/runs/:id/steer', async (req) =>
+      view(await steerNative(store, param(req), key(req), req.body)),
+    )
   app.get('/api/runs/:id/diff', async (req) => ({
     patch: store.patch(param(req)),
     patchHash: store.get(param(req)).patchHash,
   }))
   app.get('/api/runs/:id/checks', async (req) => store.get(param(req)).check)
+  app.get('/api/runs/:id/git/:mode', async (req) => {
+    const { mode } = req.params as { mode: string }
+    return selectedGitDiff(store.get(param(req)).input, mode, home)
+  })
   app.get('/api/requests/:id', async (req) => {
     const receipt = store.receipt(param(req))
     if (!receipt) throw new Problem(404, 'REQUEST_NOT_FOUND')
@@ -325,6 +368,11 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
     if (!r) throw new Problem(404, 'TOOL_NOT_FOUND')
     return view(r)
   })
+  if (features.pc) app.get('/api/tool-requests/:id/paid-preview',async(req,reply)=>{
+    if(req.headers['sec-fetch-site']!=='same-origin') throw new Problem(403,'DIRECT_SCOPE_DENIED')
+    reply.header('Cache-Control','no-store, private')
+    return paymentPreview(store,param(req))
+  })
   app.post('/api/tool-requests/:id/decision', async (req) => {
     const body = decision.parse(req.body)
     const toolId = param(req)
@@ -336,6 +384,11 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
         (!tool.binding || tool.binding !== body.acceptedChanges)
       )
         throw new Problem(409, 'REVIEW_REQUIRED')
+      if (tool?.command[0]==='paid.node' && body.decision==='allow_once') {
+        if (!features.pc || req.headers['sec-fetch-site']!=='same-origin' || !req.headers.origin)
+          throw new Problem(403,'DIRECT_SCOPE_DENIED')
+        confirmPayment(store,tool.binding,body.paidConsent)
+      } else if (body.paidConsent) throw new Problem(409,'STALE_DECISION')
       return engine.decide(toolId, body.stateVersion, body.fingerprint, body.decision)
     })
     if (fresh) engine.signalDecision(receipt.runId, body.decision)
@@ -363,29 +416,26 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
       staleReason,
     }
   })
-  app.post('/api/runs/:id/prepare', async (req) => {
-    const body = prepareInput.parse(req.body)
-    const runId = param(req)
-    let selectionForTeam: ReturnType<typeof choice> | undefined
-    const { fresh } = store.claim(key(req), 'prepare', runId, body, () => {
-      const r = store.get(runId)
-      if (r.team) {
-        ensure(
-          !r.collected && !engine.stopped && !engine.slots.has(runId) && engine.slots.size < 4,
-          'PREPARE_NOT_AVAILABLE',
-        )
-        assertCanvas(store, r, policy())
-        selectionForTeam = choice(r, body)
-        if (r.input.scope === 'applicable') engine.writer.registry.check(r.input.dir)
-        return store.updateTeam(runId, {
-          team: r.team,
-          state: 'preparing',
-          phase: 'prepare_requested',
-          review: undefined,
-          decisionHash: undefined,
-          reason: undefined,
-        })
-      }
+  // Final selection can be visible while the origin check is still closing
+  // the previous slot. Wait only for that exact version, outside the claim
+  // transaction. Re-read the run and enforce all normal checks afterwards.
+  const settleBeforePrepare = async (runId: string, version: number) => {
+    const slot = engine.slots.get(runId)
+    if (!slot || slot.decide || engine.stopped) return
+    const run = store.get(runId)
+    if (run.stateVersion === version && !run.receiptId &&
+        ['waiting_selection', 'waiting_approval', 'review_blocked'].includes(run.state))
+      await slot.done
+  }
+  const prepareTarget = (runId: string, body: ReturnType<typeof prepareInput.parse>) => {
+    const r = store.get(runId)
+    if (r.team) {
+      ensure(
+        !r.collected && !engine.stopped && !engine.slots.has(runId) && engine.slots.size < 4,
+        'PREPARE_NOT_AVAILABLE',
+      )
+      assertCanvas(store, r, policy())
+    } else {
       ensure(!body.candidate && !body.groupIds && !body.allGroups, 'TEAM_REQUIRED', 400)
       if (r.input.scope !== 'applicable') throw new Problem(403, 'PROPOSAL_ONLY')
       if (
@@ -398,6 +448,40 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
         r.collected
       )
         throw new Problem(409, 'PREPARE_NOT_AVAILABLE')
+    }
+    return r
+  }
+  app.post('/api/runs/:id/prepare/preview', async (req) => {
+    const body = prepareInput.parse(req.body)
+    const runId = param(req)
+    await settleBeforePrepare(runId, body.stateVersion)
+    const run = prepareTarget(runId, body)
+    if (run.team) return previewSelection(store, run, body)
+    return {
+      ...body, selectionAllowed: true, candidatePatchHash: run.patchHash,
+      includedPaths: run.changed ?? [], excludedPaths: [], requiredPaths: run.changed ?? [],
+      missingGroupIds: [], missingPaths: [], groups: [],
+    }
+  })
+  app.post('/api/runs/:id/prepare', async (req) => {
+    const body = prepareInput.parse(req.body)
+    const runId = param(req)
+    await settleBeforePrepare(runId, body.stateVersion)
+    let selectionForTeam: ReturnType<typeof choice> | undefined
+    const { fresh } = store.claim(key(req), 'prepare', runId, body, () => {
+      const r = prepareTarget(runId, body)
+      if (r.team) {
+        selectionForTeam = choice(r, body)
+        if (r.input.scope === 'applicable') engine.writer.registry.check(r.input.dir)
+        return store.updateTeam(runId, {
+          team: r.team,
+          state: 'preparing',
+          phase: 'prepare_requested',
+          review: undefined,
+          decisionHash: undefined,
+          reason: undefined,
+        })
+      }
       engine.writer.registry.check(r.input.dir)
       return store.revise(runId, {
         state: 'preparing',
@@ -513,14 +597,22 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
       const runId = path.includes(':id') ? param(req) : undefined
       let after = Number((req.query as { after?: string }).after ?? 0)
       if (!Number.isSafeInteger(after) || after < 0) throw new Problem(400, 'INVALID_CURSOR')
-      const rows = store.events(runId, after)
-      if (req.headers.accept !== 'text/event-stream') return rows
+      if (after > (runId ? store.get(runId).latestCursor : store.eventHighWater()))
+        throw new Problem(409, 'STALE_CURSOR')
+      if (req.headers.accept !== 'text/event-stream') return store.events(runId, after)
       reply.hijack()
       const stream = reply.raw
       stream.writeHead(200, { ...headers, 'content-type': 'text/event-stream' })
+      stream.flushHeaders()
+      let heartbeat = Date.now()
       const tick = () => {
         if (stream.destroyed || engine.stopped) return stream.end()
+        if (stream.writableNeedDrain) return
         try {
+          if (Date.now() - heartbeat >= 6000) {
+            heartbeat = Date.now()
+            if (!stream.write(': ping\n\n')) return
+          }
           for (const e of store.events(runId, after)) {
             after = runId ? e.seq : e.globalId
             if (!stream.write('id: ' + after + '\ndata: ' + JSON.stringify(e) + '\n\n')) break

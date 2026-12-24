@@ -15,8 +15,9 @@ import { flowInput, z } from '../shared/flow.ts'
 import { hashBody } from '../shared/local.ts'
 import { launchCanvas, planCanvas } from './flow-plan.ts'
 import { readPrepared } from './review.ts'
+import { testRunner } from '../web/graph.js'
 import { denied, RemoteScope } from './remote-scope.ts'
-import { summary, profiles, observation, retryable } from './remote-view.ts'
+import { summary, profiles, observation, retryable, mobileHumanQuestions } from './remote-view.ts'
 import { requireLocalModel, withLocalInference } from './provider-policy.ts'
 import type { RemoteAuth } from './remote-auth.ts'
 import type { BotService } from './bots.ts'
@@ -42,6 +43,12 @@ const schemas = {
   approve: base.extend({ generation: positive, reviewHash: digest, postTest: z.boolean() }),
   reject: base.extend({ generation: z.number().int().min(0) }),
   withdraw: base.extend({ decisionId: id }),
+  human: base.extend({
+    questionId: id,
+    node: z.string().min(1).max(64),
+    answer: z.string().trim().min(1).max(1024),
+    allowSend: z.literal(true),
+  }),
   answer: base.extend({
     questionId: id,
     answer: z.string().trim().min(1).max(8192),
@@ -182,7 +189,7 @@ export class RemoteCommands {
             const b = launch.parse(req.body)
             const f = scope.flow(b.id, b.version)
             const input = { graph: f.graph, flowId: b.id, version: b.version, answers: b.answers }
-            const plan = await planCanvas(engine, input)
+            const plan = await planCanvas(engine, input, {mobileHuman:true})
             check()
             flow = scope.validate(plan)
             plan.input.localInference = true
@@ -227,7 +234,7 @@ export class RemoteCommands {
                   : undefined,
               }
               const feedback = b.memo ? { role: role.id, question: role.question, memo: b.memo } : undefined
-              const plan = await planCanvas(engine, input, { feedback })
+              const plan = await planCanvas(engine, input, { feedback, mobileHuman:true })
               check()
               if (engine.slots.has(run.id)) throw new Problem(409, 'ENGINE_BUSY')
               flow = scope.validate(plan)
@@ -256,6 +263,14 @@ export class RemoteCommands {
       return this.invoke(url, body, key)
     }
     switch (action) {
+      case 'human': {
+        const {node,questionId,answer}=schemas.human.parse(raw)
+        const q=mobileHumanQuestions(this.scope,r).find(q=>q.node===node&&q.questionId===questionId)
+        if (!q || looksSecret(answer) || (q.choices.length && !q.choices.includes(answer))) denied()
+        const flow=this.scope.flow(r.input.flowId!,r.input.flowVersion!)
+        if(flow.graphHash!==r.graphHash) denied()
+        return send(path+'human',{node,questionId,answer})
+      }
       case 'answer': {
         const b = schemas.answer.parse(raw)
         if (!r.hostSessionId || b.questionId !== r.questionId || looksSecret(b.answer)) denied()
@@ -286,6 +301,9 @@ export class RemoteCommands {
           provider: profile.provider,
           model: profile.model,
           skills: role.skills,
+          hooks: role.hooks,
+          effort: role.effort,
+          outputTokens: role.outputTokens,
           required: role.required,
         }
         const body = {
@@ -300,7 +318,7 @@ export class RemoteCommands {
         const target = plan.roles.find((t: { id: string }) => t.id === b.role)
         if (!target?.identity || hashBody([target.provider, target.model, target.identity]) !== profile.id)
           denied()
-        if (role.skills?.length && role.resourceHash !== target.resourceHash) denied()
+        if ((role.skills?.length || role.hooks?.length) && role.resourceHash !== target.resourceHash) denied()
         return send(path + 'retry', { ...body, planHash: plan.planHash })
       }
       case 'decide': {
@@ -333,7 +351,12 @@ export class RemoteCommands {
       case 'cancel':
       case 'proceed': {
         const { cursor, ...body } = schemas[action].parse(raw)
-        if (action === 'approve' && looksSecret(readPrepared(this.scope.store, r).patch)) denied()
+        if (action === 'approve') {
+          const prepared=readPrepared(this.scope.store, r)
+          if(looksSecret(prepared.patch))denied()
+          if(prepared.tests.some(p=>testRunner(p)!=='node') &&
+            (!prepared.review.isolatedPcCheck || schemas.approve.parse(raw).postTest))denied()
+        }
         return send(
           path + (action === 'approve' ? 'apply' : action === 'comment' ? 'comments' : action),
           body,

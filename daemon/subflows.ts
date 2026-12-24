@@ -391,10 +391,16 @@ export function portableRecipe(source: Graph) {
   requireThat(validateShape(source), 'INVALID_RECIPE')
   const keep = source.nodes.filter((n) => n.kind !== 'Approval' && n.kind !== 'Apply')
   const ids = Object.fromEntries(keep.map((n, i) => [n.id, 'node' + (i + 1)]))
+  const groups=new Map<string,string>()
   const nodes = keep.map((n) => {
     const result = makeNode(n.kind, ids[n.id], n.x, n.y)
     const c = n.config
     if (n.kind === 'Agent') {
+      if(c.groupId) {
+        if(!groups.has(c.groupId))groups.set(c.groupId,'group'+(groups.size+1))
+        result.config.groupId=groups.get(c.groupId)
+      }
+      if(c.groupAttempts!==undefined)result.config.groupAttempts=c.groupAttempts
       result.config.role = c.role ?? 'plan'
       result.config.provider = c.provider ?? 'ollama'
       result.config.required = c.required !== false

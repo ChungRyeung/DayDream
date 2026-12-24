@@ -1,3 +1,5 @@
+import {registerOrigins} from './origin.ts'
+import { attemptRoot } from './attempt-space.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs'
@@ -8,7 +10,19 @@ import { hashBody, sha } from '../shared/local.ts'
 import type { Engine } from './engine.ts'
 import type { Store } from './store.ts'
 import { features } from './edition.ts'
+import { registerProjectIndex } from './project-index.ts'
+import { editMonitor } from './edit-notices.ts'
+import { bindProjects, assertProjectAttempt, projectFor } from './project-policy.ts'
+import { registerBackups } from './backup-policy.ts'
 import { registered } from './remote-auth.ts'
+import {z} from 'zod'
+import {getOperator} from './workflow-tty.ts'
+import { registerIsolatedRole } from './isolated-role.ts'
+import { registerAdvice } from './owner-advice.ts'
+import {registerWarmPool} from './warm-pool.ts'
+import {memoryStatus} from './local-memory.ts'
+import {requiresLocalInference} from './provider-policy.ts'
+import {launchOnDesktop,validateLease} from '../cli/manual.ts'
 import { checkDisk, policy, readPrepared } from './review.ts'
 
 type Reader = (req: FastifyRequest) => string
@@ -66,6 +80,7 @@ export function publicPcRequest(req: FastifyRequest) {
 // The router never maps a request path to disk. Only immutable, in-memory
 // public assets at daemon startup can be downloaded through this surface.
 function registerWeb(app: FastifyInstance, engine: Engine, token: string) {
+  registerProjectIndex(app,engine.home,engine.store)
   if (!relative(web, realpathSync.native(web)) && lstatSync(web).isDirectory()) {
     for (const name of readdirSync(web)) {
       if (!assetName.test('/' + name)) continue
@@ -339,6 +354,63 @@ function registerRejections(app: FastifyInstance, engine: Engine, key: Reader, p
 }
 
 export function registerPc(app: FastifyInstance, engine: Engine, token: string, key: Reader, param: Reader) {
-  if (features.pc) registerWeb(app, engine, token)
+  registerOrigins(app,engine.store,key,param)
+  const releaseProjects=bindProjects(engine.store)
+  app.addHook('onClose',async()=>releaseProjects())
+  if (features.pc) {
+    registerIsolatedRole(app,engine,param)
+    registerAdvice(app,engine,key,param)
+    registerWarmPool(app,engine.store,key,param)
+    app.get('/api/ui/local-memory',async()=>memoryStatus())
+    const notices=editMonitor(engine.store)
+    app.get('/api/ui/edit-notices',async req=>notices((req.query as {selected?:string}).selected))
+    app.get('/api/runs/:id/isolated-edit',async req=>{
+      if(req.headers.origin||req.headers['sec-fetch-site']||requiresLocalInference())
+        throw new Problem(403,'STUDIO_PC_ONLY')
+      const runId=param(req)
+      const {role}=z.strictObject({role:z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/)}).parse(req.query)
+      const r=engine.store.get(runId)
+      if(!r.team||r.input.automation||r.input.localInference||r.input.scope==='read_only'||r.collected)
+        throw new Problem(403,'STUDIO_PC_ONLY')
+      assertProjectAttempt(engine.store,r)
+      const project=projectFor(r.input.dir,engine.store)
+      const edit=getOperator(engine,runId).tty.isolatedEdit(role)
+      const root=attemptRoot(engine.store,id.parse(r.attemptId))
+      if(!/^s\d+-[a-f0-9]{7}[/\\]operator-[a-f0-9-]+$/i.test(relative(root,edit.folder)))
+        throw new Problem(409,'STALE_HANDOFF')
+      const allowed=project?.enabled?project.writePaths:undefined
+      return {...edit,writable:edit.writable.filter(p=>!allowed||allowed.includes(p)),projectRevision:project?.revision}
+    })
+    app.post('/api/runs/:id/desktop',async req=>{
+      if(requiresLocalInference()||req.headers.origin!==base||req.headers['sec-fetch-site']!=='same-origin')
+        throw new Problem(403,'STUDIO_PC_ONLY')
+      const runId=param(req), {store}=engine
+      const b=z.strictObject({kind:z.enum(['shell','code']),attempt:id,role:z.string().max(64).optional(),call:id.optional()}).parse(req.body)
+      let folder=''
+      const {fresh}=store.claim(key(req),'desktop-open',runId,b,()=>{
+        const r=store.get(runId)
+        if(r.input.automation||r.input.localOnly||r.input.localInference||r.collected)
+          throw new Problem(403,'STUDIO_PC_ONLY')
+        const root=attemptRoot(engine.store,id.parse(r.attemptId))
+        if(r.team){
+          const tty=getOperator(engine,runId).tty
+          const t=tty.snapshot(true).turns.find(t=>t.role===b.role&&t.attempt===b.attempt&&t.call===b.call)
+          if(!t?.editing||!t.editPath||t.changing||!/^s\d+-[a-f0-9]{7}[/\\]operator-[a-f0-9-]+$/i.test(relative(root,t.editPath)))
+            throw new Problem(409,'STALE_HANDOFF')
+          folder=t.editPath
+        } else {
+          if(b.role||b.call||r.attemptId!==b.attempt)throw new Problem(409,'STALE_HANDOFF')
+          try {validateLease(r)}catch{throw new Problem(409,'NOT_IN_HANDOFF')}
+          folder=join(root,'handoff')
+        }
+        return {id:runId}
+      })
+      if(fresh)try{await launchOnDesktop(b.kind,folder)}
+      catch(e){throw new Problem(409,e instanceof Error && ['SHELL_UNAVAILABLE','EDITOR_UNAVAILABLE'].includes(e.message)?e.message:'EDITOR_OPEN_FAILED')}
+      return {requested:fresh}
+    })
+    registerWeb(app,engine,token)
+    registerBackups(app,engine,key)
+  }
   registerRejections(app, engine, key, param)
 }

@@ -1,3 +1,4 @@
+import { managedWorkRoots } from './attempt-space.ts'
 import { createHash } from 'node:crypto'
 import { lstat, open, statfs, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative } from 'node:path'
@@ -103,7 +104,7 @@ export async function exportFile({ destination, kind, data, roots, home }: Expor
     throw new Error('EXPORT_EXTENSION')
   }
   if (!data || !data.isWellFormed()) throw new Error('EXPORT_INVALID_DATA')
-  const blocked = [home, ...roots]
+  const blocked = [home, ...roots,...managedWorkRoots()]
   const { parent, id } = await checkParent(dirname(destination), blocked)
   const target = join(parent, name)
   const bytes = Buffer.from(data)

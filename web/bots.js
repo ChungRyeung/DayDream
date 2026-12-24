@@ -32,6 +32,10 @@ export function taskInput(data, askModel) {
     .map((t) => t.trim())
     .filter(Boolean)
   const question = read(data, 'question') || undefined
+  const blocked=read(data,'blocked')
+  const impacts=read(data,'impacts').split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
+  if((blocked||impacts.length)&&(!question||!blocked||choices.length!==impacts.length||impacts.some(x=>x.length>256)))
+    throw Error('질문과 차단 이유를 적고 추천 답변마다 예상 영향을 한 줄씩 256자 안으로 적어 주세요.')
   if (choices.length && !question) throw Error('추천 답변을 사용하려면 질문을 입력하세요.')
   if (choices.length > 8 || choices.some((t) => t.length > 256))
     throw Error('추천 답변은 각각 256자까지 최대 8개입니다.')
@@ -39,6 +43,7 @@ export function taskInput(data, askModel) {
     ...task,
     question,
     choices: choices.length ? choices : undefined,
+    ...(blocked?{guidance:{blocked,impacts}}:{}),
     ruleId: data.get('ruleId') || undefined,
   }
 }
@@ -57,6 +62,25 @@ function skillsFrom(form) {
     enabled: field(row, 'enabled').checked,
     source: field(row, 'source')?.value,
   }))
+}
+// Suggest only disjoint edits. Keep overlapping replacements for the owner
+// to resolve, without injecting conflict markers into persistent memory.
+function memorySuggestion(base, current, proposed) {
+  if (base===current || proposed===current) return {text:proposed}
+  if (base===proposed) return {text:current}
+  const original=base.split('\n')
+  const change=value=>{
+    const lines=value.split('\n')
+    let start=0,end=original.length,stop=lines.length
+    while(start<end && start<stop && lines[start]===original[start])start++
+    while(start<end && start<stop && lines[stop-1]===original[end-1]){stop--;end--}
+    return {start,end,lines:lines.slice(start,stop)}
+  }
+  const [first,last]=[change(current),change(proposed)].sort((a,b)=>a.start-b.start)
+  if(first.end>last.start || first.start===last.start)return {text:current,overlap:true}
+  for(const c of [last,first])original.splice(c.start,c.end-c.start,...c.lines)
+  const text=original.join('\n')
+  return text.length<=8192 ? {text} : {text:current,overlap:true}
 }
 export function botPanel({ modal, dialog, get, post, write, folders, openRun }) {
   let root,
@@ -350,7 +374,7 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
         const config = ruleInput(data)
         if (!preview || JSON.stringify(config) !== JSON.stringify(preview.config))
           throw Error('입력이 변경되었습니다. 다시 검토하세요.')
-        if (!data.has('consent') || (config.precheck === 'tests' && !data.has('allowTests')))
+        if (!data.has('consent') || (['tests', 'failed_tests','registered'].includes(config.precheck) && !data.has('allowTests')))
           throw Error('자동 실행과 전송 범위를 확인하세요.')
         return save(
           path() + '/automations',
@@ -480,18 +504,73 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
           '답변을 철회했습니다.',
         )
       case 'complete':
-        return review('완료 처리', view.note(item.title + ' · 응답함에서 이 업무를 닫습니다.'), () =>
+        return review('완료 처리', view.note(item.proposal
+          ? '제안을 저장하지 않고 닫습니다. 이번 제안에 포함된 대화는 다음 정리에서 건너뜁니다.'
+          : item.title + ' · 응답함에서 이 업무를 닫습니다.'), () =>
           save(path() + '/complete', target),
         )
-      case 'accept':
-        return review(
-          '제안한 기억 저장',
-          view.heading('현재 기억') +
-            `<pre>${e(files.memory)}</pre>` +
-            view.heading('제안') +
-            `<pre>${e(item.proposal)}</pre>`,
-          () => save(path() + '/memory/accept', target, 'files'),
-        )
+      case 'accept': {
+        if(files.conflicts?.length) {
+          show('files')
+          return status('외부 편집을 먼저 검토하고 반영한 뒤 응답함에서 제안을 다시 여세요.')
+        }
+        const mine=revision
+        const endpoint=path()+'/memory/'
+        const context={...target,filesVersion}
+        const data=await post(endpoint+'preview',context)
+        if(mine!==revision)return
+        const suggestion=memorySuggestion(data.base,data.current,item.proposal)
+        const old=item.filesVersion!==filesVersion || item.reason==='BOT_FILES_STALE'
+        const refresh=async(memory,err)=>{
+          if(!String(err.message).includes('BOT_FILES_STALE'))throw err
+          const turn=revision
+          const updated=await get(path())
+          if(turn!==revision)return
+          const active=updated.items.find(i=>i.id===item.id&&i.version===item.version&&i.proposal)
+          if(!active || updated.files.conflicts?.length)throw err
+          const latest=updated.files.version
+          const compare=await post(endpoint+'preview',{...target,filesVersion:latest})
+          if(turn!==revision)return
+          const changed=memorySuggestion(data.current,compare.current,memory)
+          bot=updated
+          context.filesVersion=latest
+          Object.assign(data,compare)
+          suggestion.overlap=changed.overlap
+          editMemory(changed.overlap?memory:changed.text)
+          status('검토 중 최신 기억이 바뀌었습니다. 편집 중이던 내용과 새 기억을 다시 비교한 뒤 승인하세요.')
+        }
+        const editMemory=draft=>review('병합 결과 검토',
+          view.note(item.text+' · 원본 대화 '+(item.conversationIds?.length||0)+'건')+
+          (old || item.filesVersion!==context.filesVersion ? view.heading('제안 기준 v'+item.filesVersion)+`<pre>${e(data.base)}</pre>` : '')+
+          view.heading('최신 기억 v'+context.filesVersion)+`<pre>${e(data.current)}</pre>`+
+          view.heading('봇 제안')+`<pre>${e(item.proposal)}</pre>`+
+          view.note(suggestion.overlap?'겹치는 부분이 있습니다. 최신 기억과 편집할 내용을 비교하고 직접 반영하세요.':
+            '저장할 내용을 편집한 뒤 다음 화면에서 변경을 승인하세요.')+
+          `<label>저장할 기억<textarea name="mergeMemory" rows="12" maxlength="8192">${e(draft)}</textarea></label>`,
+          async()=>{
+            const memory=controls().mergeMemory.value
+            if(memory.length>8192)throw Error('기억은 8,192자 이내로 입력하세요.')
+            const turn=revision
+            let preview
+            try { preview=await post(endpoint+'preview',{...context,memory}) }
+            catch(err) { return refresh(memory,err) }
+            if(turn!==revision)return
+            review('검토한 기억 승인 및 저장',
+              view.note('최신 v'+context.filesVersion+' 기준 · 원본 대화의 연결과 정리 출처를 보존합니다.')+
+              `<pre>${e(preview.diff||'현재 기억과 같습니다.')}</pre>`+
+              view.heading('최종 기억')+`<pre>${e(memory)}</pre>`+
+              '<label><input type="checkbox" name="approveMemory" required>표시된 내용 전체를 장기 기억으로 저장하는 데 동의합니다.</label>'+
+              '<button type="button" data-bot="edit-memory-again">다시 편집</button>',
+              ()=>save(endpoint+'accept',{...target,merge:{filesVersion:context.filesVersion,memory,digest:preview.digest,approved:true}},'files')
+                .catch(err=>refresh(memory,err)),
+              'home')
+            find('[data-bot="edit-memory-again"]').onclick=event=>{
+              event.stopPropagation()
+              editMemory(memory)
+            }
+          },'home')
+        return editMemory(suggestion.text)
+      }
       case 'adopt':
         return review(
           '외부 변경 반영',

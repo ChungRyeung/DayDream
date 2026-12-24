@@ -1,3 +1,4 @@
+import {conversationPicker} from './cli-history.js'
 import { e, icon, logo, label, size, stamp, providers, errorText, filename } from './ui.js'
 import { defaultOllamaModel, maybeSecret } from './graph.js'
 import { createOrchestration, flowModel } from './orchestration.js'
@@ -61,13 +62,15 @@ function card([id, name, provider, title, glyph], i) {
  <div class="st-head"><span>${icon(glyph, 15)} ${name}</span><strong>${title}</strong>
  <small class="st-signal">시작 전</small>
  <div class="st-actions">
+ ${btn('park', '', 'history', name + ' 현재 CLI 유지 · 새로고침 후 30분 안에 다시 연결')}
  ${btn('interrupt', '', 'pause', name + ' 중단 신호 보내기 (Ctrl+C)')}
  ${btn('close', '', 'stop', name + ' CLI 종료')}
  ${btn('zoom', '', 'fit', name + ' 창 확대 또는 복원')}
  </div></div>
  <div class="st-tty"></div>
  <div class="st-blank"><p>${provider === 'ollama' ? 'Ollama · ' + e(defaultOllamaModel) : provider === 'claude' ? 'Claude Code · 도구 끔' : 'Codex · 읽기 전용'}</p>
- ${btn('start', '시작', 'play', name + ' CLI 시작')}</div>
+ ${btn('start', '시작', 'play', name + ' CLI 시작')}${btn('reconnect','다시 연결','history',name+' 유지한 세션 이어가기')}
+ ${provider==='claude'?`<div>${btn('claude-new','대화 기록 시작','chat','Claude Code 전용 대화 기록 시작')}${btn('claude-resume','이전 대화','history','가장 최근에 기록한 Claude Code 대화 열기')}${btn('claude-forget','연결 해제','close','이 브라우저의 대화 참조 지우기')}${btn('claude-list','기록 목록','history','직접 CLI 대화 선택')}${btn('claude-links','역할 기록 관리','history','워크플로우에 저장한 연결 관리')}</div>`:''}</div>
  <footer><small>0${i + 1} · ${e(provider)}</small> <span class="st-info"></span>
  ${btn('transfer', '전달', 'send', name + ' 선택 영역 또는 직접 작성한 내용 전달')}</footer>
  </section>`
@@ -75,16 +78,18 @@ function card([id, name, provider, title, glyph], i) {
 function layout() {
   return `<header class="st-top">
  <div>${btn('back', '', 'left', '이전 화면으로 돌아가기')}<h1>${logo}라이브 스튜디오</h1><span class="st-pc">이 PC</span></div>
- <div class="st-pick"><select aria-label="워크플로우 실행 선택"></select>${btn('focus', '실행 상세', 'inbox', '질문·변경 검토·승인 열기')}${btn('canvas', '캔버스', 'flow')}</div>
+ <div class="st-pick"><select aria-label="워크플로우 실행 선택"></select>${btn('focus', '실행 상세', 'inbox', '질문·변경 검토·승인 열기')}${btn('split','분할 보기','grid')}${btn('canvas', '캔버스', 'flow')}</div>
  </header>
+ <div class="dd-grip" role="separator" aria-label="캔버스와 참여 CLI 경계" aria-orientation="vertical" tabindex="0" aria-valuemin="30" aria-valuemax="70"></div>
  <div class="st-work">
  <section class="st-left"><div class="st-tabs">
- <div>${btn('participate', '참여 CLI', 'terminal')}${btn('workflow', '실행 입출력', 'layers')}${btn('cli', '직접 CLI', 'grid')}</div>
+ <div>${btn('participate', '참여 CLI', 'terminal')}${btn('workflow', '실행 입출력', 'layers')}${btn('cli', '독립 CLI', 'grid')}</div>
  <span class="st-count"></span>
  ${btn('all', '모두 시작', 'play', '모두 시작', 'primary')}${btn('end', '모두 종료', 'stop')}
  ${btn('side', '', 'panel', '협업 흐름 열기 또는 접기')}</div>
  <div class="st-terminal">${profiles.map(card).join('')}</div>
  <div class="st-participants" hidden></div>
+  <div class="st-reconnecting ask" role="status" hidden>참여 상태를 다시 확인하고 있습니다. 연결되면 제어가 재개됩니다.</div>
  <div class="st-managed" hidden></div>
  <div class="st-hint"></div>
  </section>
@@ -97,9 +102,10 @@ function layout() {
  <p></p><div role="alert"></div><footer>${btn('cancel', '취소')}${btn('paste', '초안 놓기', 'send', '초안 놓기', 'primary')}</footer>
  </dialog>`
 }
-const statusKey = (s) => [s.id, s.state, s.pid, s.reason, s.exit].join()
+const statusKey = (s) => [s.id, s.state, s.pid, s.reason, s.exit,s.placed,s.submitted].join()
 const active = (s) => s.state === 'running' || s.state === 'starting'
-export function createStudio({ root, get, post, toast, current, runs, focus, canvas }) {
+export function createStudio({ root, get, post, toast, current, runs, focus, canvas, pick, selection, drafting, dock, events:onEvents }) {
+  let docked=false, selectedRole=''
   const $ = (q) => root.querySelector(q),
     button = (k) => $(`[data-studio="${k}"]`)
   let owner = crypto.randomUUID(),
@@ -134,23 +140,31 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     if (root.hidden || !orch) return
     const rows = runs()
     const key = JSON.stringify(rows.map((r) => [r.id, r.state]))
-    const selected =
-      rows.find((r) => r.id === run?.id) || rows.find((r) => r.id === current()?.id) || rows[0] || null
+    const selected = drafting() ? null : rows.find(r=>r.id===current()?.id)||null
     if (key !== optionsKey) {
       optionsKey = key
       $('.st-pick select').innerHTML = rows.length
-        ? rows
+        ? '<option value="" disabled>실행 선택</option>'+rows
             .map(
               (r) =>
-                `<option value="${e(r.id)}">${label(r.state)} · ${e(filename(r.input.dir))} · ${e(r.input.goal?.slice(0, 50))} · ${e(r.id.slice(0, 6))}</option>`,
+                `<option value="${e(r.id)}">${e(r.id.slice(0,8))} · ${label(r.state)} · ${e(filename(r.input.dir))} · ${e(r.input.goal?.slice(0, 50))}</option>`,
             )
             .join('')
         : '<option>워크플로우 실행 없음</option>'
       button('focus').disabled = $('.st-pick select').disabled = !rows.length
     }
-    if (selected?.id !== run?.id) live = null
+    const changed=selected?.id !== run?.id
+    if (changed) {
+      live = null
+      setWaiting(!!selected?.team)
+      selectedRole=''
+      if($('.st-dialog').open) $('.st-dialog').close()
+    }
     run = selected
-    if (run) $('.st-pick select').value = run.id
+    $('.st-pick select').value = run?.id||''
+    button('focus').disabled=!run
+    button('split').hidden=!run?.input?.graph
+    if(changed && docked) setDock(!!run?.input?.graph)
     const review =
       run?.questionId || Object.values(run?.team?.roles || {}).some((x) => x.questionId)
         ? '질문에 답하기'
@@ -172,6 +186,32 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     update()
     if (mode === 'workflow') paintIO()
     participants?.sync(run, live)
+    if(changed && run)follow(run.id,selection())
+  }
+  function follow(id,role){
+    if(root.hidden||!run||id!==run.id)return
+    selectedRole=role||''
+    if(mode==='cli' && docked)showMode('participate')
+    const agent=Object.hasOwn(run.team?.roles||{},selectedRole)?selectedRole:''
+    participants?.focusRole(agent)
+    orch?.focusRole(selectedRole)
+    highlightIO()
+  }
+  function setWaiting(waiting){
+    const area=$('.st-participants')
+    area.inert=waiting
+    $('.st-reconnecting').hidden=!waiting||mode!=='participate'
+    if(waiting && area.querySelector('dialog[open]'))area.querySelector('dialog').close()
+  }
+  function pickRole(id,role){
+    if(!run||id!==run.id||(!Object.hasOwn(run.team?.roles||{},role)&&!run.input.graph?.nodes.some(n=>n.id===role)))return
+    pick(id,role)
+    follow(id,role)
+  }
+  function highlightIO(){
+    for(const row of root.querySelectorAll('.st-managed article')){
+      row.parentElement.classList.toggle('dd-current',row.dataset.key===selectedRole)
+    }
   }
   function paintIO() {
     const key = [
@@ -184,7 +224,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     if (key === paneKey) return
     paneKey = key
     const grid = $('.st-managed'),
-      m = flowModel({ run, live })
+      m = flowModel({ run, live, allNodes:true })
     const prev = new Map(
       [...grid.querySelectorAll('article')].map((a) => [
         a.dataset.key,
@@ -200,6 +240,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
                 x.role === r.id
                   ? `<div>
       <header><b>${e({ send: '받은 지시', reply: '응답', step: '진행', check: '검사', error: '오류', instruct: '지시 예약', waiting: '배정 대기', clear: '예약 취소' }[x.kind] || x.kind)}</b>
+      ${x.attempt?'시도 '+e(x.attempt.slice(0,8)):''}
       ${stamp(x.at)} ${x.bytes ? size(x.bytes) : ''}
       ${canExport(run) && x.text ? btn('copy-' + i, '', 'send', '이 내용을 CLI로 전달') : ''}</header>
       <p>${e(x.text) || label(x.state)}</p>
@@ -212,6 +253,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
           })
           .join('')
       : `<section class="st-none">${icon('flow', 32)}<h2>캔버스에서 워크플로우를 시작하세요</h2><p>실행을 선택하면 에이전트별 지시, 응답, 검사와 전달 파일이 여기에 표시됩니다.</p>${btn('canvas', '캔버스로 이동', 'flow')}</section>`
+    highlightIO()
     for (const a of grid.querySelectorAll('article')) {
       const top = prev.get(a.dataset.key)
       a.scrollTop = top >= 0 ? top : a.scrollHeight
@@ -223,6 +265,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     $('.st-terminal').hidden = !cli
     $('.st-managed').hidden = mode !== 'workflow'
     $('.st-participants').hidden = mode !== 'participate'
+    $('.st-reconnecting').hidden=mode!=='participate'||!$('.st-participants').inert
     for (const name of ['all', 'end']) button(name).hidden = !cli
     for (const name of ['cli', 'workflow', 'participate'])
       button(name).setAttribute('aria-pressed', String(mode === name))
@@ -230,8 +273,10 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     $('.st-hint').textContent = cli
       ? '별도 임시 폴더의 직접 세션입니다. 로그인·권한 변경·비밀 입력은 피하세요. 선택 후 전달하면 초안만 놓입니다.'
       : '워크플로우의 실제 지시·응답 요약과 파일 목록입니다. 일시정지는 다음 모델 호출부터 적용됩니다.'
-    // Observe a workflow alongside its independent CLI windows.
-    $(cli && !run?.team ? '[data-orch-channel="cli"]' : '[data-orch-channel="run"]')?.click()
+    if(cli && docked)setDock(false)
+    $(cli ? '[data-orch-channel="cli"]' : '[data-orch-channel="run"]')?.click()
+    if(!cli && run?.input?.graph && sessionStorage.ddDock===run.id && !docked)setDock(true)
+    if(!cli)orch?.focusRole(selectedRole)
     if (mode === 'participate') {
       $('.st-hint').textContent =
         '참여 CLI는 해당 노드의 실제 터미널입니다. 전송과 결과 채택은 직접 합니다. 자동 실행은 공개 진행 기록과 중단 후 재호출을 지원합니다.'
@@ -246,6 +291,11 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       return
     }
     const { node, state } = s
+    if(state==='running' && s.pendingHistory && s.role==='test') {
+      try{localStorage.setItem('daydream.owner.claude',s.pendingHistory)}
+      catch{toast('브라우저에 대화 연결을 보관할 수 없습니다.')}
+      delete s.pendingHistory
+    } else if(['failed','closing','exited'].includes(state)) delete s.pendingHistory
     node.dataset.state = state
     node.querySelector('.st-signal').textContent = names[state]
     node.querySelector('.st-info').textContent = s.reason
@@ -362,6 +412,10 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
             if (!s?.term || s.id !== frame.id || s.state === 'closing' || frame.after !== s.cursor) continue
             const before = statusKey(s)
             for (const key of ['pid', 'state', 'exit', 'reason']) s[key] = frame[key]
+            if(s.target){
+              s.placed ||= !!frame.placed
+              s.submitted ||= !!frame.submitted
+            }
             if (s.blocked) s.reason = 'TERMINAL_STALE'
             s.cursor = frame.cursor
             s.drain = !active(s) && !!frame.data
@@ -428,7 +482,9 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     refreshCard(s)
     update()
   }
-  async function start(s) {
+  const leaseName=s=>'daydream.parked.'+s.role
+  async function start(s,lease,conversation,ticket) {
+    if(typeof lease!=='string')lease=undefined
     if (active(s) || s.state === 'closing') return
     if (s.id || s.term) await close(s)
     if (!owns(s) || active(s)) return
@@ -436,6 +492,8 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       who = owner
     Object.assign(s, {
       state: 'starting',
+      placed:false,
+      submitted:false,
       cursor: 0,
       tail: Promise.resolve(),
       sequence: 0,
@@ -509,8 +567,14 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       s.observer.observe(tty)
       refreshCard(s)
       const launched = s.target
-        ? await post('/studio/attach', { owner: who, target: s.target, cols, rows })
-        : await post('/studio/start', { owner: who, role: s.role, cols, rows })
+        ? await post(lease?'/studio/reattach':'/studio/attach', { owner: who, target: s.target, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}),...(ticket?{ticket}:{}) })
+        : await post(lease?'/studio/reconnect':'/studio/start', { owner: who, role: s.role, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}) })
+      if(s.target&&ticket)sessionStorage.removeItem('daydream.role-history.'+s.target.call)
+      if((conversation||(s.target&&lease))&&launched.conversationRef){
+        if(s.target)s.roleConversation=launched.conversationRef
+        else s.pendingHistory=launched.conversationRef
+      }
+      if(lease)sessionStorage.removeItem(s.target?'daydream.role.'+s.target.call:leaseName(s))
       if (s.epoch !== epoch) {
         await post('/studio/close', { owner: who, id: launched.id }).catch(() => {})
         return
@@ -616,7 +680,24 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       scheduleFit(s)
     }
   }
+  function setDock(on){
+    docked=!!(on && run?.input?.graph)
+    if(docked){
+      canvas()
+      sessionStorage.ddDock=run.id
+    }else if(mode!=='cli')sessionStorage.removeItem('ddDock')
+    document.body.classList.toggle('dd-split',docked)
+    document.querySelector('#canvas').inert=!docked
+    button('split').setAttribute('aria-pressed',String(docked))
+    button('split').innerHTML=icon('grid',15)+(docked?'CLI 전체':'분할 보기')
+    dock(docked)
+    panel(!docked)
+    if(docked && live)onEvents(live)
+  }
   function hide() {
+    if(root.hidden)return
+    if(docked)setDock(false)
+    sessionStorage.removeItem('ddDock')
     document.body.classList.remove('studio-open')
     for (const el of document.querySelectorAll('#shell,#canvas')) el.inert = false
     root.hidden = true
@@ -643,7 +724,9 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     events = []
     root.replaceChildren()
   }
-  function open(preferLive = false) {
+  function open(preferLive = false,focusRole) {
+    if(!root.hidden)return hide()
+    if(!current()&&!drafting()&&runs().length)pick(runs()[0].id)
     returnTo = document.activeElement
     document.body.classList.add('studio-open')
     for (const el of document.querySelectorAll('#shell,#canvas')) el.inert = true
@@ -652,6 +735,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       root.innerHTML = layout()
       participants = createParticipants({
         root: $('.st-participants'),
+        pick:pickRole,
         linked,
         owner,
         start,
@@ -683,6 +767,11 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         dialogFrom = null
       })
       setupDivider()
+      setupGrip($('.dd-grip'))
+      $('.st-managed').addEventListener('click',event=>{
+        const row=event.target.closest('section')?.querySelector('article')
+        if(row)pickRole(run?.id,row.dataset.key)
+      })
       panel(true)
     }
     orch = createOrchestration({
@@ -691,17 +780,26 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       post,
       toast,
       onEvents: (data) => {
+        if(data?.runId!==run?.id)return
+        setWaiting(false)
         live = data
+        onEvents(data)
         participants?.sync(run, live)
         if (mode === 'workflow') paintIO()
       },
+      pick:pickRole,
+      onUnavailable:id=>{if(id===run?.id)setWaiting(true)},
     })
     optionsKey = ''
     paneKey = ''
-    run = current() || runs().find((r) => r.id === run?.id) || runs()[0] || null
+    run = drafting()?null:current()
+    setWaiting(!!run?.team)
     if (live?.runId !== run?.id) live = null
     sync()
-    showMode(run?.team && (preferLive || ![...slots.values()].some(active)) ? 'participate' : 'cli')
+    showMode(run?.team ? 'participate' : preferLive && run ? 'workflow' : 'cli')
+    setDock(!!run?.input?.graph)
+    if(run) pickRole(run.id,focusRole||selection())
+    if(run && !selectedRole)follow(run.id,selection())
     button('back').focus()
   }
   function setupDivider() {
@@ -722,6 +820,12 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   }
   async function act(key, s) {
     switch (key) {
+      case 'split': {
+        const on=!docked
+        if(mode==='cli')showMode('participate')
+        setDock(on)
+        return
+      }
       case 'back':
         return hide()
       case 'focus':
@@ -733,11 +837,48 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       case 'side':
         return panel($('.st-work').classList.contains('st-wide'))
       case 'all':
-        return Promise.all([...slots.values()].map(start))
+        return Promise.all([...slots.values()].map(s=>start(s)))
       case 'end':
         return Promise.all([...slots.values()].map(close))
       case 'start':
         return start(s)
+      case 'park': {
+        if(!s?.id||s.target||s.state!=='running')return toast('실행 중인 직접 CLI를 선택하세요.')
+        const key=leaseName(s)
+        const prior=JSON.parse(sessionStorage.getItem(key)||'null')
+        if(prior?.expires>Date.now())return toast('이 역할에 유지 중인 세션이 있습니다. 먼저 다시 연결하세요.')
+        if(!confirm('CLI는 계속 실행됩니다. 이 탭에서 새로고침한 뒤 30분 안에 다시 연결할 수 있습니다. 탭을 닫거나 PC 데몬을 종료하면 이어갈 수 없습니다. 유지할까요?'))return
+        const lease=await post('/studio/park',{owner,id:s.id})
+        sessionStorage.setItem(key,JSON.stringify(lease))
+        s.id=null
+        await close(s)
+        toast('세션을 유지합니다. 다시 연결을 누르면 이어집니다.')
+        return
+      }
+      case 'claude-list':
+      case 'claude-links': {
+        const ref=await conversationPicker({post,owner,manage:key==='claude-links',toast})
+        if(ref&&!active(s)&&slots.get(s.role)===s)return start(s,undefined,{mode:'resume',ref,consent:true})
+        return
+      }
+      case 'claude-forget':
+        localStorage.removeItem('daydream.owner.claude')
+        if(s)delete s.pendingHistory
+        return toast('브라우저의 대화 연결을 지웠습니다. Claude Code의 기록은 별도로 관리하세요.')
+      case 'claude-new':
+      case 'claude-resume': {
+        const resume=key==='claude-resume', ref=localStorage.getItem('daydream.owner.claude')
+        if(resume&&!ref)return toast('이 브라우저에서 기록을 시작한 대화가 없습니다.')
+        if(!confirm((resume?'최근에 기록한 대화를 다시 엽니다.':'새 대화를 시작하고 기존 연결을 교체합니다.')+
+          '\nClaude Code가 보관하는 대화입니다. 직접 CLI 전용이며 자동 작업에는 사용되지 않습니다. 같은 계정과 CLI에서 7일 동안 재개를 요청할 수 있습니다. 계속할까요?'))return
+        return start(s,undefined,resume?{mode:'resume',consent:true,ref}:{mode:'new',consent:true})
+      }
+      case 'reconnect': {
+        const item=JSON.parse(sessionStorage.getItem(leaseName(s))||'null')
+        if(!item||item.expires<=Date.now())return toast('이 탭에 유지 중인 세션이 없습니다.')
+        if(active(s))return toast('현재 터미널을 먼저 종료하세요.')
+        return start(s,item.lease)
+      }
       case 'close':
         return close(s)
       case 'interrupt':
@@ -773,13 +914,42 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     ev.stopPropagation()
     if (ev.target.matches('.st-dialog select')) explain()
     if (ev.target.matches('.st-pick select')) {
-      live = null
-      run = runs().find((r) => r.id === ev.target.value)
+      const next=runs().find(r=>r.id===ev.target.value)
+      if(!next)return
+      pick(next.id)
       sync()
-      showMode('participate')
+      showMode(run?.team?'participate':'workflow')
+      setDock(!!run?.input?.graph)
+      if(run)follow(run.id,selection())
     }
   })
   root.addEventListener('input', (ev) => ev.stopPropagation())
-  window.addEventListener('pagehide', reset)
-  return { open, sync, reset }
+  window.addEventListener('pagehide', () => {
+    const restore=docked && run?.id
+    reset()
+    if(restore)sessionStorage.ddDock=restore
+  })
+  return { open, sync, reset, follow, hide }
+}
+
+function setupGrip(el){
+  const narrow=matchMedia('(max-width: 840px)')
+  let value=Number(localStorage.ddCanvasWidth)||48
+  function size(next){
+    value=Math.max(30,Math.min(70,Math.round(next)))
+    document.body.style.setProperty('--dd-canvas',value+'%')
+    el.setAttribute('aria-valuenow',value)
+    el.setAttribute('aria-orientation',narrow.matches?'horizontal':'vertical')
+    localStorage.ddCanvasWidth=value
+  }
+  size(value)
+  el.addEventListener('pointerdown',e=>el.setPointerCapture(e.pointerId))
+  el.addEventListener('pointermove',e=>{
+    if(el.hasPointerCapture(e.pointerId))size(100*(narrow.matches?e.clientY/innerHeight:e.clientX/innerWidth))
+  })
+  el.addEventListener('dblclick',()=>size(48))
+  el.addEventListener('keydown',e=>{
+    const step={ArrowLeft:-2,ArrowUp:-2,ArrowRight:2,ArrowDown:2}[e.key]
+    if(step){e.preventDefault();size(value+step)}
+  })
 }

@@ -57,6 +57,7 @@ export function nodeMarkup(s, n) {
     : n.kind === 'Workspace'
       ? 'Folder'
       : n.kind
+  const turn = activeTurn(s,n.id)
   const state = nodeState(s.run, n),
     glyph = { code: 'code', test: 'check', review: 'shield', plan: 'list' }[role] || symbols[n.kind]
   const ps = ports(n)
@@ -65,7 +66,7 @@ export function nodeMarkup(s, n) {
   const selected = s.selected === n.id || grouped
   return `<article class="cv-node cv-${e(role || n.kind)} ${issue ? 'invalid' : ''} ${selected ? 'selected' : ''} ${grouped ? 'cv-grouped' : ''} ${rerun ? 'cv-rerun-node' : ''}" data-node="${e(n.id)}">
  <button class="cv-node-head" type="button" data-cv="node" data-id="${e(n.id)}" aria-pressed="${!!selected}" aria-label="${e(name)} · ${e(title(n))} · ${e(n.id)}" title="${e(issue?.message || title(n) + ' · ' + sub)}">
-   <span>${icon(glyph, 17)}<b>${e(title(n))}</b>${issue ? icon('warn', 16) : state ? `<small class="${tone(state)}">${label(state)}</small>` : `<small>${e(tag)}</small>`}</span>
+   <span>${icon(glyph, 17)}<b>${e(title(n))}</b>${issue ? icon('warn', 16) : turn ? `<small class="live">${turn.changing?'전환 중':turn.interactive?(turn.submitted?'제출됨':turn.placed?'Enter 대기':turn.attached?'CLI 연결':'CLI 대기'):turn.live?'현재 턴':'자동 실행'}</small>` : state ? `<small class="${tone(state)}">${label(state)}</small>` : `<small>${e(tag)}</small>`}</span>
    <span>${rerun ? icon('refresh', 13) : grouped ? icon('layers', 13) : ''}${e(sub)}</span>
  </button>
  <div class="cv-ports">${['inputs', 'outputs'].map((side) => `<div>${ps[side].map((p) => portButton(s, n, p, side)).join('')}</div>`).join('')}</div>
@@ -81,6 +82,10 @@ export function wireProcessing(run, from, to) {
   const target = nodeState(run, to)
   return target === 'running' || (to.kind === 'Apply' && run.state === 'applying')
 }
+function activeTurn(s,id) {
+  if(!s.run || s.live?.runId!==s.run.id)return
+  return s.live.console?.turns?.find(t=>t.role===id && t.attempt===s.run.team?.roles[id]?.attemptId)
+}
 export function edgeMarkup(s) {
   const g = s.graph
   return (
@@ -95,7 +100,10 @@ export function edgeMarkup(s) {
         const active = i === s.edge
         const near = active || [a.node.id, b.node.id].includes(s.selected)
         const path = wirePath(a, b, g.nodes)
-        const moving = valid && wireProcessing(s.run, a.node, b.node)
+        const turn=activeTurn(s,b.node.id)
+        const received=turn && s.live.events?.some(evt=>evt.kind==='send' &&
+          evt.to===b.node.id && evt.attempt===turn.attempt && evt.from?.includes(a.node.id))
+        const moving = valid && (turn ? received && !turn.changing && !s.live.paused : wireProcessing(s.run, a.node, b.node))
         return `<g class="cv-wire ${e(line)}${near ? ' near' : ''}${active ? ' picked' : ''}${moving ? ' processing' : ''}" data-edge="${i}"><title>${e((wireKO[line] || '연결 오류') + ' · ' + from + ' → ' + to + (moving ? ' · 입력 처리 중' : ''))}</title><path d="${path}" class="cv-stroke"${line === 'control' ? ' marker-end="url(#cv-arrow)"' : ''}></path>${moving ? `<path d="${path}" class="cv-pulse"></path>` : ''}<path d="${path}" class="cv-hit"></path></g>`
       })
       .join('')

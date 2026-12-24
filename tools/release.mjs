@@ -87,9 +87,35 @@ for (const name of [
   'web/daydream.ico',
   'web/mobile/icon-192.png',
   'web/mobile/icon-512.png',
+  'web/index.html',
+  'web/mobile/index.html',
+  'cli/main.ts',
+  'daemon/main.ts',
   'tools/release-files.json',
 ])
   assert.ok(files.has(name), name)
+// Keep an explicit, reviewed manifest even for lazy features. Check links
+// against the exported files, never the developer's larger working tree.
+function requireSource(name, specifier) {
+  const target = relative(
+    root,
+    resolve(root, dirname(name), decodeURIComponent(specifier.split(/[?#]/)[0])),
+  ).replaceAll('\\', '/')
+  assert.ok(files.has(target), 'Missing dependency in ' + name + ' to ' + specifier)
+}
+for (const name of names.filter((n) => /^(?:daemon|shared|cli|web)\/(?!tests\/).+\.(?:[cm]?js|ts)$/.test(n))) {
+  const source = text(name)
+  // Static imports, re-exports, literal import() and file-backed helpers.
+  for (const [, specifier] of source.matchAll(
+    /\b(?:from|import(?:\s*\()?|new\s+URL\s*\()\s*["'](\.{1,2}\/[^'"\r\n]+\.(?:[cm]?js|ts|json|cs))["']/g,
+  )) requireSource(name, specifier)
+}
+for (const name of ['web/index.html','web/mobile/index.html']) {
+  for (const [, asset] of text(name).matchAll(/\b(?:src|href)=["']([^'"]+)["']/g)) {
+    if (asset.startsWith('#') || /^(?:https?:|data:|\/\/)/.test(asset)) continue
+    requireSource(name, asset.replace(/^\//,''))
+  }
+}
 for (const name of names.filter((name) => /\.md$/.test(name))) {
   for (const [, url] of text(name).matchAll(/\]\(([^()\n]+)\)/g)) {
     if (/^(?:https?:|#|mailto:)/.test(url)) continue

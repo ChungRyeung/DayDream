@@ -1,8 +1,11 @@
+import { attemptRoot } from './attempt-space.ts'
 import { resourceProof, roleProof } from './run-evidence.ts'
+import { hostPlan, planInstruction } from './host-plan.ts'
 import { randomUUID } from 'node:crypto'
 import { join, relative } from 'node:path'
 import {
   active,
+  handoffPaths,
   Problem,
   looksSecret,
   runInput,
@@ -13,16 +16,23 @@ import {
 } from '../shared/contracts.ts'
 import { hashBody, sha } from '../shared/local.ts'
 import { recipient, resolveRoute } from './providers.ts'
+import { localPreview } from './local-models.ts'
+import type {LocalView} from './local-trace.ts'
+import { requireVerifiedLocal, requiresLocalInference } from './provider-policy.ts'
 import { resolveResources } from './resources.ts'
 import { collectSelection, approvedPath, type TextFile } from './workspace.ts'
 import type { Store } from './store.ts'
 import type { Trees } from './review.ts'
+import { checkPoints, complex, listPoints, pointNamespace, portion, sameOperations, transfer, type PointRef } from './session-points.ts'
 
 type Pin = { id: string; text: string; source: string; expiresAt?: string }
 type Session = {
   id: string
+  status?: Run['sessionState']
+  updatedAt?: string
   head: string
   revision: number
+  submissions?: number
   epoch: number
   pins: Pin[]
   excluded: string[]
@@ -34,6 +44,7 @@ type Message = ReturnType<typeof messageInput.parse>
 type Resources = Awaited<ReturnType<typeof resolveResources>>
 type Route = NonNullable<Run['route']>
 type Context = {
+  localView?: LocalView
   route: Route
   source?: string
   checkpoint?: string
@@ -43,6 +54,16 @@ type Context = {
   files: { path: string; bytes: number; hash: string }[]
   testOnly: string[]
   references: string[]
+  sourceTurn?: string
+  sourceRange?: RunInput['sourceRange']
+  sourcePoints?: PointRef[]
+  candidateSource?: string
+  history?: {
+    sourceCount: number
+    omitted: number
+    recent: string[]
+    digest?: { refs: string[]; sourceBytes: number; bytes: number; limit: number; hash: string }
+  }
   pinIds: string[]
   lineage: Lineage
   resourceHash: string
@@ -62,7 +83,102 @@ const fail = (reason: string): never => {
 }
 const expired = (at?: string) => !!at && Date.parse(at) <= Date.now()
 const normalized = (files: string[]) => files.map(approvedPath)
-const complex = (i: RunInput) => !!(i.moves?.length || i.create?.length || i.remove?.length)
+const diskStates=['applied','undone','partially_undone','recovered_with_changes']
+const ignoredCandidates=[...diskStates,'rejected','cancelled']
+function continuation(r:Run) {
+  const input=r.input
+  if(!diskStates.includes(r.state))return input
+  if(!complex(input))return {...input,base:'current' as const}
+  // Re-read real paths only after a complete commit or a complete rollback.
+  // Mixed receipts require the owner to choose the next path set explicitly.
+  if(!['applied','undone'].includes(r.state))return fail('NEW_SELECTION_REQUIRED')
+  const files=r.state==='applied'?handoffPaths(input):input.files
+  if(!files.length) return fail('NEW_SELECTION_REQUIRED')
+  return {...input,base:'current' as const,files,create:undefined,remove:undefined,moves:undefined}
+}
+type Turn = {
+  runId: string
+  goal: string
+  summary?: string
+  question?: string
+  failure?: string
+}
+// Local, deterministic excerpts. Retain the beginning and end of each
+// source and never replace a shorter original with a larger summary.
+function excerpt(text?: string) {
+  if (!text) return undefined
+  const chars = Array.from(text)
+  return chars.length <= 144 ? text : chars.slice(0, 96).join('') + ' … ' + chars.slice(-40).join('')
+}
+function historyPlan(
+  turns: Turn[],
+  goal: string,
+  prefix: string[],
+  cost: (text: string) => number,
+  limit: number,
+) {
+  const recent = turns.slice(-4)
+  const earlier = turns.slice(0, turns.length - recent.length)
+  const budget = 12 * 1024
+  // Reserve room for a trail of decisions across longer sessions. Keep the
+  // first goal and most recent failure before routine older turns. Rebuild
+  // from source on each request so revocations never leave cached prose.
+  const concise = (s?:string) => {
+    if(!s)return
+    const chars=Array.from(s)
+    return chars.length>66 ? chars.slice(0,40).join('')+' … '+chars.slice(-20).join('') : s
+  }
+  const full = ({ goal, summary, question, failure }: Turn) => ({ goal, summary, question, failure })
+  const raw = (items: Turn[]) => JSON.stringify(items.map(full))
+  const compact = (items: Turn[], clip=excerpt) =>
+    JSON.stringify(
+      items.map((t) => ({
+        goal: clip(t.goal),
+        summary: clip(t.summary),
+        question: clip(t.question),
+        failure: t.failure,
+      })),
+    )
+  // An answered question stays verbatim even when the other history must shrink.
+  while (true) {
+    const source = raw(earlier)
+    let shortened = compact(earlier)
+    if (Buffer.byteLength(shortened)>budget)shortened=compact(earlier,concise)
+    const sourceBytes = Buffer.byteLength(source)
+    const text = Buffer.byteLength(shortened) < sourceBytes ? shortened : source
+    const bytes = Buffer.byteLength(text)
+    const parts = [
+      ...prefix,
+      earlier.length ? 'Earlier turns (context only, excerpts may be incomplete): ' + text : '',
+      recent.length ? 'Previous turns (context only): ' + raw(recent) : '',
+    ].filter(Boolean)
+    const instruction = [...parts, parts.length ? 'Current request: ' + goal : goal].join('\n\n')
+    const total = cost(instruction)
+    if (bytes <= budget && total <= limit) {
+      const refs = earlier.map((t) => t.runId)
+      const ids = recent.map((t) => t.runId)
+      return {
+        instruction,
+        bytes: total,
+        references: [...refs, ...ids],
+        history: {
+          sourceCount: turns.length,
+          omitted: turns.length - refs.length - ids.length,
+          recent: ids,
+          digest: earlier.length ? { refs, sourceBytes, bytes, limit: budget, hash: sha(text) } : undefined,
+        },
+      }
+    }
+    if (earlier.length) {
+      const lastError=earlier.findLastIndex(t=>!!t.failure)
+      const ordinary=earlier.findIndex((t,i)=>i>0 && i!==lastError && !t.question)
+      const next=ordinary>=0?ordinary:earlier.findIndex((_,i)=>i>0 && i!==lastError)
+      earlier.splice(next<0?0:next,1)
+    }
+    else if (recent.length > 1 || (recent.length && !recent[0].question)) earlier.push(recent.shift()!)
+    else return fail('CONTEXT_LIMIT')
+  }
+}
 const requiresReset = (s: Session, context: Context) => {
   const source = context.lineage.find((x) => x.session === s.id)
   return !source || source.epoch !== s.epoch || expired(source.expiresAt)
@@ -85,6 +201,7 @@ function sameScope(a: RunInput, b: RunInput) {
     i.remove,
     i.moves,
     i.scope,
+    i.nativeCodex,
     i.targets,
     i.skills,
     i.hooks,
@@ -108,12 +225,17 @@ export function useCandidate(files: TextFile[], parent: Run | undefined, store: 
       ))
   )
     return files
-  if (complex(parent.input) || complex(input)) fail('CHECKPOINT_FILE_SET_CHANGED')
+  if (!sameOperations(parent.input,input)) fail('CHECKPOINT_FILE_SET_CHANGED')
   if (!input.checkpoint && parent.input.expectedHash !== input.expectedHash) fail('CHECKPOINT_BASE_CHANGED')
   if (files.some((f) => !normalized(parent.input.files).includes(f.path))) fail('CHECKPOINT_FILE_SET_CHANGED')
   const trees = store.read<Trees>('trees', parent.id)
-  return files.map(
-    (f) => trees.candidate.find((x) => x.path === f.path) ?? fail('CHECKPOINT_FILE_SET_CHANGED'),
+  const names=complex(input)?handoffPaths(input):files.map(f=>f.path)
+  if(!names.length)fail('NEW_SELECTION_REQUIRED')
+  if(complex(input)&&sha(JSON.stringify(trees.candidate.map(({path,content})=>({
+    path,bytes:Buffer.byteLength(content),hash:sha(content),
+  }))))!==parent.candidateHash)fail('CHECKPOINT_FILE_SET_CHANGED')
+  return names.map(
+    (path) => trees.candidate.find((x) => x.path === path) ?? fail('CHECKPOINT_FILE_SET_CHANGED'),
   )
 }
 export class Sessions {
@@ -123,6 +245,46 @@ export class Sessions {
   }
   get(id: string) {
     return this.store.find<Session>('session', id) ?? fail('SESSION_NOT_FOUND')
+  }
+  assertOpen(id:string) {
+    const s=this.get(id)
+    if(s.status && s.status!=='open')fail(s.status==='deleted'?'SESSION_DELETED':'SESSION_CLOSED')
+    return s
+  }
+  lifecycle(id:string, request:{revision:number;head:string;stateVersion:number;action:'close'|'archive'|'reopen'|'delete';confirm?:string}) {
+    const s=this.get(id)
+    if(s.status==='deleted')return fail('SESSION_DELETED')
+    if(s.revision!==request.revision||s.head!==request.head||this.store.get(s.head).stateVersion!==request.stateVersion)
+      return fail('STALE_SESSION')
+    const from=s.status??'open'
+    if((request.action==='close'&&from!=='open')||(request.action==='archive'&&from==='archived')||
+        (request.action==='reopen'&&from==='open'))return fail('STALE_SESSION')
+    const all=this.store.list()
+    const runs=all.filter(r=>r.hostSessionId===id)
+    if(s.paused||!runs.some(r=>r.id===s.head)||runs.some(r=>r.delivery==='unknown'||r.paused||
+      r.postTest==='running'||r.editLease?.status==='editing'||r.steering?.some(n=>n.status==='sending'||n.status==='unknown')))
+      return fail('TURN_BUSY')
+    if(request.action==='delete'){
+      if(from!=='archived'||request.confirm!==id) return fail('SESSION_ARCHIVE_REQUIRED')
+      const own=new Set(runs.map(r=>r.id))
+      // Do not invalidate another session's source material behind its owner's back.
+      for(const r of all) {
+        if(own.has(r.id)||r.sessionState==='deleted')continue
+        if((r.parentId&&own.has(r.parentId))||
+            this.store.find<Context>('context',r.id)?.lineage?.some(src=>src.session===id))
+          return fail('SESSION_IN_USE')
+      }
+      this.store.save(pointNamespace,id,[])
+      s.pins=[]
+      s.excluded=[]
+      s.epoch++
+      s.revokedAt=new Date().toISOString()
+    }
+    const next={close:'closed',archive:'archived',reopen:'open',delete:'deleted'} as const
+    const state=next[request.action]
+    for(const run of runs)this.store.updateSessionTurn(run.id,id,state)
+    this.store.save('session',id,{...s,status:state,updatedAt:new Date().toISOString(),revision:s.revision+1})
+    return {id:s.head}
   }
   context(run: Run) {
     return this.store.read<Context>('context', run.id)
@@ -147,10 +309,11 @@ export class Sessions {
     }
   }
   memory(id: string, body: ReturnType<typeof memoryInput.parse>) {
-    const s = this.get(id)
+    const s = this.assertOpen(id)
     if (s.revision !== body.revision) fail('STALE_SESSION')
     if (body.text && looksSecret(body.text)) throw new Problem(400, 'SECRET_DETECTED')
     if (body.action === 'pin') {
+      if (this.store.get(s.head).input.nativeCodex) fail('NATIVE_SCOPE_DENIED')
       if (!body.text?.trim() || s.pins.length >= 32) fail('INVALID_PIN')
       s.pins.push({
         id: randomUUID(),
@@ -158,6 +321,7 @@ export class Sessions {
         source: s.head,
         expiresAt: body.hours ? new Date(Date.now() + 3600000 * body.hours).toISOString() : undefined,
       })
+      this.store.checkpoint(this.store.get(s.head), 'pin')
     } else {
       if (body.action === 'forget') {
         if (!s.pins.some((p) => p.id === body.item)) fail('PIN_NOT_FOUND')
@@ -188,14 +352,36 @@ export class Sessions {
   }
   describe(id: string) {
     const s = this.get(id)
-    const runs = this.store
-      .list()
+    const pending = this.store.pending(s.head)
+    const all=this.store.list()
+    const runs = all
       .filter((r) => r.hostSessionId === id)
       .reverse()
+    const own=new Set(runs.map(r=>r.id))
+    const dependents=s.status==='archived'?all.filter(r=>!own.has(r.id)&&r.sessionState!=='deleted'&&(
+      (r.parentId&&own.has(r.parentId))||
+      this.store.find<Context>('context',r.id)?.lineage?.some(src=>src.session===id)
+    )).map(r=>r.id):[]
     return {
       ...s,
+      headVersion:runs.find(r=>r.id===s.head)?.stateVersion,
+      dependents,
+      canManage:!pending&&!s.paused&&runs.every(r=>!active.includes(r.state)&&!r.paused&&
+        !['waiting_approval','review_blocked','applying','recovery_required','reject_pending','unknown'].includes(r.state)&&
+        r.delivery!=='unknown'&&r.postTest!=='running'&&r.editLease?.status!=='editing'&&
+        !r.steering?.some(a=>a.status!=='accepted')),
+      pending: pending && { key: pending.key, status: pending.status },
+      queue: (pending?.items ?? []).map((p) => ({
+        key: p.key,
+        sequence: p.sequence,
+        submittedAt: p.submittedAt,
+        origin: p.body.parentId,
+        goalHash: sha(p.body.goal),
+        preview: excerpt(p.body.goal),
+        status: 'queued',
+      })),
       pins: s.pins.map((p) => ({ ...p, expired: expired(p.expiresAt) })),
-      turns: runs.map((r) => ({
+      turns: (s.status==='deleted'?[]:runs).map((r) => ({
         runId: r.id,
         submissionId: r.submissionId,
         sequence: r.turn,
@@ -211,7 +397,7 @@ export class Sessions {
     }
   }
   describeRun(run: Run) {
-    const root = join(this.store.dir, 'attempts', run.attemptId)
+    const root = attemptRoot(this.store,run.attemptId)
     const context = this.store.find<Context>('context', run.id)
     const team = run.team
     const selected = team?.candidates.find((c) => c.id === team.selected)
@@ -267,6 +453,28 @@ export class Sessions {
       parent: run.parentId,
       turn: run.turn,
       checkpoint: run.checkpointId,
+      checkpoints: this.store.find<unknown[]>('session-checkpoints', run.id) ?? [],
+      restorePoints: listPoints(this,run),
+      continuation: run.input.nativeCodex
+        ? {
+            mode: 'codex_app_server',
+            currentTurnSteering: run.state === 'running' && run.delivery === 'accepted',
+            nativeResume: run.delivery === 'completed',
+            steering: run.steering,
+          }
+        : run.hostSessionId && {
+            mode: 'host_only',
+            currentTurnSteering: false,
+            nativeResume: false,
+            reason:
+              run.route?.provider === 'codex'
+                ? 'EPHEMERAL'
+                : run.route?.provider === 'claude'
+                  ? 'NO_SESSION_PERSISTENCE'
+                  : run.route?.provider === 'gemini'
+                    ? 'ISOLATED_WORKSPACE'
+                    : 'NO_NATIVE_HANDLE',
+          },
       lastSeq: run.latestCursor,
       base: run.input.expectedHash,
       workspace: {
@@ -285,6 +493,8 @@ export class Sessions {
         ...run.workspace,
       },
       context,
+      localTurns: this.store.find<unknown[]>('local-turns',run.id)??[],
+      toolReports: this.store.find<unknown[]>('tool-reports',run.id)??[],
       team: team && {
         recipe: run.input.recipe,
         scope: run.input.scope,
@@ -319,28 +529,31 @@ export class Sessions {
   parent(input: RunInput) {
     if (input.session && input.checkpoint) throw new Problem(400, 'SESSION_CHECKPOINT_CONFLICT')
     if (input.questionId && !input.session) fail('STALE_QUESTION')
-    if (input.checkpoint) return this.store.get(input.checkpoint)
-    if (input.session) return this.store.get(this.get(input.session).head)
+    if (input.checkpoint) {
+      const r=this.store.get(input.checkpoint)
+      if(r.hostSessionId)this.assertOpen(r.hostSessionId)
+      return r
+    }
+    if (input.session) return this.store.get(this.assertOpen(input.session).head)
   }
   message(id: string, body: Message) {
-    const s = this.get(id),
+    const s = this.assertOpen(id),
       r = this.store.get(s.head)
     if (s.head !== body.parentId || r.stateVersion !== body.stateVersion) fail('STALE_TURN')
     if (looksSecret(body.goal)) throw new Problem(400, 'SECRET_DETECTED')
-    const { localInference, ...previousInput } = r.input
+    const { localInference, localSteps, localCheck, localDetail, ...previousInput } = continuation(r)
     const input: RunInput = runInput.parse({
       ...previousInput,
       session: id,
       checkpoint: undefined,
+      restorePoint: undefined,
+      sourceTurn: body.sourceTurn,
+      sourceRange: body.sourceRange,
       goal: body.goal,
       questionId: body.questionId,
       planHash: body.planHash,
     })
     if (localInference) input.localInference = true
-    if (['applied', 'undone', 'partially_undone', 'recovered_with_changes'].includes(r.state)) {
-      if (complex(input)) fail('NEW_SELECTION_REQUIRED')
-      input.base = 'current'
-    }
     const previous = this.context(r)
     if (requiresReset(s, previous)) {
       if (body.questionId) fail('STALE_QUESTION')
@@ -355,9 +568,39 @@ export class Sessions {
     const parent = this.parent(input),
       session = input.session ? this.get(input.session) : undefined
     if (parent?.input.localInference) input.localInference = true
+    if(input.localSteps && requiresLocalInference(input))fail('LOCAL_TOOLS_PC_REQUIRED')
     const provider = recipient(input)
     const previous = parent?.hostSessionId ? this.context(parent) : undefined
     const reset = !!(previous && session && requiresReset(session, previous))
+    if (input.nativeCodex) {
+      if (
+        process.env.DAYDREAM_CODEX_LIVE !== '1' ||
+        provider !== 'codex' ||
+        !input.model ||
+        input.localInference ||
+        input.localOnly ||
+        input.automation ||
+        input.checkpoint ||
+        input.sourceTurn ||
+        input.skills?.length ||
+        input.hooks?.length
+      )
+        fail('NATIVE_SCOPE_DENIED')
+      if (
+        reset ||
+        session?.pins.length ||
+        session?.excluded.length ||
+        (parent &&
+          (!parent.input.nativeCodex ||
+            parent.state === 'failed' ||
+            parent.state === 'cancelled' ||
+            parent.steering?.some((x) => x.status !== 'accepted') ||
+            parent.delivery !== 'completed' ||
+            !parent.sessionId ||
+            !this.store.find('native-binding', parent.id)))
+      )
+        fail('NATIVE_RESUME_BLOCKED')
+    }
     if (parent) {
       if (parent.delivery === 'unknown') fail('DELIVERY_UNCONFIRMED')
       if (
@@ -374,7 +617,7 @@ export class Sessions {
         fail('TURN_BUSY')
       if (input.session) {
         if (session?.paused) fail('SESSION_PAUSED')
-        const original = reset ? remaining(parent.input, session!, previous!) : parent.input
+        const original = reset ? remaining(continuation(parent), session!, previous!) : continuation(parent)
         if (
           !sameScope(
             {
@@ -393,11 +636,21 @@ export class Sessions {
             : input.questionId !== parent.questionId || expired(parent.questionExpiresAt)
         )
           fail('STALE_QUESTION')
-      } else if (!parent.checkpointId || !parent.patchHash) fail('CHECKPOINT_UNAVAILABLE')
+      } else if (!parent.checkpointId || (!parent.patchHash && parent.state !== 'failed' &&
+          !(input.restorePoint && parent.state === 'stopped')))
+        fail('CHECKPOINT_UNAVAILABLE')
     }
     if (previous && !reset) this.checkLineage(previous.lineage)
+    const sourcePoints = reset ? [] : [...(previous?.sourcePoints ?? [])]
+    checkPoints(this.store,sourcePoints)
     if (parent && input.checkpoint) {
       if (input.base !== parent.input.base) fail('CHECKPOINT_BASE_CHANGED')
+      if(!sameOperations(parent.input,input))fail('CHECKPOINT_FILE_SET_CHANGED')
+      if (
+        !parent.patchHash &&
+        normalized(input.files).some((f) => !normalized(parent.input.files).includes(f))
+      )
+        fail('CHECKPOINT_FILE_SET_CHANGED')
       const source = await collectSelection(selectionFor(parent.input))
       if (parent.input.expectedHash !== source.preview.baseHash) fail('CHECKPOINT_BASE_CHANGED')
     }
@@ -406,13 +659,36 @@ export class Sessions {
     const { preview, files } = await collectSelection(selectionFor(input))
     if (relative(preview.root, input.dir) || preview.baseHash !== input.expectedHash) fail('BASE_CHANGED')
     const chosen = normalized(input.files)
+    // A failed or question-only turn may itself have been working from a
+    // previous candidate. Recover those exact input files, never a fresh guess.
+    const interrupted = parent && !parent.patchHash && ['stopped', 'failed'].includes(parent.state)
+    const source = reset
+      ? undefined
+      : interrupted && previous?.candidateSource
+        ? this.store.get(previous.candidateSource)
+        : parent
+    if (source?.collected) fail('CHECKPOINT_UNAVAILABLE')
     const sent = useCandidate(
       files.filter((f) => chosen.includes(f.path)),
-      reset ? undefined : parent,
+      source,
       this.store,
       input,
     )
-    if (sent.length !== chosen.length || sent.some((x) => looksSecret(x.content))) fail('UNSAFE_INPUT')
+    const carriedOperations=!!(complex(input)&&source?.patchHash&&(input.checkpoint||!ignoredCandidates.includes(source.state)))
+    if (
+      interrupted &&
+      !reset &&
+      sent.some((file) => !previous?.files.some((f) => f.path === file.path && f.hash === sha(file.content)))
+    )
+      fail('CHECKPOINT_BASE_CHANGED')
+    if (sent.length !== (carriedOperations?handoffPaths(input).length:chosen.length) ||
+        sent.some((x) => looksSecret(x.content))) fail('UNSAFE_INPUT')
+    const handover = input.restorePoint && parent ? transfer(this,parent,input,provider,sent) : undefined
+    if (input.restorePoint && !handover) fail('CHECKPOINT_UNAVAILABLE')
+    if (handover) {
+      if (sourcePoints.length >= 32) fail('POINT_LIMIT')
+      sourcePoints.push(handover.ref)
+    }
     const resources = await resourceSelection(input, this.store)
     if (
       resources.skills.some(
@@ -433,41 +709,72 @@ export class Sessions {
       }
     }
     const pins = session?.pins.filter((p) => !expired(p.expiresAt)) ?? []
-    const history: { runId: string; goal: string; summary?: string; question?: string }[] = []
+    const turns: Turn[] = []
     if (parent && session && !reset) {
       let ref: Run | undefined = parent
-      for (let i = 0; i < 4 && ref && ref.hostSessionId === session.id; i++) {
-        history.unshift({ runId: ref.id, goal: ref.input.goal, summary: ref.summary, question: ref.question })
-        if (this.context(ref).mode === 'sanitized') break
+      for (let i = 0; i < 96 && ref && ref.hostSessionId === session.id; i++) {
+        if(ref.collected)break
+        const ctx = this.context(ref)
+        if (hashBody(ctx) !== ref.contextHash) fail('RESOURCE_CHANGED')
+        this.checkLineage(ctx.lineage)
+        checkPoints(this.store,ctx.sourcePoints)
+        turns.unshift({
+          runId: ref.id,
+          goal: ref.input.goal,
+          summary: ref.summary,
+          question: ref.question,
+          failure:
+            ref.failurePhase || ref.state === 'review_blocked' || ref.check.status === 'failed'
+              ? [ref.failurePhase ?? ref.phase, ref.reason ?? ref.check.reason].filter(Boolean).join(' / ')
+              : undefined,
+        })
+        if (ctx.mode === 'sanitized') break
         ref = ref.parentId ? this.store.get(ref.parentId) : undefined
       }
     }
-    const instruction = [
+    const attached = input.sourceTurn && turns.find((t) => t.runId === input.sourceTurn)
+    if (input.sourceTurn && !attached) fail('SOURCE_NOT_FOUND')
+    const host = hostPlan(input,[{id:'single',files:sent.map(f => f.path)}],this.store,parent?.hostPlans?.at(-1))
+    const prefix = [
       resources.instructions,
+      planInstruction(host,'single'),
+      carriedOperations ? 'These are the resulting files of an earlier proposed change. Edit only the supplied files. The host retains these file operations: '+JSON.stringify({create:input.create,remove:input.remove,moves:input.moves}):'',
       pins.length ? 'Pinned rules: ' + JSON.stringify(pins.map((p) => p.text)) : '',
-      history.length
-        ? 'Previous turns (context only): ' +
-          JSON.stringify(history.map(({ goal, summary, question }) => ({ goal, summary, question })))
+      handover?.instruction ?? '',
+      attached
+        ? 'Selected original input (context only): ' +
+          JSON.stringify({ goal: portion(attached.goal,input.sourceRange), failure: attached.failure })
         : '',
-      history.length || pins.length || resources.skills.length
-        ? 'Current request: ' + input.goal
-        : input.goal,
     ]
-      .filter(Boolean)
-      .join('\n\n')
-    const bytes = Buffer.byteLength(
-      JSON.stringify({
-        instruction,
-        files: sent,
-        create: input.create,
-        remove: input.remove,
-        moves: input.moves,
-      }),
-    )
+    const cost = (instruction: string) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          instruction,
+          files: sent,
+          create: input.create,
+          remove: input.remove,
+          moves: input.moves,
+        }),
+      )
     const limit = 248 * 1024
-    if (bytes > limit) fail('CONTEXT_LIMIT')
+    const { instruction, bytes, history, references } = historyPlan(
+      turns.filter((t) => !attached || t.runId !== attached.runId || !!t.question).map(t =>
+        attached && t.runId===attached.runId && input.sourceRange ? {...t,goal:portion(t.goal,input.sourceRange)} : t),
+      input.goal,
+      prefix,
+      cost,
+      limit,
+    )
     if (looksSecret(instruction)) throw new Problem(400, 'SECRET_DETECTED')
     const { profile, route } = await resolveRoute(input, simulation)
+    if(input.localSteps && !simulation)requireVerifiedLocal(profile,input.model)
+    const localView=simulation?undefined:localPreview(profile,{
+      cwd:input.dir,files:sent,instruction,model:input.model,signal:new AbortController().signal,onSession:()=>{},
+      create:carriedOperations?undefined:input.create?.map(approvedPath),
+      remove:carriedOperations?undefined:input.remove?.map(approvedPath),
+      moves:carriedOperations?undefined:input.moves?.map(m=>({from:approvedPath(m.from),to:approvedPath(m.to)})),
+      localFlow:input.localSteps?{remaining:input.localSteps-1,allowCheck:!!input.localCheck,draft:false,inspect:true}:undefined,
+    })
     if (session && parent?.route?.identity !== route.identity) fail('SESSION_PROFILE_CHANGED')
     const grantKey = hashBody([
       this.store.profileId,
@@ -482,6 +789,8 @@ export class Sessions {
     const lineage = reset ? [] : (previous?.lineage ?? [])
     const data = {
       route,
+      hostPlanHash:host?.fingerprint,
+      ...(localView?{localView}:{}),
       source: parent?.id,
       checkpoint: input.checkpoint,
       session: session?.id,
@@ -489,7 +798,24 @@ export class Sessions {
       parentVersion: parent?.stateVersion,
       files: sent.map((f) => ({ path: f.path, bytes: Buffer.byteLength(f.content), hash: sha(f.content) })),
       testOnly: normalized(input.tests),
-      references: history.map((h) => h.runId),
+      references: [...new Set([...(attached ? [attached.runId] : []), ...references])],
+      history,
+      sourceTurn: input.sourceTurn,
+      ...(input.sourceRange ? {sourceRange:input.sourceRange} : {}),
+      ...(sourcePoints.length ? {sourcePoints} : {}),
+      candidateSource:
+        source?.patchHash &&
+        (input.checkpoint ||
+          ![
+            'applied',
+            'undone',
+            'rejected',
+            'cancelled',
+            'partially_undone',
+            'recovered_with_changes',
+          ].includes(source.state))
+          ? source.id
+          : undefined,
       pinIds: pins.map((p) => p.id),
       lineage,
       resourceHash: resources.fingerprint,
@@ -500,20 +826,24 @@ export class Sessions {
       limit,
       grantKey,
       grantEpoch,
-      mode: reset
-        ? 'sanitized'
-        : input.checkpoint
-          ? 'fork_selected_files'
-          : input.session
-            ? 'host_continuation'
-            : provider === 'manual'
-              ? 'manual_handoff'
-              : 'new',
+      mode: input.nativeCodex
+        ? parent
+          ? 'codex_resume'
+          : 'codex_new'
+        : reset
+          ? 'sanitized'
+          : input.checkpoint
+            ? handover ? 'selected_handover' : 'fork_selected_files'
+            : input.session
+              ? 'host_continuation'
+              : provider === 'manual'
+                ? 'manual_handoff'
+                : 'new',
     }
     const planHash = hashBody([data, { ...input, planHash: undefined }])
     if (input.planHash && input.planHash !== planHash) fail('PLAN_CHANGED')
     const context: Context = { ...data, planHash }
-    return { profile, preview, context, instruction, sent, resources, session, provider }
+    return { profile, preview, context, instruction, sent, resources, session, provider, carriedOperations, host }
   }
   create(key: string, input: RunInput, plan: Awaited<ReturnType<Sessions['plan']>>) {
     const { context } = plan
@@ -524,6 +854,7 @@ export class Sessions {
       : { id: randomUUID(), head: '', revision: 1, epoch: 0, pins: [], excluded: [] }
     if (input.session && (s.revision !== context.revision || s.paused)) fail('STALE_SESSION')
     this.checkLineage(context.lineage)
+    checkPoints(this.store, context.sourcePoints)
     if (context.pinIds.some((id) => !s.pins.some((p) => p.id === id && !expired(p.expiresAt))))
       fail('CONTEXT_REVOKED')
     if (parent && input.session && ['waiting_approval', 'review_blocked'].includes(parent.state)) {
@@ -565,8 +896,9 @@ export class Sessions {
     )
       fail('RESOURCE_CHANGED')
     this.checkLineage(context.lineage)
+    checkPoints(this.store, context.sourcePoints)
     if (this.grant(context).epoch !== context.grantEpoch) fail('HOOK_REVOKED')
-    const s = this.get(run.hostSessionId!)
+    const s = this.assertOpen(run.hostSessionId!)
     if (s.head !== run.id || s.paused) fail('STALE_SESSION')
     return context
   }

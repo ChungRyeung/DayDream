@@ -286,7 +286,7 @@ test('V20 · connection checks do not start unrelated CLI processes or unassigne
   assert.deepEqual(requests, ['ollama'])
   requests.length = 0
   await probeAssignments(g, ask, true)
-  assert.deepEqual(requests, ['ollama', 'lmstudio'])
+  assert.deepEqual(requests, ['ollama', 'lmstudio', 'isolated'])
 })
 test('V20 · three-provider template assigns a separate required Codex review without invoking Gemini CLI or LM Studio', () => {
   const g = draft('three-providers')
@@ -668,7 +668,7 @@ test('read-only traces, individual and integrated diffs, role selection and deci
   for (let tab = 0; tab < 6; tab++) clean(inspector({ ...s, tab }))
 })
 
-test('approval defaults reflect the Apply node and host hooks allow only one-off consent or cancellation', async () => {
+test('approval defaults reflect the Apply node and only show the hook permissions allowed by the daemon', async () => {
   const s = runState()
   let html
   const app = {
@@ -691,7 +691,15 @@ test('approval defaults reflect the Apply node and host hooks allow only one-off
   }
   s.run.hookRequest = { fingerprint: 'abc' }
   await runAction(s, { dataset: { act: 'hooks' } }, app)
+  assert.match(html, /value="" disabled selected/)
   assert.match(html, /value="allow_once"/)
   assert.match(html, /value="cancel"/)
   assert.doesNotMatch(html, /value="disable"|value="trust"/)
+  app.get = async () => ({selected:[],canDisable:true,canTrust:true})
+  await runAction(s, { dataset: { act:'hooks' } }, app)
+  assert.match(html, /value="disable"/)
+  assert.match(html, /value="trust"/)
+  s.run.input.automation = true
+  await runAction(s, { dataset: { act:'hooks' } }, app)
+  assert.doesNotMatch(html, /value="trust"/)
 })

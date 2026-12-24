@@ -1,4 +1,4 @@
-import { button, checked, clock, e, fold, icon, kv, providers, size } from './ui.js'
+import { isPaid, button, checked, clock, e, fold, icon, kv, providers, size } from './ui.js'
 const names = {
   install: '설치',
   update: '업데이트',
@@ -8,6 +8,10 @@ const names = {
   restore: '복원',
 }
 const errors = {
+  SKILL_ROOT_CHANGED:'스킬 검색 경로나 폴더 식별 정보가 바뀌었습니다. 다시 검색하세요.',
+  SKILL_ROOT_TOO_BROAD:'드라이브, 사용자 홈, 프로젝트 전체 대신 스킬 하위 폴더를 지정하세요.',
+  SKILL_ROOT_DUPLICATE:'이미 허용한 스킬 검색 폴더입니다.',
+  SKILL_ROOT_MISSING:'등록된 검색 경로가 없습니다.',
   SKILL_PROJECT_CHANGED: '작업 폴더를 다시 검색하세요.',
   SKILL_PROVIDER_MISMATCH: '정의가 지원하는 제공자만 선택하세요.',
   SKILL_PROVIDER_DISABLED: '비활성화된 연결을 해제하세요.',
@@ -28,6 +32,64 @@ const hint = (value, css = 'muted') => `<p class="note ${css}">${e(value)}</p>`
 const model = (k) => providers[k] || k
 const code = (s) => `<pre>${e(s)}</pre>`
 const list = (values) => (values?.length ? values.join(' · ') : '없음')
+const matrixLabels = {
+  blocked:'정의 차단', provider_excluded:'제공자 제외', instructions_only:'지침만 · 요구 권한 별도',
+  prompt:'지침 전달 가능', unconfirmed:'추가 확인 필요',
+}
+function matrix(rows) {
+  if (!rows?.length) return ''
+  return rows.map(r=>`<div class="sk-impact">
+    <span>${e(model(r.provider))} ${r.linked?'· 연결됨':''}</span>
+    <b>${e(matrixLabels[r.state]||r.state)}</b>
+    <small>${e(r.allowedModels.length?'모델 제한 · '+list(r.allowedModels):'모델 지정 제한 없음')}</small>
+    </div>`).join('')
+}
+function compatibility(row) {
+  if(!row?.matrix?.length)return ''
+  return fold('제공자별 호환성',
+    hint('스킬 정의와 연결 설정만 비교합니다. 실제 계정과 모델 접근 권한은 실행 전 따로 확인합니다. 도구·MCP는 자동으로 연결하지 않습니다.')+
+    `<label>모델 ID로 좁히기<input name="model-filter" maxlength="256" autocomplete="off" spellcheck="false" placeholder="정확한 모델 ID"></label>
+      <div class="sk-matrix">${matrix(row.matrix)}</div>`)
+}
+function delta(change,previous,next) {
+  if(!change)return ''
+  const names={tools:'도구',mcp:'MCP',models:'모델',providers:'제공자',permissions:'권한'}
+  const fields=change.declarations.flatMap(({field,added,removed})=>[
+    added.length?kv(names[field]+' 추가',list(added)):'',
+    removed.length?kv(names[field]+' 제외',list(removed)):'',
+  ]).join('')
+  const refs=change.references.map(r=>kv(({added:'추가',removed:'제외',changed:'변경'})[r.change],
+    r.path+(r.change==='removed'?'':r.delivered?' · 본문 전달':' · 지문만'))).join('')
+  const {text}=change
+  const block=(value,n)=>{
+    const lines=value.split(/\r?\n/).slice(text.first-1,text.first-1+Math.min(n,24))
+    const raw=lines.join('\n')
+    return code(raw.slice(0,2800)+(n>24||raw.length>2800?'\n…':''))
+  }
+  const body=text ? kv('지침·참조 변경 구간',text.first+'행부터 기존 '+text.before+'행 → 새 '+text.after+'행') +
+    (previous && next ?
+      fold('변경 구간 발췌',hint('공통 앞뒤를 제외한 범위입니다. 전체 원문은 아래 버전별 상세에서 확인하세요.')+
+        '<b>현재</b>'+block(previous.instructions,text.before)+'<b>변경 후</b>'+block(next.instructions,text.after)):'') : ''
+  const other=(change.nameChanged?hint('스킬 이름이 바뀌었습니다. 새 정의로 별도 등록하세요.','ask'):'')+
+    (change.descriptionChanged?hint('설명이 바뀌었습니다.'):'')
+  return kv('정의 버전',change.from+' → '+change.to)+other+
+    (fields || hint('추가되거나 제거된 권한·모델 선언이 없습니다.'))+refs+body
+}
+function peers(row,data) {
+  if(!row?.info)return ''
+  const normalize=name=>String(name??'').normalize('NFC').toLowerCase()
+  const others=[...data.managed.filter(x=>!x.removed),...data.available].filter(x=>
+    x.id!==row.id && normalize((x.info??x).name)===normalize(row.info.name))
+  if(!others.length)return ''
+  return fold('동명 출처 비교 · '+others.length,
+    hint('두 출처에서 같은 이름을 사용합니다. 수정과 가져오기는 선택한 ID에만 적용됩니다.')+
+    others.map(x=>{
+      const info=x.info??x
+      return `<article class="sk-ref">${kv('출처',x.source,true)}${kv('ID',x.id,true)}
+        ${metadata(info)}${fold('지침 미리보기',code(info.preview))}
+        ${act('peer','이 출처 열기','next','tiny',x.id)}</article>`
+    }).join(''))
+}
 const status = (r) =>
   r.removed
     ? '제거됨'
@@ -42,6 +104,7 @@ function metadata(info) {
   return (
     `<div class="sk-meta">
   ${kv('버전', info.version)}${kv('지원 모델', info.models?.length ? list(info.models) : '지정 없음')}
+  ${kv('선언한 제공자',info.providers?.length?list(info.providers.map(model)):'지정 없음')}
   ${kv('요구 도구', list(info.tools))}${kv('MCP', list(info.mcp))}
   ${kv('요구 권한', list(info.permissions))}${kv('정의 지문', info.fingerprint, true)}
   </div>` +
@@ -68,7 +131,7 @@ function connections(available, row) {
      const denied = outside && row.observation !== 'changed'
      return `<div class="sk-link">
     <label class="sk-check"><input type="checkbox" name="provider" value="${e(name)}"${checked(!!linked)}${denied ? ' disabled' : ''}>${e(model(name))}
-    ${outside ? '<small>기존 정의에서 제외</small>' : name === 'openai-api' ? '<small class="ask">별도 과금</small>' : ''}</label>
+    ${outside ? '<small>기존 정의에서 제외</small>' : isPaid(name) ? '<small class="ask">별도 과금</small>' : ''}</label>
     ${linked ? act('disconnect', '연결 해제', '', 'tiny plain', name) : ''}
     <label class="sk-extra">추가 지침 (선택)<textarea rows="2" name="extra-${e(name)}" maxlength="2048" placeholder="이 연결에서만 적용할 내용">${e(linked?.instruction)}</textarea></label></div>`
    })
@@ -92,6 +155,9 @@ function inspect(row, available, install) {
  ${kv('출처', row.source, true)}
  <div class="sk-key"><code>${e(row.id)}</code>${button('copy', 'ID 복사', 'copy', 'tiny plain', `data-path="${e(row.id)}"`)}</div>
  ${fold('설명과 요구 권한', code(info.preview) + metadata(info), !row.revision)}
+ ${compatibility(row)}
+ ${row.sourceUpdate?.delta ? fold('원본 변경 내역',
+   delta(row.sourceUpdate.delta)+fold('가져온 뒤 제공자별 호환성',matrix(row.sourceUpdate.matrix)),true):''}
  ${info.issues?.length ? hint(info.issues.map((x) => errors[x] ?? x).join(' · '), 'bad') : ''}`
     : `<h3>폴더에서 설치</h3><label>SKILL.md가 있는 폴더<input name="source" required maxlength="2048" placeholder="폴더의 절대 경로" spellcheck="false"></label>`
   const history = row?.history?.filter((h) => !h.removed) ?? []
@@ -106,7 +172,7 @@ function inspect(row, available, install) {
    install
      ? act('install', '설치 미리보기', 'next', 'primary')
      : act('link', '연결 검토', 'link') +
-       act('update', '업데이트 검토', 'refresh', 'primary') +
+       act('update', row.observation==='changed'?'새 원본 가져오기 검토':'업데이트 검토', 'refresh', 'primary') +
        act('remove', '제거', 'trash', 'plain')
  }</div>`) +
     (history.length
@@ -146,10 +212,12 @@ export function review(preview) {
  ${kv('출처', p.proposed.source, true)}
  ${kv('복원 지점', p.restorePoint ? '현재 버전 r' + p.restorePoint : '설치 전 · 관리본 없음')}
  ${kv('새로 선언한 권한', list(p.added))}
+ ${p.delta ? fold('현재 관리본과 비교',delta(p.delta,p.previous,p.proposed),p.action==='update'||p.action==='restore') : ''}
+ ${p.proposed.matrix ? fold('이 변경을 적용한 뒤 호환성',matrix(p.proposed.matrix)) : ''}
  ${hint('권한 선언을 확인하세요. 연결해도 도구 실행 권한은 부여되지 않습니다.')}
  <div class="sk-versions">${comparison('현재', p.previous)}${comparison('변경 후', p.proposed)}</div>
- <h4>영향받는 역할 · ${p.impact.length}</h4>
- ${p.impact.length ? p.impact.map((i) => `<div class="sk-impact"><span>${e(i.kind)} · ${e(i.subject)}</span><b>${e(i.role)} · ${e(model(i.provider))}</b><small>${e(i.state)}</small></div>`).join('') : hint('연결된 실행이나 저장한 흐름이 없습니다.')}
+ <h4>영향받는 역할과 기본 설정 · ${p.impact.length}</h4>
+ ${p.impact.length ? p.impact.map((i) => `<div class="sk-impact"><span>${e(i.kind)} · ${e(i.subject)}</span><b>${e(i.role)}${i.provider?' · '+e(model(i.provider)):''}</b><small>${e(i.state)}</small></div>`).join('') : hint('연결된 실행, 저장한 흐름 또는 기본 설정이 없습니다.')}
  ${hint('실행 중인 모델이 이미 받은 버전은 바뀌지 않습니다. 지문이 달라진 후속 전송은 보류되며 자동화는 다시 승인해야 할 수 있습니다. 봇에 복사한 스킬은 따로 관리합니다.')}
  ${
    conflict
@@ -206,7 +274,7 @@ export function skillPanel({ modal, dialog, post, write, folders, toast }) {
     if (!selected) return
     if (tab === 'native') {
       const info = data.available.find((i) => i.id === selected)
-      return info && { id: info.id, source: info.source, info }
+      return info && { id: info.id, source: info.source, info, matrix:info.matrix }
     }
     return data.managed.find((i) => i.id === selected)
   }
@@ -219,14 +287,19 @@ export function skillPanel({ modal, dialog, post, write, folders, toast }) {
           `<button type="button" class="tiny plain" data-act="skills" data-skill="tab" data-value="${key}" aria-pressed="${tab === key}">${title} ${choices(data, key).length}</button>`,
       )
       .join('')
-    find('#sk-content').innerHTML = `<div class="sk-grid"><aside><nav aria-label="스킬 상태">${tabs}</nav>
+    find('#sk-content').innerHTML = `<details id="sk-roots"><summary>추가 스킬 검색 폴더 · ${data.roots?.items.length??0}</summary>
+    ${hint('이 프로젝트에서만 바로 아래 하위 폴더의 SKILL.md를 탐색합니다. 도구 실행과 설치 권한은 추가되지 않습니다. 경로를 해제해도 따로 설치한 관리본은 유지합니다.')}
+    ${(data.roots?.items??[]).map(item=>`<p><code>${e(item.id)}</code> · ${e(item.path)} ${act('root-remove','검색 해제','','tiny',item.path)}</p>`).join('')}
+    <label>검색을 허용할 폴더<input name="root-path" autocomplete="off" placeholder="스킬 모음 폴더의 절대 경로"></label>
+    ${act('root-add','등록 검토','plus','tiny')}<div id="sk-root-review"></div></details>
+    <div class="sk-grid"><aside><nav aria-label="스킬 상태">${tabs}</nav>
     <label><span class="sr">스킬 검색</span><input name="filter" value="${e(search)}" placeholder="이름 또는 출처 검색"></label>
     <div class="sk-list">${picker(data, tab, selected, search)}</div>
     ${data.warnings.length ? fold('확인 필요 · ' + data.warnings.length, code(data.warnings.join('\n'))) : ''}</aside>
     <div class="sk-body">
       ${
         row || tab === 'new'
-          ? inspect(row, data.providers, tab === 'new' || tab === 'native')
+          ? inspect(row, data.providers, tab === 'new' || tab === 'native') + peers(row,data)
           : `<div class="sk-start">${icon('layers', 32)}<h3>스킬을 선택하세요</h3>
       ${hint('작업 폴더마다 연결과 버전을 별도로 저장합니다.')}
       ${act('new', '폴더에서 설치', 'plus', 'primary')}</div>`
@@ -268,6 +341,12 @@ export function skillPanel({ modal, dialog, post, write, folders, toast }) {
     root.onsubmit = (event) => event.preventDefault()
     root.oninput = (event) => {
       const field = event.target
+      if (field.name==='model-filter') {
+        const target=field.value.trim()
+        const rows=selectedRow()?.matrix??[]
+        const visible=rows.filter(x=>!target || !x.allowedModels.length || x.allowedModels.includes(target))
+        find('.sk-matrix').innerHTML=matrix(visible) || hint('모델 선언에 맞는 제공자가 없습니다.','ask')
+      }
       if (field.name === 'filter') {
         search = field.value
         find('.sk-list').innerHTML = picker(data, tab, selected, search)
@@ -293,6 +372,33 @@ export function skillPanel({ modal, dialog, post, write, folders, toast }) {
     if (action === 'scan') return load()
     if (!data) await load()
     if (!data) return
+    if(action==='root-add'||action==='root-remove') {
+      const settings={dir:data.dir,action:action==='root-add'?'add':'remove',
+        path:action==='root-add'?find('[name="root-path"]').value.trim():value}
+      const base=data
+      const proposal=await post('/skills/roots',settings)
+      if(base!==data||!root)return
+      const review=find('#sk-root-review')
+      if(!review)return
+      review.innerHTML=code(settings.path)+hint(settings.action==='add'?'해당 폴더를 읽기 전용 검색 범위로 추가합니다.':'이 검색 경로에서 새 정의를 불러오지 않습니다.')+
+        '<button type="button" class="primary">이 경로로 확정</button>'
+      const save=review.querySelector('button')
+      save.onclick=async()=>{
+        if(base!==data)return
+        save.disabled=true
+        try{
+          await write('/skills/roots',{...settings,confirm:proposal.fingerprint})
+          if(base!==data||!root)return
+          await load()
+          find('#sk-roots').open=true
+          toast('스킬 검색 경로를 갱신했습니다.')
+        }catch(error){
+          save.disabled=false
+          toast(errors[error.message]??error.message)
+        }
+      }
+      return
+    }
     if (action === 'new') {
       tab = 'new'
       selected = undefined
@@ -303,6 +409,13 @@ export function skillPanel({ modal, dialog, post, write, folders, toast }) {
       tab = value
       search = ''
       draw()
+      return
+    }
+    if (action === 'peer') {
+      tab=data.available.some(item=>item.id===value)?'native':'managed'
+      selected=value
+      search=''
+      draw(false)
       return
     }
     if (action === 'pick') {
@@ -344,6 +457,7 @@ export function skillPanel({ modal, dialog, post, write, folders, toast }) {
     } else Object.assign(change, { id: row.id, revision: row.revision })
     if (['install', 'link', 'update'].includes(action)) change.links = selectedLinks(new FormData(root))
     if (action === 'disconnect') change.provider = value
+    if (action === 'update' && row.sourceUpdate?.hash) change.sourceHash=row.sourceUpdate.hash
     if (action === 'restore') change.target = Number(value)
     const base = data
     const proposal = await post('/skills/preview', change)

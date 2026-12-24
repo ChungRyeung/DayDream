@@ -2,11 +2,19 @@ import { DatabaseSync } from 'node:sqlite'
 import { existsSync, writeFileSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { active, Problem, type Run, type RunInput, type Event } from '../shared/contracts.ts'
+import {
+  active,
+  Problem,
+  type Run,
+  type RunInput,
+  type Event,
+  type messageInput,
+} from '../shared/contracts.ts'
 import { requiresLocalInference, requireLocalInput } from './provider-policy.ts'
 import { hashBody, sha } from '../shared/local.ts'
 
 import { schema, magic, checkVersion, additions } from './database.ts'
+import { openTransfers } from './transition.ts'
 const now = () => new Date().toISOString()
 type Receipt = {
   key: string
@@ -17,6 +25,14 @@ type Receipt = {
   status: string
   result?: unknown
 }
+export type NextTurn = {
+  key: string
+  body: ReturnType<typeof messageInput.parse>
+  sequence: number
+  submittedAt: string
+  recipient: string
+}
+type Pending = { status: string; key: string; revision: number; items?: NextTurn[] }
 
 export class Store {
   db!: DatabaseSync
@@ -25,13 +41,18 @@ export class Store {
   profileId: string
   private rollbackActions?: (() => void)[]
   private commitActions?: (() => void)[]
-  constructor(dir: string) {
+  readonly recoveryOnly:boolean
+  constructor(dir: string, recoveryOnly = false) {
+    this.recoveryOnly=recoveryOnly
     this.dir = dir
     const file = join(dir, 'canvas.sqlite')
     const marker = join(dir, 'profile.v1')
     this.lock = new DatabaseSync(join(dir, 'instance.sqlite'))
     try {
       this.lock.exec('BEGIN EXCLUSIVE')
+      if(openTransfers(dir).length)throw new Problem(503,'DATABASE_RECOVERY_ONLY')
+      if(recoveryOnly && (!existsSync(file)||!existsSync(join(dir,'profile.v2'))))
+        throw new Problem(503,'RECOVERY_READER_REQUIRED')
       if (
         !existsSync(file) &&
         [
@@ -65,12 +86,10 @@ export class Store {
         writeFileSync(join(dir, 'profile.v2'), this.profileId, { flag: 'wx', flush: true })
       if (readFileSync(join(dir, 'profile.v2'), 'utf8') !== this.profileId)
         throw new Problem(503, 'PROFILE_MISMATCH')
+      if (recoveryOnly) return
       // No model request or pending permission is replayed across restarts.
       this.tx(() => {
-        for (const key of this.keys('pending-turn')) {
-          const p = this.read<{ key: string; status: string }>('pending-turn', key)
-          if (p.status === 'queued') this.finishQueued(key, p.key, 'blocked')
-        }
+        for (const key of this.keys('pending-turn')) this.stopQueue(key, 'blocked', 'DAEMON_RESTARTED')
         for (const r of this.list())
           if (active.includes(r.state)) {
             this.step(r.id, {
@@ -124,6 +143,29 @@ export class Store {
     const r = this.get(id)
     if (!r.team) throw new Problem(409, 'TEAM_REQUIRED')
     return this.write({ ...r, ...update, stateVersion: r.stateVersion + 1, latestCursor: r.latestCursor + 1 })
+  }
+  // Session lifecycle never owns code, recovery backups, receipt authority
+  // or usage evidence. Publish a normal state event for every affected turn.
+  updateSessionTurn(id:string, sessionId:string, state:NonNullable<Run['sessionState']>) {
+    const r=this.get(id)
+    if(!this.db.isTransaction || r.hostSessionId!==sessionId || r.team || r.input.automation ||
+       active.includes(r.state) || this.pending(id) || r.delivery==='unknown' ||
+       ['waiting_approval','review_blocked','applying','recovery_required','reject_pending','unknown'].includes(r.state))
+      throw new Problem(409,'TURN_BUSY')
+    const deleting=state==='deleted'
+    if(deleting){
+      if(r.sessionState!=='archived') throw new Problem(409,'SESSION_ARCHIVE_REQUIRED')
+      this.db.prepare("DELETE FROM objects WHERE key=? AND kind IN ('native-binding','session-checkpoints','pending-turn','local-turns','tool-reports')").run(id)
+    }
+    return this.write({
+      ...r,
+      ...(deleting?{
+        input:{...r.input,goal:'[삭제한 대화]'},
+        summary:undefined, question:undefined, questionExpiresAt:undefined, questionId:undefined,
+        sessionId:undefined, plan:undefined, checkpointId:undefined,
+      }:{}),
+      sessionState:state,stateVersion:r.stateVersion+1,latestCursor:r.latestCursor+1,
+    },true)
   }
   revise(id: string, update: Partial<Run>) {
     const r = this.get(id)
@@ -193,9 +235,54 @@ export class Store {
       .all()
       .map((r) => JSON.parse(String(r.data)))
   }
-  private write(run: Run) {
+  // Checkpoints reference the protected source records and artifacts. They never
+  // copy prompts, file bodies, tool logs or provider credentials into events.
+  checkpoint(run: Run, cause: string, pointId?: string) {
+    if (!run.hostSessionId) return
+    const records = this.find<unknown[]>('session-checkpoints', run.id) ?? []
+    const failure = run.check.candidate?.find((t) => t.status === 'failed')
+    records.push({
+      cause,
+      ...(pointId ? {pointId} : {}),
+      sessionId: run.hostSessionId,
+      runId: run.id,
+      lastSeq: run.latestCursor,
+      workspaceId: run.attemptId,
+      baseId: run.input.expectedHash,
+      fileDigestsRef: run.contextHash,
+      inputRef: { runId: run.id, goalHash: sha(run.input.goal) },
+      summaryRef: run.summary ? sha(run.summary) : undefined,
+      artifactRefs: [run.patchHash, run.candidateHash].filter(Boolean),
+      unresolved: run.questionId,
+      delivery: run.delivery,
+      failure:
+        run.failurePhase ||
+        run.state === 'review_blocked' ||
+        run.check.status === 'failed' ||
+        run.state === 'unknown'
+          ? {
+              phase: run.failurePhase ?? run.phase,
+              reason: run.reason ?? run.check.reason,
+              firstCase: failure && sha(failure.id),
+            }
+          : undefined,
+    })
+    this.save('session-checkpoints', run.id, records)
+  }
+  private write(run: Run, lifecycle=false) {
     const { id, attemptId, state, phase, stateVersion } = run
     const e = { runId: id, attemptId, seq: stateVersion, state, phase, stateVersion, at: now() }
+    if (
+      !lifecycle && run.hostSessionId && run.sessionState!=='deleted' &&
+      (['response_received', 'patch_collected', 'handoff_collected'].includes(phase) ||
+        state.startsWith('waiting_') ||
+        ['paused', 'stopped', 'failed', 'unknown', 'proposal_ready', 'review_blocked', 'cancelled'].includes(
+          state,
+        ))
+    ) {
+      run.checkpointId = id
+      this.checkpoint(run, phase)
+    }
     if (run.input.graph) {
       const stage = ['waiting_approval', 'review_blocked', 'reject_pending', 'rejected'].includes(state)
         ? 'Approval'
@@ -278,12 +365,28 @@ export class Store {
   advance(id: string, update: Partial<Run>, patch?: string) {
     return this.tx(() => this.step(id, update, patch))
   }
+  // Origin verification finishes after a selection or review may already
+  // be visible. A failed check can revoke that review, never a write receipt.
+  holdOrigin(id: string, reason: 'REPO_TAMPERED' | 'ORIGIN_REVIEW_REQUIRED') {
+    return this.tx(() => {
+      const r = this.get(id)
+      if (r.receiptId) return r
+      return this.write({
+        ...r, state: 'failed', phase: 'repo_tampered', reason, review: undefined,
+        failurePhase: r.phase, original: 'changed', watchedChanges: true,
+        stateVersion: r.stateVersion + 1, latestCursor: r.latestCursor + 1,
+      })
+    })
+  }
   patch(id: string) {
     const row = this.db.prepare('SELECT patch FROM patches WHERE runId=?').get(id)
     if (!row) throw new Problem(404, 'NO_PATCH')
     const patch = String(row.patch)
     if (sha(patch) !== this.get(id).patchHash) throw new Problem(409, 'PATCH_MISMATCH')
     return patch
+  }
+  eventHighWater() {
+    return Number(this.db.prepare('SELECT COALESCE(MAX(globalId),0) AS cursor FROM events').get()!.cursor)
   }
   events(id: string | undefined, after: number): Event[] {
     if (id) this.get(id)
@@ -329,6 +432,8 @@ export class Store {
     body: unknown,
     start: () => Pick<Run, 'id'> & { actionResult?: unknown },
   ) {
+    if(this.recoveryOnly && !['recover','confirm-kept'].includes(action))
+      throw new Problem(503,'DATABASE_RECOVERY_ONLY')
     return this.tx(() => {
       const prev = this.receipt(key)
       const bodyHash = hashBody(body)
@@ -349,11 +454,31 @@ export class Store {
           target,
           bodyHash,
           runId: r.id,
-          status: 'accepted',
+          status: action === 'next' ? 'queued' : 'accepted',
           ...(r.actionResult === undefined ? {} : { result: r.actionResult }),
         }),
       }
     })
+  }
+  pending(parentId: string) {
+    const pending = this.find<Pending>('pending-turn', parentId)
+    if (pending?.status === 'queued') return pending
+  }
+  saveQueue(parentId: string, revision: number, items: NextTurn[]) {
+    if (!items.length) return
+    this.save('pending-turn', parentId, { status: 'queued', key: items[0].key, revision, items })
+    // Remaining items move atomically with their parent-to-child handoff.
+    for (const { key } of items) {
+      const receipt = this.receipt(key)
+      if (receipt && receipt.runId !== parentId) this.saveReceipt({ ...receipt, runId: parentId })
+    }
+  }
+  stopQueue(parentId: string, status: 'blocked' | 'cancelled', reason: string) {
+    const pending = this.pending(parentId)
+    // A queue written by a prior build has only a single key.
+    if (pending)
+      for (const { key } of pending.items ?? [pending])
+        this.finishQueued(parentId, key, status, undefined, reason)
   }
   finishQueued(
     parentId: string,
@@ -364,9 +489,23 @@ export class Store {
   ) {
     const receipt = this.receipt(key)!
     this.save('pending-turn', parentId, { key, status, runId: child?.id, reason })
-    this.saveReceipt({ ...receipt, status, runId: child?.id ?? parentId, result: { parentId, reason } })
+    this.saveReceipt({
+      ...receipt,
+      status,
+      runId: child?.id ?? parentId,
+      result: { ...((receipt.result ?? {}) as object), parentId, reason },
+    })
   }
   finishExport(key: string, status: string, result: unknown) {
     return this.tx(() => this.saveReceipt({ ...this.receipt(key)!, status, result }))
+  }
+  // Freeze the response in the same transaction as its terminal state.
+  // Later recovery / Undo has its own key and cannot replace this snapshot.
+  settleFiles(key:string,status:string,snapshot:unknown) {
+    if(!this.db.isTransaction)throw new Error('TRANSACTION_REQUIRED')
+    const prev=this.receipt(key)
+    if(!prev||prev.status!=='accepted'||!['local-files','pc-file-group','pc-group-undo','pc-group-resume','pc-group-stop'].includes(prev.action))
+      throw new Problem(409,'REQUEST_KEY_CONFLICT')
+    this.saveReceipt({...prev,status,result:{...(prev.result as object),snapshot}})
   }
 }

@@ -195,6 +195,7 @@ export function permitted(s, action, ref) {
     if (!matchesBot(summary, s.bot) || !ref || !Number.isInteger(ref.version)) return false
     if (action === 'bot-toggle') return s.bot.rules.includes(ref) && (ref.enabled || !summary.paused)
     if (!s.bot.items.includes(ref) || !ref.question) return false
+    if (ref.question.pcOnly && action==='bot-reply') return false
     if (action === 'bot-retract') return !!ref.question.decisionId && !!ref.question.deadline
     return (
       action === 'bot-reply' &&
@@ -207,6 +208,10 @@ export function permitted(s, action, ref) {
   if (action === 'run')
     return !!s.flow && s.snapshot.flows.some((f) => f.id === s.flow.id && f.version === s.flow.version)
   const summary = s.snapshot.runs.find((r) => r.id === s.runId)
+  if ((summary?.state==='waiting_hook_approval'||s.detail?.state==='waiting_hook_approval') && action!=='cancel')
+    return false
+  if (action === 'human' && (!ref || !s.detail?.human?.includes(ref) ||
+      !(Date.parse(ref.expiresAt)>Date.now()))) return false
   return (
     matches(summary, s.detail) &&
     summary.allowedActions.includes(action) &&
@@ -255,6 +260,12 @@ export function payload(action, r, form, ref) {
       return { ...version, decisionId: r.rejection.id }
     case 'answer':
       return { ...version, questionId: r.questionId, answer: required('answer'), allowSend: true }
+    case 'human': {
+      const answer = required('answer')
+      if (answer.length > 1024 || /[\x00-\x1f\x7f-\x9f]/.test(answer) ||
+          (ref.choices.length && !ref.choices.includes(answer))) throw Error('허용된 한 줄 답변을 입력하세요.')
+      return { ...version, node:ref.node, questionId:ref.questionId, answer, allowSend:true }
+    }
     case 'retry':
       return {
         ...version,
@@ -290,6 +301,20 @@ export const notices = {
   recovery: 'PC에서 복구가 필요합니다.',
   complete: '실행을 마쳤습니다.',
 }
+export function notificationView(snapshot) {
+  return {
+    bots: snapshot.bots?.map(({ id, pending, inboxPending, questions }) =>
+      ({ id, pending:inboxPending??pending, questions })) ?? [],
+    runs: snapshot.runs.filter(r=>!r.quiet||r.state!=='report_ready'||r.needsResponse).map(({ id, state, postTest, generation, needsResponse, pcQuestions }) => ({
+      id,
+      state,
+      postTest,
+      generation,
+      needsResponse,
+      ...(pcQuestions?.length ? {pcQuestions}:{}),
+    })),
+  }
+}
 export function topic(run) {
   if (run.state === 'recovery_required') return 'recovery'
   if (['failed', 'review_blocked', 'unknown'].includes(run.state)) return 'failed'
@@ -311,7 +336,8 @@ export function notificationChanges(previous, next) {
   for (const r of next.runs) {
     const old = prior.get(r.id)
     const key = topic(r)
-    if (key && (!old || key !== topic(old) || old.generation !== r.generation || old.state !== r.state))
+    if (key && (!old || key !== topic(old) || old.generation !== r.generation || old.state !== r.state ||
+      r.pcQuestions?.some(k=>!old.pcQuestions?.includes(k))))
       changed.add(key)
   }
   const counts = new Map(previous.bots?.map((b) => [b.id, b.pending]))

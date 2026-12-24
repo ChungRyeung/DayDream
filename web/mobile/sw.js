@@ -1,7 +1,7 @@
 // No application data, device tokens or pending actions live in the service worker.
 const prefix = 'daydream-mobile-'
 const legacyPrefix = 'agent-canvas-mobile-'
-const cacheName = prefix + '0.10.0-mark2'
+const cacheName = prefix + '0.10.0-mobile-inbox-counts'
 const shell = [
   '/',
   '/boot.js',
@@ -65,6 +65,48 @@ self.addEventListener('fetch', (event) => {
   )
 })
 
+// Optional browser-scheduled reminders. The endpoint returns only generic
+// categories and the browser supplies its HttpOnly device cookie.
+self.addEventListener('periodicsync',event=>{
+  const prefix='daydream-status-'
+  if(!event.tag.startsWith(prefix))return
+  event.waitUntil((async()=>{
+    const reg=self.registration
+    const known={
+      waiting:'내 응답이 필요합니다.',question:'개인 봇의 질문이 있습니다.',
+      failed:'실행 또는 검사 결과를 확인하세요.',recovery:'PC에서 복구가 필요합니다.'
+    }
+    const remove=async()=>reg.periodicSync.unregister(event.tag)
+    if(!(await reg.periodicSync.getTags()).includes(event.tag))return
+    const pages=await self.clients.matchAll({type:'window'})
+    if(pages.some(c=>c.visibilityState==='visible'))return
+    const reply=await fetch('/api/background',{credentials:'same-origin',cache:'no-store',redirect:'error',
+      signal:AbortSignal.timeout(15000)})
+    if(reply.status===401||reply.status===403){
+      for(const n of await reg.getNotifications())if(n.tag.startsWith('canvas-'))n.close()
+      return remove()
+    }
+    if(!reply.ok)return
+    const {categories}=await reply.json()
+    if(!Array.isArray(categories)||!(await reg.periodicSync.getTags()).includes(event.tag))return
+    const topics=event.tag.slice(prefix.length).split('.').filter(k=>Object.hasOwn(known,k))
+    const pending=topics.filter(k=>categories.includes(k))
+    const shown=await reg.getNotifications()
+    for(const n of shown)if(n.tag.startsWith('canvas-')&&topics.includes(n.tag.slice(7))&&
+      !pending.includes(n.tag.slice(7)))n.close()
+    for(const key of pending)if(!shown.some(n=>n.tag==='canvas-'+key))
+      await reg.showNotification('DayDream',{body:known[key],tag:'canvas-'+key,icon:'/icon-192.png'})
+  })().catch(()=>{}))
+})
+// Treat every push as an opaque signal. Never read supplied content, fetch
+// a run, or derive a navigation target or command from a notification.
+self.addEventListener('push', (event) => {
+  event.waitUntil(self.registration.showNotification('DayDream', {
+    body: 'PC에 새 알림이 있습니다',
+    icon: '/icon-192.png',
+    tag: 'daydream-push',
+  }))
+})
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   event.waitUntil(

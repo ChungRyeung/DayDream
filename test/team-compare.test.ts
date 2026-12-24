@@ -103,6 +103,15 @@ async function create(t: TestContext, mode = 'both', options: object = {}) {
       if (early && r.team?.canProceed && (r.state === 'running' || r.state === 'waiting_tool_approval'))
         return r
       if (!active.includes(r.state) && !engine.slots.has(runId)) return r
+      if (mode === 'question' && r.state === 'running' && r.team?.roles.A?.state === 'question') {
+        const path = '/runs/' + runId + '/live'
+        const live = await api(path)
+        const role = r.team.roles.A
+        if (live.questions.some((q: {questionId:string}) => q.questionId === role.questionId)) {
+          await api(path,{revision:live.revision,action:'deferRole',role:'A',
+            attempt:role.attemptId,questionId:role.questionId})
+        }
+      }
       if (r.state === 'waiting_tool_approval' && r.tool) {
         const { tool } = r
         const decision = await app.inject({

@@ -48,6 +48,10 @@ export function requireLocalModel(provider?: string, model?: string) {
   if (!isAllowedLocalModel(provider, model)) throw new Problem(403, 'LOCAL_INFERENCE_REQUIRED')
 }
 export function requireLocalGraph(graph: Graph) {
+  if(graph.stopAt)throw new Problem(403,'OUTPUT_PC_REQUIRED')
+  if(graph.nodes.some(n=>n.kind==='Workspace'&&
+    (n.config.create?.length||n.config.remove?.length||n.config.moves?.length)))
+    throw new Problem(403,'FILE_OPERATIONS_PC_REQUIRED')
   // Subflow insertion expands members into graph.nodes. Check all members,
   // including skipped branches and advisory or reusable reviews.
   for (const n of graph.nodes) if (n.kind === 'Agent') requireLocalModel(n.config.provider, n.config.model)

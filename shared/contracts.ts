@@ -1,5 +1,6 @@
 import type { Graph, AgentKind } from '../web/graph.js'
 import { z } from 'zod'
+import {validCostPlan,type CostPlan} from '../web/cost-policy.js'
 
 export const version = '0.10.0'
 export const host = '127.0.0.1'
@@ -30,13 +31,25 @@ export const selection = z
       x.files.length + (x.create?.length ?? 0) > 0 &&
       x.files.length + x.tests.length + (x.create?.length ?? 0) + (x.moves?.length ?? 0) <= 32,
   )
+export const paidProfiles = {
+  'openai-api': 'openai.responses.paid.v1',
+  'anthropic-api': 'anthropic.messages.paid.v1',
+  'gemini-api': 'gemini.generate.paid.v1',
+  'xai-api': 'xai.responses.paid.v1',
+} as const
+export type PaidProvider = keyof typeof paidProfiles
+export const paidProviders = Object.keys(paidProfiles) as PaidProvider[]
+export const isPaid = (name: unknown): name is PaidProvider =>
+  typeof name === 'string' && Object.hasOwn(paidProfiles, name)
+export const paidByProfile = (profile: unknown) => paidProviders.find((p) => paidProfiles[p] === profile)
 export const providerName = z.enum([
-  'openai-api',
+  ...paidProviders,
   'codex',
   'claude',
   'gemini',
   'ollama',
   'lmstudio',
+  'isolated',
   'antigravity',
   'manual',
 ])
@@ -65,29 +78,59 @@ export const routeFields = {
   hooks: resourceNames.optional(),
   session: id.optional(),
   checkpoint: id.optional(),
+  sourceTurn: id.optional(),
   questionId: id.optional(),
   planHash: digest.optional(),
 }
 export const roleId = z.enum(['plan', 'A', 'B', 'code', 'test', 'review', 'coverage'])
+const localToolFields={
+  localSteps: z.number().int().min(2).max(6).optional(),
+  localCheck: z.literal(true).optional(),
+  localDetail: z.literal(true).optional(),
+}
 export const assignment = z.strictObject({
-  provider: z.enum(['codex', 'claude', 'gemini', 'ollama', 'lmstudio']),
+  ...localToolFields,
+  provider: z.enum(['codex', 'claude', 'gemini', 'ollama', 'lmstudio','isolated']),
+  effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
+  outputTokens: z.number().int().min(256).max(4096).optional(),
   model: routeFields.model,
   skills: routeFields.skills,
+  hooks: routeFields.hooks,
   required: z.boolean().optional(),
 })
+// Paid assignments are admitted exclusively via the PC canvas planner. Preset
+// roles and retry overrides keep their existing narrower validation.
+export const canvasAssignment = assignment.extend({
+  provider: z.enum([...assignment.shape.provider.options, ...paidProviders]),
+})
 export const teamInput = z.strictObject({
-  roles: z.partialRecord(roleId, assignment),
+  roles: z.partialRecord(roleId, assignment.extend({
+    readPaths: z.array(path).min(1).max(32).optional(),
+    sendPaths: z.array(path).min(1).max(32).optional(),
+    writePaths: z.array(path).min(1).max(32).optional(),
+  })),
   minSuccess: z.number().int().min(1).max(2).optional(),
   maxCalls: z.number().int().min(1).max(40).optional(),
   timeoutSec: z.number().int().min(1).max(600).optional(),
   maxCostUsd: z.number().min(0).finite().optional(),
 })
-export type Role = z.infer<typeof assignment>
+export type Role = z.infer<typeof canvasAssignment>
 export type TeamInput = z.infer<typeof teamInput>
+// Browser selections are UTF-16 offsets. The referenced text is resolved on
+// the host, never supplied as replacement text by the client.
+export const sourceRange = z.strictObject({
+  start: z.number().int().min(0).max(8191),
+  end: z.number().int().min(1).max(8192),
+}).refine(r => r.end > r.start)
 export const runInput = z
   .strictObject({
     ...selection.shape,
     ...routeFields,
+    costPlan:z.custom<CostPlan>(validCostPlan).optional(),
+    sourceRange: sourceRange.optional(),
+    restorePoint: id.optional(),
+    nativeCodex: z.literal(true).optional(),
+    ...localToolFields,
     recipe: z.enum(['single', 'plan-and-code', 'fix-and-test', 'best-of-n', 'local-to-review']),
     team: teamInput.optional(),
     scope: z.enum(['proposal_only', 'applicable', 'read_only']),
@@ -107,6 +150,22 @@ export const runInput = z
         Object.fromEntries(Object.keys(selection.shape).map((k) => [k, x[k as keyof typeof x]])),
       ).success &&
       !(x.session && x.checkpoint) &&
+      (!x.restorePoint || (!!x.checkpoint && x.recipe==='single' && !x.session && !x.nativeCodex)) &&
+      (!x.sourceRange || !!x.sourceTurn) &&
+      (!x.localCheck || (!!x.localSteps && x.tests.length > 0)) &&
+      (!x.localDetail || x.localCheck) &&
+      (!x.localSteps || (x.recipe==='single' && !!x.model &&
+        (x.provider==='ollama'||x.provider==='lmstudio') && !x.session && !x.nativeCodex)) &&
+      (!x.nativeCodex ||
+        (x.recipe === 'single' &&
+          x.provider === 'codex' &&
+          !!x.model &&
+          !x.localOnly &&
+          !x.checkpoint &&
+          !x.sourceTurn &&
+          !x.skills?.length &&
+          !x.hooks?.length)) &&
+      (!x.sourceTurn || !!x.session) &&
       (x.recipe === 'single'
         ? !x.team && x.scope !== 'read_only' && (x.scope === 'proposal_only' || x.tests.length > 0)
         : !!x.team &&
@@ -143,12 +202,15 @@ export const messageInput = z.strictObject({
   planHash: digest.optional(),
   allowSend: z.literal(true),
   next: z.boolean().optional(),
+  sourceTurn: id.optional(),
+  sourceRange: sourceRange.optional(),
 })
 export const cancel = z.strictObject({ stateVersion: revision })
 export const decision = z.strictObject({
   stateVersion: revision,
   fingerprint: digest,
   acceptedChanges: digest.optional(),
+  paidConsent: z.strictObject({ token: id, billing: z.literal(true), rights: z.literal(true) }).optional(),
   decision: z.enum(['allow_once', 'deny']),
 })
 export const exportInput = z.strictObject({
@@ -177,6 +239,7 @@ export const lineComment = cancel.extend({
   line: revision,
   text: path.max(2048),
 })
+export const canvasLineComment=lineComment.extend({ role:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/) })
 export const retryInput = cancel.extend({
   role: roleId,
   memo: path.max(4096).optional(),
@@ -198,6 +261,7 @@ export const recoverInput = z.strictObject({ version: revision, observation: dig
 export const cleanupInput = z.strictObject({ days: z.number().int().min(0).max(3650), previewHash: digest })
 export type Approval = z.infer<typeof approveInput>
 export type Review = {
+  isolatedPcCheck?: 'pytest' | 'vitest'
   oursDiffersFromBase: boolean
   generation: number
   reviewHash: string
@@ -240,6 +304,7 @@ export type ReceiptView = {
   completed: number
   total: number
   backupHash?: string
+  backupExpiredAt?: string
   lastProgress: string
   postTest?: string
   postEvidence?: {
@@ -266,6 +331,8 @@ export type RunInput = Omit<StandardInput, 'recipe'> & {
   answers?: Record<string, string>
   rerun?: { parentId: string; from: string[] }
   automation?: {
+    checkup?:boolean
+    previousReport?:string
     botId?: string
     generation?: number
     itemId?: string
@@ -322,9 +389,14 @@ export type Check = {
   fixed?: string[]
   regressions?: string[]
 }
-export type Case = { id: string; status: 'passed' | 'failed' | 'skipped'; cause?: string }
+export type Case = { id: string; status: 'passed' | 'failed' | 'skipped'; cause?: string; equalityFailure?: true }
 export type AgentRole = Role & {
-  memories?: { id: string; text: string; source: string; roles: string[]; expiresAt: string }[]
+  slotState?: 'yielded' | 'requeued'
+  hostPlanHash?: string
+  readPaths?: string[]
+  sendPaths?: string[]
+  memories?: { id: string; text: string; source: string; roles: string[]; expiresAt: string
+    evidence?:{path:string;from:number;to:number;session?:string;sourceRun?:string;epoch?:number;fileHash:string;excerptHash:string} }[]
   context?: string
   signature?: string
   nodeRole?: AgentKind
@@ -368,7 +440,13 @@ export type Candidate = {
   patch: string
   patchHash: string
   check: Check
-  groups: { id: string; paths: string[]; required: boolean }[]
+  groups: {
+    id: string
+    paths: string[]
+    required: boolean
+    reason?: string
+    requires?: { id: string; reason: string }[]
+  }[]
   reason?: string
   workspace?: string
   attemptId: string
@@ -389,12 +467,37 @@ export type Verdict = {
   reason?: string
 }
 export type Team = {
+  instructionScopes?: (string[] | null)[]
+  instructionVersion?: number
+  instructionHash?: string
+  human?: Record<string, { questionId: string; expiresAt: string; answer?: string }>
   roles: Record<string, AgentRole>
   candidates: Candidate[]
   selected?: string
   selectedGroups?: string[]
-  comments: (z.infer<typeof lineComment> & { id: string; stale?: boolean })[]
+  comments: (z.infer<typeof canvasLineComment> & { id: string; stale?: boolean })[]
+  corrections?: {parent:string; routes:{role:string;attempt:string;patchHash:string;source:string;reviewer?:string;reviewId?:string;candidate:string;ref:string}[]}
   calls: number
+  costLedger?: {
+    policy:string
+    limit:number
+    reserved:number
+    spent:number
+    hold?:string
+    entries:{
+      role:string
+      attempt:string
+      kind:'role'|'consult'
+      number:number
+      state:'reserved'|'reported'|'unknown'|'unsent'
+      at:string
+      reservation:number
+      actual?:number
+      input?:number
+      output?:number
+    }[]
+  }
+  consultations?: number
   maxCalls: number
   proceed: boolean
   canProceed: boolean
@@ -413,7 +516,26 @@ export type Team = {
   roleRetry?: string
 }
 export type TraceItem = { id: string; state: string; at: string; detail?: string; hash?: string }
+export type HostPlan = {
+  schema: 'host.plan/1'
+  source: 'single'|'team'|'canvas'
+  version: number
+  fingerprint: string
+  previous?: string
+  revision?: { hash: string; recipients: string[] }
+  request: string
+  unresolved: string[]
+  projectId: string
+  projectVersion?: number
+  base: { kind: string; hash: string }
+  scopes: { id: string; read: string[]; write: string[]; send: string[] }[]
+  targets: string[] | 'unspecified'
+  expected: { assertion: string; value: string }[] | 'unspecified'
+  check: { runner: string; tests: string[]; format: string; commandHash?: string } | 'unspecified'
+}
 export type Run = {
+  hostPlans?: HostPlan[]
+  steering?: { key: string; hash: string; at: string; status: 'sending' | 'accepted' | 'unknown' }[]
   graphHash?: string
   snapshotHash?: string
   trace?: TraceItem[]
@@ -438,9 +560,11 @@ export type Run = {
   check: Check
   sessionId?: string
   hostSessionId?: string
+  sessionState?: 'open' | 'closed' | 'archived' | 'deleted'
   parentId?: string
   turn?: number
   checkpointId?: string
+  failurePhase?: string
   questionId?: string
   questionExpiresAt?: string
   route?: {
@@ -454,6 +578,7 @@ export type Run = {
     mode: string
   }
   delivery?: 'queued' | 'dispatching' | 'accepted' | 'completed' | 'unknown' | 'cancelled' | 'blocked'
+  costLedger?: Team['costLedger']
   actualModel?: string
   editLease?: {
     status: 'requested' | 'editing' | 'collected'
@@ -470,6 +595,7 @@ export type Run = {
     bytes: number
     prepareMs: number
     cacheBytes?: number
+    privateWorktree?: { preparationMs: number; mirrorBytes: number; checkoutBytes: number }
     cache?: string
   }
   contextHash?: string
@@ -490,12 +616,14 @@ export type Run = {
     binding?: string
     stage?: 'candidate' | 'final' | 'review'
     reviewPatch?: string
+    localDraft?: {role:string;detail:boolean;commands?:string[]}
     sensitive?: boolean
   }
   generation?: number
   review?: Review
   receiptId?: string
   receiptState?: ReceiptState
+  backupExpiredAt?: string
   decisionHash?: string
   postTest?: string
   collected?: boolean
@@ -512,6 +640,15 @@ export type Event = {
   phase: string
   state: RunState
   stateVersion: number
+}
+export function handoffPaths(i:RunInput) {
+  const name=(p:string)=>p.replaceAll('\\','/')
+  const removed=new Set((i.remove ?? []).map(name))
+  const moves=new Map((i.moves ?? []).map(m=>[name(m.from),name(m.to)] as const))
+  return [
+    ...i.files.map(name).filter(path=>!removed.has(path)).map(path=>moves.get(path)??path),
+    ...(i.create??[]).map(name),
+  ]
 }
 export function view(r: Run) {
   const allowedActions = ['watch']
@@ -535,6 +672,9 @@ export function view(r: Run) {
       r.input.recipe !== 'canvas'
     )
       allowedActions.push('retry', 'comment')
+    if(r.input.recipe==='canvas'&&!r.input.localInference&&!r.input.automation&&!r.receiptId&&!r.collected&&
+       !r.team.instructionHash&&['waiting_selection','waiting_approval','review_blocked','proposal_ready','stopped','failed'].includes(r.state))
+      allowedActions.push('canvas_comment')
   }
   if (r.state === 'reject_pending' && r.rejection && Date.parse(r.rejection.deadline) > Date.now())
     allowedActions.push('withdraw')
@@ -549,9 +689,11 @@ export function view(r: Run) {
     !r.paused &&
     r.route &&
     !r.input.localOnly &&
-    !['manual', 'openai-api'].includes(r.route.provider) &&
+    r.route.provider !== 'manual' &&
+    !isPaid(r.route.provider) &&
     ['dispatching', 'accepted'].includes(r.delivery ?? '') &&
-    !(r.input.create?.length || r.input.moves?.length || r.input.remove?.length)
+    !r.input.localInference && !r.input.automation &&
+    handoffPaths(r.input).length>0
   )
     allowedActions.push('takeover')
   if (r.state === 'paused' || r.paused) allowedActions.push('resume')
@@ -563,7 +705,7 @@ export function view(r: Run) {
     if (r.state === 'waiting_approval' && r.review && Date.parse(r.review.expiresAt) > Date.now())
       allowedActions.push('approve')
     if (r.receiptId) allowedActions.push('receipt')
-    if (['applied', 'partially_undone'].includes(r.state)) allowedActions.push('undo')
+    if (!r.backupExpiredAt && ['applied', 'partially_undone'].includes(r.state)) allowedActions.push('undo')
     if (r.state === 'recovery_required') allowedActions.push('recover')
   }
   return { ...r, allowedActions, blockedReasons: [r.reason, r.check.reason].filter(Boolean) }
@@ -580,7 +722,7 @@ export function clean(s: string) {
   return s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '')
 }
 export function looksSecret(s: string) {
-  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[a-zA-Z0-9_-]{16,}|(?:api[_-]?key|password|access[_-]?token|secret)\s*[:=]\s*["']?[a-zA-Z0-9_./+=-]{8,}|Bearer\s+[a-zA-Z0-9_.-]{16,}/i.test(
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_|xai-|AIza)[a-zA-Z0-9_-]{16,}|(?:api[_-]?key|password|access[_-]?token|secret)\s*[:=]\s*["']?[a-zA-Z0-9_./+=-]{8,}|Bearer\s+[a-zA-Z0-9_.-]{16,}/i.test(
     s,
   )
 }

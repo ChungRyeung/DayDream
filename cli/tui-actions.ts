@@ -1,8 +1,15 @@
+import { isPaid } from '../shared/contracts.ts'
+import { replyBody } from '../web/canvas-reply.js'
+import { flowRun } from '../shared/flow.ts'
+import type { CanvasPlan } from '../daemon/flow-plan.ts'
 import { id, looksSecret, type Review, type ReceiptView } from '../shared/contracts.ts'
 import type { connect } from './client.ts'
 import {
   botEntries,
   candidateKeys,
+  canIsolate,
+  canvasQuestion,
+  canvasQuestions,
   candidates,
   selected,
   supports,
@@ -14,8 +21,9 @@ import {
   type RunView,
 } from './tui-view.ts'
 import { readLease, type Editor } from './manual.ts'
+import { answerBody, sharedConsent, audience } from './team-control.ts'
 export type Client = Awaited<ReturnType<typeof connect>>
-export type External = (r: RunView, kind: Editor) => Promise<void>
+export type External = (r: RunView, kind: Editor|'isolated-shell'|'isolated-agent') => Promise<void>
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 function check(value: unknown, reason = '현재 상태에서 허용되지 않는 작업입니다.'): asserts value {
   if (!value) throw Error(reason)
@@ -63,13 +71,17 @@ export async function action(
       ]
         .filter(Boolean)
         .join(' · ')
-      if (result.id && (target.endsWith('/messages') || target.endsWith('/retry'))) s.id = result.id
+      if (result.id && (target.endsWith('/messages') || target.endsWith('/retry') || target === '/flows/run')) {
+        s.id = result.id
+        s.panel = s.column = s.scroll = 0
+      }
     },
   })
-  const draft = (question: string, submit: Draft['submit']): Draft => ({
+  const draft = (question: string, submit: Draft['submit'], maxLength = 2048): Draft => ({
     title: '질문에 답하기',
     question,
     text: '',
+    maxLength,
     submit,
   })
   if (s.bot) {
@@ -129,18 +141,65 @@ export async function action(
   const stateVersion = r.stateVersion,
     base = '/runs/' + id.parse(r.id)
   const about = [r.input.dir, r.input.goal, r.id].join('\n')
+  const live = s.live
+  if(r.team && live?.controllable && live.runId===r.id) {
+    const url=base+'/live'
+    if(key==='p'){
+      const held=live.paused||live.pausing
+      return prompt('팀 제어',about,held?'다음 배정을 재개할까요?':'진행 중인 작업을 마치고 정지할까요?',url,
+        {revision:live.revision,action:held?'resume':'pause'})
+    }
+    const qs=live.questions??[]
+    const q=qs.find(x=>x.questionId===s.liveQuestion)
+    if(q && key===']'){
+      s.liveQuestion=qs[(qs.indexOf(q)+1)%qs.length].questionId
+      s.panel=s.column=0
+      return
+    }
+    if(q && ['v','s','e'].includes(key)){
+      const info=[about,q.role,q.question,q.expiresAt].join('\n')
+      if(key==='v') return prompt('역할 질문',info,'이 질문을 보류할까요?',url,answerBody(live,q,'defer'))
+      const shared=key==='s'
+      check(!shared||live.sharedAllowed,'공통 답변이 제한된 실행입니다.')
+      const to=shared?'\n'+audience(r)+'\n대상 '+live.sharedRecipients?.join(', '):''
+      return draft(info+to,async text=>prompt(shared?'공통 답변':'개별 답변',info+to+'\n'+text,
+        shared?sharedConsent:'이 역할에 답변하고 다시 요청할까요?',url,
+        answerBody(live,q,shared?'shared':'answer',text)))
+    }
+  }
   const request = (title: string, confirm: string, name: string, detail = about) =>
     prompt(title, detail, confirm, base + '/' + name, { stateVersion })
-  if (key === 'a' || key === 'b') {
+  if (key==='l' && r.team && (can('prepare') || can('approve'))) {
+    const rows=candidates(r)
+    return {
+      title:'경쟁 후보 번호 선택',
+      text:'',
+      question:[...rows.map((c,i)=>[String(i+1)+'.',c.id,c.state,
+        r.team?.winner && r.team.winner!==c.id?'잠금':'',testLine(c.check)].filter(Boolean).join(' · ')),
+        '후보 번호를 입력하고 Enter로 검토하세요.'].join('\n'),
+      async submit(text) {
+        const index=Number(text)-1
+        check(/^[1-9]\d*$/.test(text) && rows[index],'후보 번호를 확인하세요.')
+        const now=selected(s)?.run
+        check(now && now.id===r.id && now.stateVersion===stateVersion &&
+          candidates(now)[index]?.attemptId===rows[index].attemptId,'후보가 바뀌었습니다. 다시 선택하세요.')
+        s.column=index
+        const result=await action(s,'enter',client,external)
+        check(result && 'commit' in result)
+        return result
+      },
+    }
+  }
+  if (key === 'a' || key === 'b' || (key==='enter' && r.team && (can('prepare') || can('approve')))) {
     const cs = candidates(r),
-      index = candidateKeys(r).indexOf(key),
+      index = key==='enter'?s.column:candidateKeys(r).indexOf(key),
       c = cs[index]
     check(
       !r.team ? !index : c && c.state === 'passed' && (!r.team.winner || c.id === r.team.winner),
       '검증 통과 후보만 선택할 수 있습니다.',
     )
     s.column = index
-    const title = c ? '후보 ' + c.id : '단독 실행'
+    const title = c ? '후보 ' + c.id + ' · '+(index+1)+'/'+cs.length : '단독 실행'
     if (!can('approve') || (c && c.id !== r.team?.selected)) {
       check(can('prepare'))
       return prompt(
@@ -248,6 +307,27 @@ export async function action(
     if (r.state === 'running' && !r.paused)
       return request('일시 정지', '현재 동작이 끝나면 정지할까요?', 'pause')
   }
+  if (['4','5','6'].includes(key)){
+    if(!supports(s,'hooks')||!can('hooks'))return
+    const h=await api<Hooks>(base+'/hooks')
+    check(h.stateVersion===stateVersion)
+    if(key==='6'){
+      if(!h.trust?.trusted)return
+      return prompt('승인 회수',about+'\n'+json(h.trust),'저장된 훅 승인을 회수할까요?',base+'/hooks/revoke',{stateVersion})
+    }
+    if(!can('hook_decision')||!r.hookRequest)return
+    if(key==='4' && (!h.canTrust || r.input.automation))return
+    if(key==='5' && !h.canDisable)return
+    if(h.drift){
+      if(key!=='5'||!h.drift.canDisable)return
+      check(h.request?.fingerprint===r.hookRequest.fingerprint)
+      return prompt('선택 훅 변경',about+'\n'+json(h.drift),'바뀐 선택 훅만 이번 실행에서 제외할까요?',
+        base+'/hooks',{stateVersion,fingerprint:r.hookRequest.fingerprint,decision:'disable'})
+    }
+    check(h.request?.fingerprint===r.hookRequest.fingerprint&&!h.selected.some(x=>x.changed))
+    return prompt('호스트 훅',about+'\n'+json(h),key==='4'?'현재 조건의 훅 실행 승인을 저장할까요?':'이번에는 호스트 훅 없이 진행할까요?',
+      base+'/hooks',{stateVersion,fingerprint:r.hookRequest.fingerprint,decision:key==='4'?'trust':'disable'})
+  }
   if (['d', 'n'].includes(key)) {
     const allow = key === 'd'
     if (supports(s, 'hooks') && can('hook_decision') && r.hookRequest) {
@@ -256,7 +336,7 @@ export async function action(
       return prompt(
         '호스트 훅 확인',
         about + '\n' + json(hooks),
-        allow ? '선택된 훅을 이번에만 실행할까요?' : '훅 실행을 거절하고 취소할까요?',
+        allow ? hooks.drift?'이전 고정본으로 이번 실행만 계속할까요?':'선택된 훅을 이번에만 실행할까요?' : '훅 실행을 거절하고 취소할까요?',
         base + '/hooks',
         { stateVersion, fingerprint: r.hookRequest.fingerprint, decision: allow ? 'allow_once' : 'cancel' },
       )
@@ -302,6 +382,21 @@ export async function action(
   }
   if (supports(s, 'manual_handoff') && key === 'h' && can('takeover'))
     return request('직접 편집 요청', '모델의 현재 응답이 끝나면 PC 전용 편집 사본을 준비할까요?', 'takeover')
+  if ((key==='i'||key==='m') && canIsolate(s,r)) {
+    const lease=await readLease(api,r)
+    const shell=key==='i'
+    return {
+      title:shell?'격리 셸':'격리 에이전트',
+      detail:[about,'대상 편집 사본',lease.folder,...lease.files,
+        '로컬 이미지에서 한 번 처리합니다. 실행과 사본 저장은 각각 직접 확인합니다.'].join('\n'),
+      confirm:'터미널로 전환해 직접 지시를 입력할까요?',
+      async commit(){
+        s.request=undefined
+        await external(r,shell?'isolated-shell':'isolated-agent')
+        s.message='격리 작업에서 돌아왔습니다. 편집 사본 수집은 Ctrl+B 후 h를 누르세요.'
+      },
+    }
+  }
   if (supports(s, 'manual_handoff') && can('handoff') && ['enter', 'o', 'h'].includes(key)) {
     const lease = await readLease(api, r)
     const detail = '수동 편집 사본 · 지정된 파일만 편집하세요.\n' + json(lease)
@@ -314,13 +409,40 @@ export async function action(
       commit: () => external(r, kind),
     }
   }
+  if ((key === 'e' || key === ']') && r.input.graph) {
+    const role = canvasQuestion(s, r)
+    check(role, '이 질문은 PC 웹 캔버스에서 검토하고 부분 재실행하세요.')
+    if (key === ']') {
+      const questions = canvasQuestions(s, r)
+      s.canvasQuestion = questions[(questions.indexOf(role) + 1) % questions.length].questionId
+      s.panel = s.scroll = 0
+      return
+    }
+    const recipient = [role.id, role.provider, role.model || '기본 모델', role.questionExpiresAt].join(' · ')
+    return draft([recipient, role.question, '이 역할에만 답변을 전달하고 후속 단계를 다시 실행합니다.'].join('\n'), async memo => {
+      const body = replyBody(r, role.id, answerText(memo, 4096))
+      const plan = await api<CanvasPlan['summary']>('/flows/plan', body)
+      check(plan.graphHash === r.graphHash && plan.rerun.includes(role.id) &&
+        plan.roles.some(x => x.id === role.id && x.provider === role.provider && !x.reason) &&
+        !plan.roles.some(x => isPaid(x.provider)), '전송 대상이 달라졌습니다. PC 웹 캔버스에서 다시 검토하세요.')
+      const submission = flowRun.parse({ ...body, planHash: plan.planHash, allowSend: true })
+      return prompt(
+        '캔버스 답변과 부분 재실행 검토',
+        [about, '수신자 · ' + recipient, role.question, '답변 · ' + body.reply.memo,
+          '다시 실행 · ' + plan.rerun.join(', '), '이전 실행의 승인 권한이 종료됩니다.',
+          plan.transfer, json(plan)].join('\n'),
+        '답변과 자료를 전송하고 새 실행을 시작할까요?',
+        '/flows/run', submission,
+      )
+    }, 4096)
+  }
   if (key === 'e') {
     if (
       supports(s, 'sessions') &&
       r.questionId &&
       r.hostSessionId &&
       r.question &&
-      r.route?.provider !== 'openai-api'
+      !isPaid(r.route?.provider)
     )
       return draft(r.question, async (goal) => {
         const url = '/sessions/' + id.parse(r.hostSessionId)
@@ -347,11 +469,10 @@ export async function action(
           { ...body, planHash: preview.planHash },
         )
       })
-    if (role && r.input.graph) throw Error('캔버스에서 질문을 검토하고 부분 재실행하세요.')
   }
 }
-export function answerText(s: string) {
+export function answerText(s: string, maxLength = 2048) {
   const value = s.trim()
-  check(value && value.length <= 2048 && !looksSecret(value), '1~2048자, 비밀값이 없는 입력만 허용합니다.')
+  check(value && value.length <= maxLength && !looksSecret(value), '1~' + maxLength + '자, 비밀값이 없는 입력만 허용합니다.')
   return value
 }

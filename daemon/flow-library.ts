@@ -1,4 +1,5 @@
 import { assertFragments } from './subflows.ts'
+import {assertSettings} from './setting-versions.ts'
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { id, Problem } from '../shared/contracts.ts'
@@ -54,6 +55,7 @@ export function getFlow(store: Store, flowId: string, version?: number): FlowRec
 function saveFlow(store: Store, requestKey: string, body: ReturnType<typeof saveInput.parse>) {
   const graph = body.graph
   assertFragments(store, graph, false)
+  for(const node of graph.nodes)if(node.kind==='Settings')assertSettings(store,node.config)
   const { receipt } = store.claim(requestKey, 'flow-save', body.id ?? 'new', body, () => {
     const flowId = body.id ?? randomUUID()
     if (body.id && readHead(store, flowId).version !== body.expectedVersion)

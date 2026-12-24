@@ -1,7 +1,10 @@
+import {expireRoleLinks} from './codex-role.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import {realpathSync,statSync} from 'node:fs'
+import {hashBody} from '../shared/local.ts'
 import { z } from '../shared/flow.ts'
 import { id, Problem, port } from '../shared/contracts.ts'
 import { openPty, type PtySession } from './conpty.ts'
@@ -19,9 +22,16 @@ const roles = { plan: 'ollama', code: 'codex', test: 'claude', review: 'codex' }
 type Role = keyof typeof roles
 const dims = { cols: z.number().int().min(20).max(420), rows: z.number().int().min(6).max(190) }
 const base = z.strictObject({ owner: id })
-const start = base.extend({ role: z.enum(['plan', 'code', 'test', 'review']), ...dims })
+const start = base.extend({ role: z.enum(['plan', 'code', 'test', 'review']), ...dims,
+  conversation:z.discriminatedUnion('mode',[
+    z.strictObject({mode:z.literal('new'),consent:z.literal(true)}),
+    z.strictObject({mode:z.literal('resume'),ref:id,consent:z.literal(true)}),
+    z.strictObject({mode:z.literal('carry'),ref:id,consent:z.literal(true)}),
+  ]).optional() })
+type Conversation={session:string;identity:string;expires:number;submitted?:boolean;created?:number;source?:string
+  ticket?:{proof:string;scope:string;expires:number}}
 const handle = base.extend({ id })
-const attach = base.extend({ target: binding, ...dims })
+const attach = base.extend({ target: binding, ...dims, conversation:start.shape.conversation, ticket:id.optional() })
 const adopt = handle.extend({
   text: z
     .string()
@@ -35,6 +45,11 @@ const read = base.extend({
   cursors: z.array(z.strictObject({ id, after: z.number().int().nonnegative() })).max(4),
 })
 type Entry = {
+  conversation?:z.infer<typeof start>['conversation']
+  conversationRef?:string
+  workflowContinuity?:string
+  ticket?:string
+  parked?:{lease:string;expires:number}
   id: string
   owner: string
   role: Role
@@ -77,6 +92,7 @@ function append(s: Entry, chunk: Buffer) {
 }
 function describe(s: Entry) {
   return {
+    ...(s.conversationRef?{conversationRef:s.conversationRef}:{}),
     id: s.id,
     role: s.target?.role ?? s.role,
     call: s.target?.call,
@@ -172,9 +188,21 @@ export async function terminalSpec(role: Role, connection?: Connection) {
   }
   if (provider === 'claude') env.CLAUDE_CODE_SKIP_PROMPT_HISTORY = '1'
   if (connection?.model && provider !== 'ollama') args.push('--model', connection.model)
+  if (connection?.outputTokens) throw new Problem(409, 'TTY_OUTPUT_LIMIT_UNSUPPORTED')
+  if (connection?.effort) {
+    if (!p.efforts?.[connection.model ?? '']?.includes(connection.effort))
+      throw new Problem(409, 'UNSUPPORTED_EFFORT')
+    args.push(
+      ...(provider === 'codex'
+        ? ['-c', 'model_reasoning_effort="' + connection.effort + '"']
+        : ['--effort', connection.effort]),
+    )
+  }
   env.TERM = 'xterm-256color'
   env.COLORTERM = 'truecolor'
-  return { args, executable, env }
+  const continuity=provider==='claude'&&'interactiveResume' in p&&p.interactiveResume===true&&p.fingerprint?
+    hashBody([p.auth,p.version,p.executable,p.fingerprint]):undefined
+  return { args, executable, env,...(continuity?{continuity}:{}) }
 }
 export function registerStudio(
   app: FastifyInstance,
@@ -183,6 +211,23 @@ export function registerStudio(
   engine?: Engine,
 ) {
   const pool = new Map<string, Entry>()
+  const workflowHistory=new Map<string,Conversation>()
+  const roleBook='studio-role-claude',directBook='studio-owner-claude'
+  function projectScope(target:Binding){
+    if(!engine)throw new Problem(403,'STUDIO_PC_ONLY')
+    const r=engine.store.get(target.runId),i=r.input,role=r.team?.roles[target.role]
+    if(!role||role.sourceAttempt||i.automation||i.localOnly||requiresLocalInference(i)||
+       role.attemptId!==target.attempt||role.provider!=='claude'||role.memories?.length||
+       !['plan','code','test','A','B'].includes(role.nodeRole??role.id))
+      throw new Problem(403,'CLAUDE_RESUME_UNAVAILABLE')
+    const root=realpathSync(i.dir),stat=statSync(root,{bigint:true})
+    if(Object.values(r.team?.roles??{}).some(source=>source.memories?.length))
+      throw new Problem(403,'CLAUDE_RESUME_UNAVAILABLE')
+    const material=getOperator(engine,r.id).tty.historyMaterial(target)
+    return hashBody([root,String(stat.dev),String(stat.ino),i.base,i.scope,i.recipe,i.flowId,i.flowVersion,
+      i.files,i.tests,role.id,role.nodeRole,role.context,role.skills,role.hooks,role.resourceHash,
+      role.readPaths,role.sendPaths,role.writePaths,material])
+  }
   let closing = false
   function pc(req: FastifyRequest) {
     if (
@@ -215,9 +260,64 @@ export function registerStudio(
   async function run(s: Entry) {
     let cwd: string | undefined
     try {
-      const spec = await backend.spec(s.role, s.connection)
+      const {continuity,...spec} = await backend.spec(s.role, s.connection)
       if (s.stop.signal.aborted) return
-      cwd = await mkdtemp(join(home, 'ac-console-'))
+      if(s.conversation){
+        if(!engine||!continuity||s.role!=='test'||!s.conversationRef)
+          throw new Problem(409,'CLAUDE_RESUME_UNAVAILABLE')
+        let identity=continuity
+        if(s.target){
+          const r=engine.store.get(s.target.runId)
+          const role=r.team?.roles[s.target.role]
+          if(!s.connection||s.connection.profile.provider!=='claude'||r.input.localOnly||r.input.automation||
+            requiresLocalInference(r.input)||!role||role.sourceAttempt||role.attemptId!==s.target.attempt||
+            ['review','coverage'].includes(role.nodeRole??role.id))throw new Problem(403,'CLAUDE_RESUME_UNAVAILABLE')
+          getOperator(engine,r.id)
+          s.workflowContinuity=hashBody([continuity,s.target,role.model,role.effort,role.resourceHash,s.connection.preview()])
+          identity=hashBody([s.workflowContinuity,s.owner])
+        }
+        const history=directBook
+        const carry=s.conversation.mode==='carry'
+        if(carry){
+          if(!s.target)throw new Problem(403,'STUDIO_PC_ONLY')
+          const saved=engine.store.find<Conversation>(roleBook,s.conversationRef)
+          if(!saved||saved.identity!==projectScope(s.target)||!saved.session||saved.expires<=Date.now()||
+             workflowHistory.get(s.conversationRef)?.ticket)
+            throw new Problem(409,'CLAUDE_RESUME_CHANGED')
+          // The CLI may restore the user's conversation. The current run must
+          // obtain a fresh placement, submission and adoption from the operator.
+          workflowHistory.set(s.conversationRef,{session:saved.session,identity,expires:Math.min(saved.expires,Date.now()+7200000)})
+        }
+        const previous=s.conversation.mode!=='new'?
+          (s.target?workflowHistory.get(s.conversationRef):engine.store.find<Conversation>(history,s.conversationRef)):undefined
+        if(s.target&&previous?.ticket){
+          const saved=previous.ticket
+          if(!s.ticket||hashBody(s.ticket)!==saved.proof||saved.scope!==s.workflowContinuity||
+              Math.min(saved.expires,previous.expires)<=Date.now())
+            throw new Problem(409,'CLAUDE_RESUME_CHANGED')
+          delete previous.ticket
+          previous.identity=identity
+          delete s.ticket
+        }else if(s.ticket)throw new Problem(409,'CLAUDE_RESUME_CHANGED')
+        if(s.conversation.mode!=='new'&&(!previous||previous.identity!==identity||previous.expires<=Date.now()))
+          throw new Problem(409,'CLAUDE_RESUME_CHANGED')
+        const session=previous?id.parse(previous.session):randomUUID()
+        spec.args.push(previous?'--resume':'--session-id',session)
+        if(!previous){
+          const item={session,identity,created:Date.now(),expires:Date.now()+(s.target?2*3600000:7*86400000)}
+          if(s.target)workflowHistory.set(s.conversationRef,item)
+          else engine.store.save(history,s.conversationRef,item)
+        }else if(s.target&&previous.submitted&&s.connection?.restorePlacement){
+          await s.connection.restorePlacement()
+          s.placed=s.submitted=true
+        }
+        // Recreate the same empty project location. Never reuse a leftover folder.
+        const scoped=join(home,'ac-console-'+id.parse(s.conversationRef))
+        await mkdir(scoped,{mode:0o700})
+        cwd=scoped
+      }
+      cwd ??= await mkdtemp(join(home, 'ac-console-'))
+      if(s.stop.signal.aborted)return
       const { cols, rows } = s
       const finished = Promise.withResolvers<number>()
       s.pty = await backend.open({
@@ -252,8 +352,21 @@ export function registerStudio(
       if (cwd) await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
     }
   }
+  let nextCleanup=0
   const timer = setInterval(() => {
-    for (const s of pool.values()) if (Date.now() - s.last > 120000) void release(s)
+    const now=Date.now()
+    for(const [ref,c] of workflowHistory)if(c.expires<=now||(c.ticket&&c.ticket.expires<=now))workflowHistory.delete(ref)
+    if(engine&&!closing&&now>=nextCleanup){
+      nextCleanup=now+3600000
+      try{
+        expireRoleLinks(engine.store,now)
+        for(const book of [directBook,roleBook])for(const ref of engine.store.keys(book)){
+          const saved=engine.store.read<Conversation>(book,ref)
+          if(saved.session&&saved.expires<=now)engine.store.save(book,ref,{expires:0})
+        }
+      }catch{console.warn('STUDIO_HISTORY_CLEANUP_DEFERRED')}
+    }
+    for (const s of pool.values()) if (s.parked ? s.parked.expires<=Date.now() : Date.now() - s.last > 120000) void release(s)
   }, 15000)
   timer.unref()
   app.addHook('onClose', async () => {
@@ -261,14 +374,124 @@ export function registerStudio(
     clearInterval(timer)
     await Promise.all([...pool.values()].map(release))
   })
+  // Only opaque DayDream references leave the daemon. Neither a CLI session
+  // identifier nor an account token can be supplied by the client.
+  app.post('/api/studio/remember-role',async req=>{
+    pc(req)
+    const b=handle.extend({consent:z.literal(true)}).parse(req.body)
+    const s=get(b),ref=s.conversationRef
+    linked(s)
+    const item=ref&&workflowHistory.get(ref)
+    if(!engine||!s.target||!s.submitted||s.parked||!ref||!item||!item.submitted||
+       item.ticket||item.expires<=Date.now()||item.identity!==hashBody([s.workflowContinuity,s.owner]))
+      throw new Problem(409,'CLAUDE_RESUME_CHANGED')
+    const identity=projectScope(s.target),created=Date.now(),expires=created+7*86400000
+    engine.store.save(roleBook,ref,{identity,session:item.session,created,expires,source:s.target.runId})
+    return {expires}
+  })
+  app.post('/api/studio/history',async req=>{
+    pc(req)
+    if(!engine)throw new Problem(403,'STUDIO_PC_ONLY')
+    const b=base.extend({target:binding.optional(),manage:z.literal(true).optional()}).parse(req.body)
+    const book=b.target||b.manage?roleBook:directBook
+    const identity=b.target?projectScope(b.target):b.manage?undefined:(await backend.spec('test')).continuity
+    if(!b.manage&&!identity)throw new Problem(409,'CLAUDE_RESUME_UNAVAILABLE')
+    const rows=engine.store.keys(book).flatMap(ref=>{
+      const item=engine.store.read<Conversation>(book,ref)
+      if(!item.session||item.expires<=Date.now()||(!b.manage&&item.identity!==identity))return []
+      const busy=[...pool.values()].some(s=>s.conversationRef===ref&&live(s))||
+        !!workflowHistory.get(ref)?.ticket
+      return [{ref,created:item.created??item.expires-7*86400000,expires:item.expires,
+        source:item.source?.slice(0,8),busy}]
+    })
+    return rows.sort((a,b)=>b.created-a.created)
+  })
+  app.post('/api/studio/history-forget',async req=>{
+    pc(req)
+    if(!engine)throw new Problem(403,'STUDIO_PC_ONLY')
+    const b=base.extend({ref:id,workflow:z.boolean(),consent:z.literal(true)}).parse(req.body)
+    if([...pool.values()].some(s=>s.conversationRef===b.ref&&live(s)))throw new Problem(409,'PROVIDER_BUSY')
+    const book=b.workflow?roleBook:directBook
+    if(engine.store.find(book,b.ref))engine.store.save(book,b.ref,{expires:0})
+    workflowHistory.delete(b.ref)
+    return {forgotten:true}
+  })
+  app.post('/api/studio/pause-history',async req=>{
+    pc(req)
+    const b=handle.extend({consent:z.literal(true)}).parse(req.body)
+    const s=get(b),ref=s.conversationRef,scope=s.workflowContinuity
+    const record=ref&&workflowHistory.get(ref)
+    if(!engine||!record||!scope||!s.target||!s.connection||!s.submitted||s.parked||
+      record.ticket||record.expires<=Date.now()||record.identity!==hashBody([scope,s.owner])||
+      s.state!=='running'||s.stop.signal.aborted)throw new Problem(409,'CLAUDE_RESUME_UNAVAILABLE')
+    getOperator(engine,s.target.runId)
+    s.connection.preview()
+    const ticket=randomUUID(),expires=Math.min(record.expires,Date.now()+15*60000)
+    record.ticket={proof:hashBody(ticket),scope,expires}
+    await release(s)
+    return {ref,ticket,expires}
+  })
+  app.post('/api/studio/park',async req=>{
+    pc(req)
+    const s=get(handle.parse(req.body))
+    if(s.state!=='running'||s.stop.signal.aborted||s.parked)throw new Problem(409,'TERMINAL_CLOSED')
+    if(s.target){
+      if(!engine||!s.connection)throw new Problem(403,'LIVE_CONTROL_DENIED')
+      getOperator(engine,s.target.runId)
+      s.connection.preview()
+    }
+    const lease=randomUUID(),expires=Date.now()+(s.target?5:30)*60_000
+    s.owner=randomUUID()
+    s.parked={lease,expires}
+    wake(s)
+    return {lease,expires}
+  })
+  app.post('/api/studio/reattach',async req=>{
+    pc(req)
+    const b=base.extend({target:binding,lease:id,...dims}).parse(req.body)
+    const s=[...pool.values()].find(t=>t.parked?.lease===b.lease)
+    if(!engine||!s?.parked||!s.target||!s.connection||!s.pty||s.parked.expires<=Date.now()||
+        s.stop.signal.aborted||s.state!=='running'||hashBody(b.target)!==hashBody(s.target))
+      throw new Problem(409,'TERMINAL_GONE')
+    getOperator(engine,s.target.runId)
+    s.connection.preview()
+    s.pty.resize(b.cols,b.rows)
+    if(s.conversationRef&&s.workflowContinuity){
+      const saved=workflowHistory.get(s.conversationRef)
+      if(saved&&saved.expires>Date.now())saved.identity=hashBody([s.workflowContinuity,b.owner])
+    }
+    s.cols=b.cols
+    s.rows=b.rows
+    s.parked=undefined
+    s.owner=b.owner
+    s.last=Date.now()
+    return describe(s)
+  })
+  app.post('/api/studio/reconnect',async req=>{
+    pc(req)
+    const b=start.extend({lease:id}).parse(req.body)
+    const s=[...pool.values()].find(t=>t.parked?.lease===b.lease&&t.role===b.role)
+    if(!s?.parked||s.target||s.parked.expires<=Date.now()||s.stop.signal.aborted||s.state!=='running')
+      throw new Problem(409,'TERMINAL_GONE')
+    if([...pool.values()].some(t=>!t.target&&t.owner===b.owner&&t.role===b.role))throw new Problem(409,'TTY_IN_USE')
+    s.parked=undefined
+    s.owner=b.owner
+    s.last=Date.now()
+    return describe(s)
+  })
   app.post('/api/studio/start', async (req) => {
     pc(req)
     const b = start.parse(req.body)
+    if(b.conversation&&(!engine||b.role!=='test'||b.conversation.mode==='carry'))throw new Problem(403,'STUDIO_PC_ONLY')
+    const ref=b.conversation?.mode==='resume'?b.conversation.ref:b.conversation?randomUUID():undefined
+    if(ref&&[...pool.values()].some(s=>s.conversationRef===ref&&live(s)))throw new Problem(409,'PROVIDER_BUSY')
     const old = [...pool.values()].find((s) => !s.target && s.owner === b.owner && s.role === b.role)
+    if(old&&b.conversation)throw new Problem(409,'PROVIDER_BUSY')
     if (old) return describe(old)
     if (pool.size >= 8) throw new Problem(409, 'TERMINAL_LIMIT')
     const s: Entry = {
       ...b,
+      conversationRef:ref,
       id: randomUUID(),
       state: 'starting',
       last: Date.now(),
@@ -287,10 +510,14 @@ export function registerStudio(
     pc(req)
     if (!engine) throw new Problem(403, 'LIVE_CONTROL_DENIED')
     const b = attach.parse(req.body)
+    if(b.ticket&&b.conversation?.mode!=='resume')throw new Problem(409,'CLAUDE_RESUME_CHANGED')
+    const ref=b.conversation&&b.conversation.mode!=='new'?b.conversation.ref:b.conversation?randomUUID():undefined
+    if(ref&&[...pool.values()].some(s=>s.conversationRef===ref&&live(s)))throw new Problem(409,'PROVIDER_BUSY')
     const existing = [...pool.values()].find(
       (s) => s.owner === b.owner && s.target?.call === b.target.call && live(s),
     )
     if (existing) {
+      if(b.conversation)throw new Problem(409,'TTY_IN_USE')
       getOperator(engine, b.target.runId)
       if (
         existing.stop.signal.aborted ||
@@ -304,6 +531,7 @@ export function registerStudio(
     if (pool.size >= 8) throw new Problem(409, 'TERMINAL_LIMIT')
     const s: Entry = {
       ...b,
+      conversationRef:ref,
       id: randomUUID(),
       role: 'code',
       last: Date.now(),
@@ -392,10 +620,22 @@ export function registerStudio(
     if (!s.pty || s.state !== 'running' || s.stop.signal.aborted) throw new Problem(409, 'TERMINAL_CLOSED')
     if (b.sequence === s.input) return { sequence: s.input }
     if (b.sequence !== s.input + 1) throw new Problem(409, 'TERMINAL_STALE')
-    s.pty.write(Buffer.from(b.data, 'utf8'))
-    if (s.placed && b.data === '\r') s.submitted = true
-    s.input = b.sequence
-    return { sequence: s.input }
+    const write=()=>{
+      if (!s.pty || s.state !== 'running' || s.stop.signal.aborted || get(b)!==s || b.sequence!==s.input+1)
+        throw new Problem(409,'TERMINAL_STALE')
+      s.pty.write(Buffer.from(b.data, 'utf8'))
+      s.input=b.sequence
+    }
+    if (s.placed && !s.submitted && b.data === '\r') {
+      const c=linked(s)
+      await backend.spec(s.role,c)
+      if(!c.submit)throw new Problem(409,'TTY_TASK_REQUIRED')
+      await c.submit(()=>{linked(s);write()})
+      s.submitted = true
+      const history=s.target&&s.conversationRef&&workflowHistory.get(s.conversationRef)
+      if(history)history.submitted=true
+    } else write()
+    return { sequence: s.input, placed:s.placed, submitted:s.submitted }
   })
   app.post('/api/studio/resize', async (req) => {
     pc(req)

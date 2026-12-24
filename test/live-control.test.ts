@@ -165,7 +165,8 @@ test('PC canvas pauses at the next model, dispatches a note once, and retains on
   const key = randomUUID()
   const pause = { action: 'pause', revision: initial.revision }
   const held = await post(pause, 200, key)
-  assert.ok(held.paused)
+  assert.equal(held.pausing,true)
+  assert.equal(held.paused,false)
   assert.deepEqual(await post(pause, 200, key), held)
   assert.equal(
     (await post({ action: 'resume', revision: initial.revision }, 409)).error,

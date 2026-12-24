@@ -16,7 +16,7 @@ export const features = Object.freeze({
 export function supported(name: string) {
   if (['personal_bots', 'bot_automations'].includes(name)) return features.bots
   if (name === 'mobile_remote') return features.remote
-  if (name === 'skill_management' || name === 'openai_direct') return features.skills
+  if (name === 'skill_management' || name.endsWith('_direct')) return features.skills
   if (['canvas', 'flow_versions', 'typed_ports'].includes(name)) return features.canvas
   if (
     [
@@ -40,6 +40,9 @@ export function supported(name: string) {
 }
 export const isolation = Object.freeze({
   default: 'independent_selected_files',
+  // Only host Git can borrow objects, never the candidate or a child agent.
+  borrowObjects: process.env.DAYDREAM_BORROW_OBJECTS === '1' && process.env.DAYDREAM_PRIVATE_WORKTREE === '1',
+  privateWorktree: process.env.DAYDREAM_PRIVATE_WORKTREE === '1',
   worktree: false,
   reason: 'SHARED_GIT_MUTABLE',
 })

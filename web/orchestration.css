@@ -409,6 +409,8 @@
 }
 .orch-hint,
 .orch-controls {
+  max-height: 48vh;
+  overflow: auto;
   padding: 10px var(--orch-space);
   border-top: 1px solid var(--line);
   background: var(--field);
@@ -416,6 +418,23 @@
 .orch-note {
   margin-top: 5px;
 }
+.orch-metrics, .orch-consult small {
+  display: block;
+  line-height: 1.45;
+  font-size: 11.5px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.orch-consult { margin: 7px 0; font-size: 12px; }
+.orch-meter { font-size:12px; margin:7px 0; }
+.orch-meter summary { cursor:pointer; }
+.orch-meter p { margin:6px 0; line-height:1.45; }
+.orch-meter input { min-width:0; flex:1; }
+.orch-consult summary { cursor: pointer; font-weight: 600; }
+.orch-consult :is(select, textarea, label) {
+  width:100%; min-width:0; display:block; font-size:12px; margin:6px 0;
+}
+.orch-consult p { max-height:100px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 .orch-controls > .orch-action:first-child button {
   flex: 1 0 auto;
 }

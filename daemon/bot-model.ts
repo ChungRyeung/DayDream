@@ -86,9 +86,16 @@ export async function askBot(
     const result = await withLocalInference(() => (engine.model ? engine.model(req) : dispatch(profile, req)))
     guard()
     ensure(!result.edits.length, 'BOT_TEXT_ONLY')
+    const guide=result.question && task==='bot-chat' ? result.botGuidance : undefined
+    const options=guide?.options.map(o=>({
+      answer:text(256).parse(o.answer), impact:text(384).parse(o.impact),
+    }))??[]
+    ensure(options.length<=4 && new Set(options.map(o=>o.answer)).size===options.length,'BOT_INVALID_PROPOSAL')
     return {
       summary: result.summary ? text(8192).parse(result.summary) : '',
       question: result.question ? text(1024).parse(result.question) : undefined,
+      choices:options.map(o=>o.answer),
+      guidance:guide && {blocked:text(512).parse(guide.blocked),impacts:options.map(o=>o.impact)},
     }
   } finally {
     if (local) engine.localSlots.delete(local)

@@ -2,11 +2,21 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { matches, permitted, pairingToken, payload, notificationChanges, notices } from '../mobile/state.js'
+import { matches, permitted, pairingToken, payload, notificationChanges, notificationView, notices } from '../mobile/state.js'
 import * as ui from '../mobile/view.js'
 
 const asset = (file) => readFileSync(new URL('../mobile/' + file, import.meta.url), 'utf8')
 const origin = 'https://phone.test'
+test('combined inbox deduplicates linked runs while bot totals stay intact', () => {
+  const s={runs:[r],bots:[{id:'agent',name:'Crew',pending:1,inboxPending:0,active:0}]}
+  assert.doesNotMatch(ui.home(s),/data-bot="agent"/)
+  assert.match(ui.bots(s),/1건 응답 필요/)
+  assert.equal(notificationView(s).bots[0].pending,0)
+  s.bots[0].pending=2
+  s.bots[0].inboxPending=1
+  assert.match(ui.home(s),/1건 응답 필요/)
+  assert.match(ui.bots(s),/2건 응답 필요/)
+})
 const attack = '<script>alert("private")</script>'
 const patch = 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -5,1 +7,1 @@\n-old\n+' + attack + '\n'
 const r = {
@@ -57,6 +67,16 @@ const flow = {
 }
 const current = { runs: [r], flows: [flow], cursor: 'global' }
 const state = { snapshot: current, session: {}, online: true, runId: r.id, detail: r, flow }
+test('required hook decisions stay on PC even if stale tool permissions were supplied',()=>{
+  const hook={...r,state:'waiting_hook_approval',tool:{sensitive:false},
+    canDisable:false,canTrust:false,allowedActions:['cancel','hook_decision','decide','approve']}
+  const s={...state,detail:hook,snapshot:{...current,runs:[hook]}}
+  assert.match(ui.detail(hook),/필수 훅/)
+  assert.match(ui.actions(hook),/data-act="cancel"/)
+  assert.doesNotMatch(ui.actions(hook),/hook_decision|decide|approve|allow_once|disable|trust/)
+  assert.ok(permitted(s,'cancel'))
+  for(const action of ['hook_decision','decide','approve'])assert.equal(permitted(s,action),false)
+})
 
 test('mobile QR is scoped to the paired origin and removed before JavaScript modules load', () => {
   const token = '4'.repeat(43),
@@ -295,8 +315,9 @@ test('service worker precaches a fixed credential-free shell and leaves all API 
 })
 
 test('V90 · completion waits for the actual post-test; interrupted and failed receipts need attention', () => {
-  const snap = (postTest) => ({ runs: [{ id: 'r-1', state: 'applied', postTest }] })
+  const snap = (postTest) => notificationView({ runs: [{ ...r, id: 'r-1', state: 'applied', needsResponse: false, postTest }] })
   const checking = snap('running')
+  assert.doesNotMatch(JSON.stringify(checking), /private|patch|title|project/)
   assert.deepEqual(notificationChanges({ runs: [] }, checking), [])
   for (const state of ['failed', 'unverified', 'interrupted']) {
     const current = snap(state)

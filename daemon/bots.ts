@@ -28,6 +28,7 @@ import {
   saveItem,
   iso,
   itemState,
+  visibleItem,quietReport,
   projectRoot,
   projectPin,
   newItem,
@@ -39,6 +40,7 @@ import {
   positive,
   type Rule,
   type Item,
+  reopenQuestion,
   type Bot,
 } from './bot-state.ts'
 
@@ -70,9 +72,14 @@ const task = z.strictObject({
   askModel: z.boolean().optional(),
   question: text(1024).optional(),
   choices: z.array(text(256)).max(8).optional(),
+  guidance:z.strictObject({blocked:text(512),impacts:z.array(text(256)).max(8)}).optional(),
   ruleId: id.optional(),
 })
 const target = z.strictObject({ itemId: id, version: positive })
+const memoryDraft = z.strictObject({filesVersion:positive,memory:botMemory})
+const acceptMemory = target.extend({
+  merge:memoryDraft.extend({digest:z.string().length(64),approved:z.literal(true)}).optional(),
+})
 const ok = { ok: true }
 const visible = (b: Bot) => b.shared && !b.localOnly && isAllowedLocalModel(b.provider, b.model)
 function visibleRule(s: Store, b: Bot, r?: Rule) {
@@ -91,7 +98,7 @@ const publicRule = (r: Rule, b: Bot) => ({
   version: r.version,
   name: r.name,
   enabled: r.enabled,
-  nextAt: r.enabled && !b.paused ? iso(r.nextAt) : undefined,
+  nextAt: r.enabled && !b.paused && r.config.eventType!=='bitbucket_pr' ? iso(r.nextAt) : undefined,
 })
 function reset(r: Rule, at: number) {
   r.start = at
@@ -101,17 +108,22 @@ function reset(r: Rule, at: number) {
 }
 export class BotService extends BotQueue {
   prune = () => {}
-  private get sharedRuns() {
-    return this.store.find<{ runs: Record<string, unknown> }>('remote', 'access')?.runs ?? {}
-  }
-  private viewItem(i: Item, mobile = false) {
+  runVisible = (_id:string) => false
+  private viewItem(i: Item, mobile = false, shared = false) {
     const s = this.store
-    const runId = i.runId && (!mobile || this.sharedRuns[i.runId]) ? i.runId : undefined
+    const runId = i.runId && (!mobile || shared) ? i.runId : undefined
+    const run = runId ? s.get(runId) : undefined
     // Sharing a bot grants access to its own items, not to the state of
     // a linked run. Do not leak changes through counts or the mobile cursor.
     const status = i.runId && !runId ? 'waiting' : itemState(s, i)
     const { id, title, text, criteria, createdAt, version, ruleId, answer, response, question, reason } = i
     const safe = (value: string) => (mobile ? label(value) : value)
+    // Never move the recommendation badge to a different alternative by
+    // dropping one row. Suppress all generated options if any are private.
+    const guide = question?.guidance
+    const hideGuide = mobile && question && guide &&
+      [question.text,guide.blocked,...question.choices,...guide.impacts].some(v=>
+        safe(v)!==v || /(?:^|[\s(])(?:\/[^/\s]|~\/)|[\w.-]+@[\w.-]+\.\w+/.test(v))
     return {
       id,
       title: safe(title),
@@ -124,18 +136,25 @@ export class BotService extends BotQueue {
       ruleId,
       answer: answer && safe(answer),
       response: response && safe(response),
-      state: runId ? s.get(runId).state : undefined,
+      state: run?.state,
       reason: mobile ? undefined : reason,
       question: question && {
         choiceOnly: !!question.node && !!question.choices.length,
-        text: safe(question.text),
-        choices: question.choices.map(safe),
+        pcOnly:hideGuide ? true : undefined,
+        text: hideGuide ? 'PC에서 질문 원문과 선택지를 확인하세요.' : safe(question.text),
+        choices: hideGuide ? [] : question.choices.map(safe),
+        guidance: guide && !hideGuide ? {
+          blocked:safe(guide.blocked),
+          impacts:guide.impacts.map(safe),
+        } : undefined,
         deadline: question.deadline,
         decisionId: question.decisionId,
       },
       ...(!mobile
         ? {
             proposal: i.proposal,
+            filesVersion:i.filesVersion,
+            ...(run?.team ? { activity: { calls: run.team.calls, usage: run.team.usage } } : {}),
             files: i.files,
             source: i.source,
             conversationIds: i.conversationIds,
@@ -144,7 +163,7 @@ export class BotService extends BotQueue {
         : {}),
     }
   }
-  private card(b: Bot, rows = items(this.store, b.id).map((i) => this.viewItem(i))) {
+  private card(b: Bot, rows = items(this.store, b.id).filter(i=>visibleItem(this.store,i)).map((i) => this.viewItem(i))) {
     const { project, sequence, ...head } = b
     return {
       ...head,
@@ -156,13 +175,14 @@ export class BotService extends BotQueue {
   detail(b: Bot) {
     const f = this.files.read(b.id),
       s = this.store
-    const rows = items(s, b.id).map((i) => this.viewItem(i))
+    const rows = items(s, b.id).filter(i=>visibleItem(s,i)).map((i) => this.viewItem(i))
     const list = rules(s, b.id).map((r) => ({
       ...publicRule(r, b),
       botId: r.botId,
       config: r.config,
       localOnly: r.localOnly,
       today: r.day === day(r.config, Date.now()) ? r.count : 0,
+      todayCalls: r.day === day(r.config,Date.now()) ? r.reservedCalls??0 : 0,
       reason: r.reason,
       logs: r.logs.map(({ launchKey, ...e }) => {
         const run = e.runId ? s.get(e.runId) : undefined
@@ -180,10 +200,16 @@ export class BotService extends BotQueue {
                     ? 'unknown'
                     : 'failed'
         }
+        const roleMs = Object.values(run?.team?.roles??{}).reduce((sum,role)=>sum+
+          (role.sourceAttempt?0:role.elapsedMs??0),0)
         return {
           ...e,
           status,
-          reason: e.reason ?? run?.reason,
+          calls:run?.team?.calls,
+          usage:run?.team?.usage,
+          roleMs,
+          estimatedWon:e.wonPerHour!==undefined && roleMs>0?e.wonPerHour*roleMs/3600000:undefined,
+          reason: run&&quietReport(run)?'새 발견 없음 · 실행 이력만 보관':e.reason ?? run?.reason,
           state: run?.state,
           replayable:
             !!e.event &&
@@ -196,6 +222,7 @@ export class BotService extends BotQueue {
     }))
     return {
       ...this.card(b, rows),
+      resourceLimits:this.resourceLimits(),
       role: f.role,
       memory: f.memory,
       skills: f.skills,
@@ -215,7 +242,12 @@ export class BotService extends BotQueue {
     const list = available.map((r) => ({ ...publicRule(r, b), name: label(r.name) }))
     const rows = items(s, key)
       .filter((i) => !i.private && (!i.ruleId || available.some((r) => r.id === i.ruleId)))
-      .map((i) => this.viewItem(i, true))
+      // An unshared launch retains the same neutral bot row regardless
+      // of its outcome. Do not even consult quietReport for that run.
+      .flatMap(i => {
+        const shared=!!i.runId&&this.runVisible(i.runId)
+        return shared&&!visibleItem(s,i)?[]:[this.viewItem(i,true,shared)]
+      })
     const { id, name, slug, paused, pending, active } = this.card(b, rows)
     return {
       id,
@@ -239,7 +271,7 @@ export class BotService extends BotQueue {
       .filter(visible)
       .map((b) => {
         const { items, rules, ...head } = this.mobileDetail(b.id)
-        return head
+        return {...head,linkedAttention:items.flatMap(i=>i.status==='needs_response'&&!i.question&&i.runId?[i.runId]:[])}
       })
   }
   mobileReceipt(ref: string) {
@@ -360,7 +392,7 @@ export class BotService extends BotQueue {
     for (const i of items(this.store, b.id)) {
       const q = i.question
       if (q?.device) {
-        i.question = { text: q.text, choices: q.choices, node: q.node }
+        i.question = reopenQuestion(q)
         i.answer = undefined
         saveItem(this.store, i)
       }
@@ -437,6 +469,7 @@ export class BotService extends BotQueue {
     assertBot(s, key, i.generation, i.ruleId, i.ruleVersion)
     ensure(q && i.status === 'needs_response', 'BOT_QUESTION_CLOSED')
     if ('answer' in input) {
+      if(device && this.viewItem(i,true).question?.pcOnly)ensure(false,'REMOTE_DENIED',403)
       ensure(!q.decisionId, 'BOT_ANSWER_PENDING')
       if (q.node && q.choices.length) ensure(q.choices.includes(input.answer), 'INVALID_ANSWER', 400)
       q.decisionId = randomUUID()
@@ -445,7 +478,7 @@ export class BotService extends BotQueue {
       i.answer = input.answer
     } else {
       ensure(q.decisionId === input.decisionId && Date.parse(q.deadline!) > Date.now(), 'BOT_ANSWER_FINAL')
-      i.question = { text: q.text, choices: q.choices, node: q.node }
+      i.question = reopenQuestion(q)
       i.answer = undefined
     }
     saveItem(s, i)
@@ -529,6 +562,7 @@ export class BotService extends BotQueue {
       x = task.parse(raw)
     ensure(!x.askModel || (!x.ruleId && !x.question), 'INVALID_BOT_TASK', 400)
     ensure(!x.choices?.length || !!x.question, 'QUESTION_REQUIRED', 400)
+    ensure(!x.guidance||(!!x.question&&x.guidance.impacts.length===(x.choices?.length??0)),'INVALID_BOT_GUIDANCE',400)
     const r = x.ruleId ? rule(s, x.ruleId) : undefined
     assertBot(s, key, b.generation, r?.id, r?.version)
     ensure(!r || (!['event', 'memory'].includes(r.config.kind) && !r.waiting), 'BOT_RULE_UNAVAILABLE')
@@ -542,7 +576,7 @@ export class BotService extends BotQueue {
       ruleId: r?.id,
       ruleVersion: r?.version,
       status: x.question ? 'needs_response' : x.askModel || r ? 'running' : 'waiting',
-      question: x.question ? { text: x.question, choices: x.choices ?? [] } : undefined,
+      question: x.question ? { text: x.question, choices: x.choices ?? [],guidance:x.guidance } : undefined,
     })
     if (r) {
       if (x.question) {
@@ -554,9 +588,18 @@ export class BotService extends BotQueue {
     this.files.appendLog(key, x.title + ' · ' + x.text)
     saveItem(s, i, !i.pending && !x.question)
   }
+  private previewMemory(key:string,raw:unknown) {
+    const x=target.extend({filesVersion:positive,memory:botMemory.optional()}).parse(raw)
+    const i=item(this.store,key,x.itemId)
+    current(i,x.version)
+    ensure(i.type==='memory' && i.status==='needs_response' && i.proposal && i.filesVersion,'BOT_PROPOSAL_REQUIRED')
+    const compare=this.files.compareMemory(key,i.filesVersion,x.filesVersion,x.memory)
+    return {...compare,digest:hashBody([key,i.id,i.version,i.filesVersion,i.proposal,
+      i.conversationIds,i.proposalThroughSeq,x.filesVersion,compare.base,compare.current,x.memory])}
+  }
   private finishItem(key: string, raw: unknown, accept: boolean) {
     const s = this.store,
-      x = target.parse(raw),
+      x = accept ? acceptMemory.parse(raw) : {...target.parse(raw),merge:undefined},
       i = item(s, key, x.itemId)
     current(i, x.version)
     ensure(
@@ -565,15 +608,23 @@ export class BotService extends BotQueue {
     )
     if (accept) {
       ensure(i.proposal && i.filesVersion, 'BOT_PROPOSAL_REQUIRED')
-      this.files.edit(key, i.filesVersion, {
-        memory: i.proposal,
+      const merge=x.merge
+      if (merge) {
+        const preview=this.previewMemory(key,{itemId:i.id,version:i.version,filesVersion:merge.filesVersion,memory:merge.memory})
+        ensure(preview.digest===merge.digest,'BOT_FILES_STALE')
+      } else ensure(i.reason!=='BOT_FILES_STALE','BOT_FILES_STALE')
+      this.files.edit(key, merge?.filesVersion ?? i.filesVersion, {
+        memory: merge?.memory ?? i.proposal,
         source: i.text,
         conversationIds: i.conversationIds,
-        reason: 'PC 검토 후 기억 반영',
+        reason: merge ? 'PC 재승인 · 제안 기준 v'+i.filesVersion+' · 병합 기준 v'+merge.filesVersion+' · '+i.id :
+          'PC 검토 후 기억 반영',
       })
     }
     if (i.ruleId) {
       const r = rule(s, i.ruleId)
+      if (i.type==='memory' && i.proposalThroughSeq && r.config.kind==='memory')
+        r.memorySeq=Math.max(r.memorySeq??0,i.proposalThroughSeq)
       if (r.waiting === i.id) r.waiting = undefined
       for (const e of r.logs)
         if (e.itemId === i.id && e.status === 'needs_response') e.status = accept ? 'success' : 'skipped'
@@ -625,6 +676,7 @@ export class BotService extends BotQueue {
         start: at,
         day: today,
         count: prior?.day === today ? prior.count : 0,
+        reservedCalls:prior?.day===today ? prior.reservedCalls??0 : 0,
         nextAt: nextAt(x.config, at),
         enabled: true,
         version: (prior?.version ?? 0) + 1,
@@ -652,7 +704,10 @@ export class BotService extends BotQueue {
         'BOT_EVENT_NOT_REPLAYABLE',
       )
       queue(s, b, r, 'replay', Date.now(), { event: e.event, replayOf: e.id })
-    } else queue(s, b, r, 'manual', Date.now())
+    } else {
+      ensure(r.config.eventType!=='bitbucket_pr','BOT_WEBHOOK_ONLY')
+      queue(s, b, r, 'manual', Date.now())
+    }
   }
   register(app: FastifyInstance) {
     const s = this.store
@@ -690,6 +745,7 @@ export class BotService extends BotQueue {
     for (const action of ['reply', 'retract'] as const) pc(action, (k, x) => this.answer(k, action, x))
     pc('items', (k, x) => this.addItem(k, x))
     pc('complete', (k, x) => this.finishItem(k, x, false))
+    app.post('/api/bots/:id/memory/preview',async req=>this.previewMemory(param(req),req.body))
     pc('memory/accept', (k, x) => this.finishItem(k, x, true))
     pc('memory/undo', (k, raw) => {
       const x = z.strictObject({ filesVersion: positive, targetVersion: positive }).parse(raw)

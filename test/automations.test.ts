@@ -7,7 +7,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { Engine } from '../daemon/engine.ts'
 import { createServer } from '../daemon/server.ts'
 import { Store } from '../daemon/store.ts'
-import { AutomationQueue, assertAutomationActive, nextCron } from '../daemon/automations.ts'
+import { AutomationQueue, assertAutomationActive, nextCron, roleAuthority } from '../daemon/automations.ts'
 import { template, makeNode } from '../web/graph.js'
 import { active } from '../shared/contracts.ts'
 
@@ -235,6 +235,19 @@ test('an enabled timer stays on the reviewed graph version, coalesces sleep and 
   await f.tick(wake)
   assert.equal(f.store().list().length, 1)
 })
+test('scheduled bot and automation pins retain local route limits and paths across source length changes',async t=>{
+  const f=await fixture(t)
+  const preview=await f.prepare(file)
+  const role=preview.plan.roles[0]
+  const base={model:role.model,mode:'initial',context:8192,outputLimit:4096}
+  const shape=(bytes:number,lines:number,overrides={},path='x.mjs')=>roleAuthority({...role,
+    localBounds:{...base,...overrides,files:[{path,bytes,lines,ranges:[{from:1,to:lines}]}]}})
+  const approved=shape(17,1)
+  assert.deepEqual(approved,shape(100,5))
+  for(const change of [{context:4096},{outputLimit:2048},{model:'changed'}])
+    assert.notDeepEqual(approved,shape(17,1,change))
+  assert.notDeepEqual(approved,shape(17,1,{},'different.mjs'))
+})
 test('file trigger checks selected bytes only, avoids replay and pauses on secret material', async (t) => {
   const f = await fixture(t)
   const rule = await f.enable(file)
@@ -243,7 +256,7 @@ test('file trigger checks selected bytes only, avoids replay and pauses on secre
   await f.tick(due)
   assert.equal((await f.latest()).logs[0].reason, 'AUTOMATION_UNCHANGED')
   assert.equal(f.calls.length, 0)
-  await f.change('export const x=3\n')
+  await f.change('export const x=300\n// changed size and line count\n')
   await f.tick(due + 10_000)
   const r = await f.done((await f.latest()).logs[0].runId)
   assert.equal(r.state, 'report_ready')

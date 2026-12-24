@@ -48,20 +48,34 @@ test('PWA activation retires earlier DayDream and legacy shell caches only', asy
   const handlers = {},
     removed = []
   const previous = 'daydream-mobile-' + pkg.version
-  const current = previous + '-mark2'
+  const legacy = previous + '-mark2'
+  let current
   runInNewContext(read('mobile/sw.js'), {
-    self: { clients: { claim: async () => {} }, addEventListener: (kind, fn) => (handlers[kind] = fn) },
+    self: {
+      clients: { claim: async () => {} },
+      addEventListener: (kind, fn) => (handlers[kind] = fn),
+      skipWaiting: async () => {},
+    },
+    Request: class {},
     caches: {
-      keys: async () => [current, 'other-site', 'agent-canvas-mobile-0.9.6', previous],
+      open: async (key) => {
+        current = key
+        return { addAll: async () => {} }
+      },
+      keys: async () => [current, 'other-site', 'agent-canvas-mobile-0.9.6', previous, legacy],
       delete: async (k) => removed.push(k),
     },
   })
   let ready
+  handlers.install({ waitUntil: (p) => { ready = p } })
+  await ready
+  assert.ok(current.startsWith(previous + '-'))
+  assert.notEqual(current, legacy)
   handlers.activate({
     waitUntil: (p) => {
       ready = p
     },
   })
   await ready
-  assert.deepEqual(removed, ['agent-canvas-mobile-0.9.6', previous])
+  assert.deepEqual(removed, ['agent-canvas-mobile-0.9.6', previous, legacy])
 })

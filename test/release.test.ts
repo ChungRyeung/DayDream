@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { backup } from 'node:sqlite'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -22,6 +23,33 @@ async function fixture(t: TestContext) {
   await fs.writeFile(source, original)
   return { home, project, out, source }
 }
+
+test('source export checks runtime imports, lazy features and styles before writing the destination', async (t) => {
+  const { out } = await fixture(t)
+  const root = join(import.meta.dirname, '..')
+  const stage = join(out, 'source')
+  const pack = (cwd: string, output: string) => spawnSync(
+    process.execPath, ['tools/release.mjs', '--source', output],
+    { cwd, windowsHide: true, encoding: 'utf8', timeout: 15000 },
+  )
+  const result = pack(root, stage)
+  assert.equal(result.status, 0, result.stderr)
+  const manifest = join(stage, 'tools', 'release-files.json')
+  const names: string[] = JSON.parse(await fs.readFile(manifest, 'utf8'))
+  assert.deepEqual((await fs.readdir(stage)).sort(), [...new Set(names.map(n => n.split('/')[0]))].sort())
+  for (const [i, missing] of ['daemon/private-worktree.ts', 'cli/project-registration.ts', 'web/split.css'].entries()) {
+    assert.ok(names.includes(missing))
+    const destination = join(out, 'invalid-' + i)
+    // Leave the file physically present. An omitted export must fail even
+    // when development imports could resolve against the working tree.
+    await fs.writeFile(manifest, JSON.stringify(names.filter(n => n !== missing)))
+    const refused = pack(stage, destination)
+    assert.notEqual(refused.status, 0)
+    assert.match(refused.stderr, /Missing dependency in/)
+    assert.ok(refused.stderr.includes(missing.split('/').at(-1)!), refused.stderr)
+    await assert.rejects(fs.access(destination), { code: 'ENOENT' })
+  }
+})
 
 test('V38 · SQLite FULL rolls back claim, partial proposal and event together; no retry on restart', async (t) => {
   const { home, project, source } = await fixture(t)
@@ -250,4 +278,29 @@ test('V38 · virtual 8h provider wait then 24h pause expires at the boundary, no
   assert.equal(expired.receiptId, undefined)
   assert.equal(calls, 1)
   assert.equal(await fs.readFile(join(f.dir, 'total.mjs'), 'utf8'), original)
+})
+
+test('origin changes at slot close quarantine only that run after publication', async (t) => {
+  const { store, engine, api, dir, files, close } = await mobileFixture()
+  t.after(close)
+  const advance = store.advance.bind(store)
+  t.mock.method(store, 'advance', (...args: Parameters<Store['advance']>) => {
+    const row = advance(...args)
+    if (row.state === 'proposal_ready') {
+      const stamp = store.read<Record<string, unknown>>('origin-stamp', row.id)
+      store.save('origin-stamp', row.id, { ...stamp, identity: 'previous-directory' })
+    }
+    return row
+  })
+  const selection = { dir, files, tests: [], base: 'current' }
+  const { id } = await api('runs', { ...selection, recipe: 'single', goal: '배송비 점검',
+    scope: 'proposal_only', allowSend: true, expectedHash: (await api('preview', selection)).baseHash })
+  await engine.slots.get(id)?.done
+  const held = store.get(id)
+  assert.equal(held.state, 'failed')
+  assert.equal(held.reason, 'REPO_TAMPERED')
+  assert.equal(held.failurePhase, 'complete')
+  assert.equal(held.receiptId, undefined)
+  assert.equal(engine.stopped, false)
+  assert.equal(await fs.readFile(join(dir, 'total.mjs'), 'utf8'), original)
 })

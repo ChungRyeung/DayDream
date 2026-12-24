@@ -11,6 +11,7 @@ import {
 import { providers, filename } from './ui.js'
 
 export const kindsKO = {
+  Merge:'결과 병합',
   Input: '요청',
   Workspace: '작업 폴더',
   Agent: '에이전트',
@@ -24,6 +25,7 @@ export const kindsKO = {
 }
 export const rolesKO = { plan: '계획', code: '구현', test: '테스트', review: '리뷰' }
 export const symbols = {
+  Merge:'layers',
   Input: 'chat',
   Workspace: 'folder',
   Agent: 'spark',
@@ -58,8 +60,17 @@ export const find = (g, id) => g.nodes.find((n) => n.id === id)
 export const ofKind = (g, k) => g.nodes.find((x) => x.kind === k)
 export const nodeId = (ref) => ref.split('.')[0]
 export const title = (n) => n?.label || n?.id || '노드'
-export const isLocal = (provider) => ['ollama', 'lmstudio'].includes(provider)
+export const isLocal = (provider) => ['ollama', 'lmstudio','isolated'].includes(provider)
 export const copy = (x) => structuredClone(x)
+export function unbindDefault(g, node) {
+  const {autoTargets} = node.config
+  if (!autoTargets) return removeNode(g, node.id)
+  // A manually placed settings version can also be a project/recipe default.
+  // Remove only the additional wires made by the default binding.
+  g.edges = g.edges.filter(w => w.from !== node.id + '.settings' || !autoTargets.includes(nodeId(w.to)))
+  delete node.config.autoDefault
+  delete node.config.autoTargets
+}
 // Bindings are project-scoped. Editing a directory must not select an unrelated
 // project skill or hook that happens to have the same name on the next plan.
 // The caller commits the graph and the cleared bindings as one undo operation.
@@ -67,9 +78,20 @@ export function changeWorkspace(g, workspace, dir) {
   const previous = workspace.config.dir
   workspace.config.dir = dir
   if (previous === dir || !previous) return false
+  for(const prev of g.nodes.filter(n=>n.kind==='Settings'&&n.config.autoDefault))unbindDefault(g,prev)
   let removed = false
+  for(const k of ['create','remove','moves']){
+    if(workspace.config[k]?.length)removed=true
+    delete workspace.config[k]
+  }
   for (const node of g.nodes) {
     if (!['Agent', 'Settings'].includes(node.kind)) continue
+    if(node.kind==='Settings')delete node.config.settingPin
+    if(node.kind==='Agent'&&node.config.modelMode==='inherit'){
+      delete node.config.modelMode
+      delete node.config.model
+      for(const key of ['effort','localSteps','localCheck','localDetail'])delete node.config[key]
+    }
     for (const key of ['skills', 'hooks', 'memoryIds']) {
       if (node.config[key]?.length) {
         node.config[key] = []
@@ -87,6 +109,8 @@ export function subtitle({ kind, config: c }) {
       return filename(c.dir) || '폴더를 지정하세요'
     case 'Agent':
       return [providers[c.provider], c.model].filter(Boolean).join(' · ')
+    case 'Merge':
+      return '요청 · 답변 · 계획 · 검토 의견'
     case 'Condition':
       return [opKO[c.op], c.value].filter(Boolean).join(' · ')
     case 'Retry':
@@ -207,7 +231,8 @@ export function arrange(g) {
     levels = []
   while (pending.size) {
     const layer = g.nodes.filter(
-      (n) => pending.has(n.id) && !g.edges.some((l) => nodeId(l.to) === n.id && pending.has(nodeId(l.from))),
+      (n) => pending.has(n.id) && !g.edges.some((l) => nodeId(l.to) === n.id &&
+        !(n.kind==='Retry'&&l.to.endsWith('.when')) && pending.has(nodeId(l.from))),
     )
     if (!layer.length) layer.push(...g.nodes.filter((n) => pending.has(n.id)))
     for (const n of layer) pending.delete(n.id)
@@ -245,12 +270,14 @@ export function insert(g, kind, point, origin) {
       Retry: 'retry',
       Human: 'human',
       Settings: 'settings',
+      Merge:'merge',
     }[kind]
   const id = unique(g, seed)
   const agents = g.nodes.filter((n) => n.kind === 'Agent')
   const useLocal = g.localOnly || (agents.length > 0 && agents.every((n) => isLocal(n.config.provider)))
+  const hasLocalDefault = g.nodes.some(n=>n.kind==='Settings'&&n.config.autoDefault&&n.config.modelDefault?.startsWith('ollama='))
   const config =
-    kind === 'Agent' && useLocal ? { role: 'code', provider: 'ollama', model: defaultOllamaModel } : {}
+    kind === 'Agent' && useLocal ? { role: 'code', provider: 'ollama', ...(hasLocalDefault?{}:{model:defaultOllamaModel}) } : {}
   const n = origin
     ? { ...copy(origin), id, label: title(origin).slice(0, 114) + ' 복사' }
     : makeNode(kind, id, 0, 0, config)
@@ -268,6 +295,8 @@ export function removeNode(g, id) {
   if (n?.kind === 'Workspace' && g.nodes.filter((x) => x.kind === 'Workspace').length === 1)
     changeWorkspace(g, n, '')
   g.nodes = g.nodes.filter((n) => n.id !== id)
+  for (const node of g.nodes) if (node.config.autoTargets)
+    node.config.autoTargets = node.config.autoTargets.filter(target => target !== id)
   g.edges = g.edges.filter((l) => nodeId(l.from) !== id && nodeId(l.to) !== id)
 }
 export function portLabel(g, ref, side) {
@@ -285,12 +314,17 @@ export function connect(g, from, to) {
   // A new edge is cyclic iff the target reaches the source without it.
   const visited = new Set([target.node.id])
   for (const id of visited)
-    for (const edge of g.edges) if (nodeId(edge.from) === id) visited.add(nodeId(edge.to))
-  if (visited.has(source.node.id)) throw Error('이 연결은 순환을 만듭니다. 선행 노드로 되돌릴 수 없습니다.')
+    for (const edge of g.edges) if (nodeId(edge.from) === id &&
+      !(edge.to.endsWith('.when')&&find(g,nodeId(edge.to))?.kind==='Retry')) visited.add(nodeId(edge.to))
+  if (visited.has(source.node.id) && !(target.node.kind==='Retry'&&to.endsWith('.when')))
+    throw Error('이 연결은 순환을 만듭니다. 선행 노드로 되돌릴 수 없습니다.')
   g.edges.push({ from, to })
+  if(source.node.config.autoTargets)
+    source.node.config.autoTargets=source.node.config.autoTargets.filter(id=>id!==target.node.id)
 }
 export function changeScope(g, scope, previous) {
   if (g.scope === scope) return
+  delete g.stopAt
   // Reversing a proposal-only toggle must restore the precise review stage,
   // approval wiring and post-test preference. Never promote a manually wired
   // candidate review to a final-file review after the draft has changed.
@@ -331,6 +365,8 @@ export function clearRedGreen(c) {
   delete c.testId
   delete c.assertion
   delete c.expected
+  delete c.testModule
+  delete c.proofRows
 }
 export function switchMode(g, check, mode) {
   const c = check.config
@@ -343,6 +379,10 @@ export function switchMode(g, check, mode) {
     .filter((l) => l.to === check.id + '.patches')
     .map((l) => find(g, nodeId(l.from)))
     .filter(Boolean)
+  if(writers.some(n=>n.config.groupId)){
+    if(mode==='compete')c.requireTest=false
+    return
+  }
   const test =
     mode === 'compete'
       ? writers.find((n) => n.config.role === 'test')

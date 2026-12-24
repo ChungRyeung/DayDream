@@ -86,6 +86,26 @@ test(
     assert.equal(store.keys('dependency-install').length, 1)
   },
 )
+test('P1-10 · offline npm v2 cross-checks legacy links and copies only selected files', win, async (t) => {
+  const { attempt, store, signal } = await fixture(t)
+  const files = sources(2)
+  const v2 = (dependencies: object) => {
+    files[1].content = JSON.stringify({ ...JSON.parse(files[1].content), lockfileVersion: 2, dependencies })
+  }
+  const rates = { version: 'file:vendor/rates' }
+  for (const other of [
+    {},
+    { rates: { version: 'file:elsewhere' } },
+    { rates, other: rates },
+    { rates: { ...rates, requires: { other: '1' } } },
+  ]) {
+    v2(other)
+    assert.throws(() => selectedInstall(files), /DEPENDENCY/)
+  }
+  v2({ rates })
+  const result = await pairedSlot(store, attempt, tests, signal)(files)
+  assert.equal(result?.[0].status, 'passed')
+})
 test('V83 · installer rejects scripts, out-of-root references, registry, stale lock and missing input', async (t) => {
   const { attempt, store, signal } = await fixture(t)
   for (const ref of [
@@ -120,31 +140,66 @@ test('V83 · installer rejects scripts, out-of-root references, registry, stale 
   assert.equal(store.keys('dependency-install').length, 0)
 })
 
+async function approvalFixture(t: TestContext) {
+  const { home, dir, registry, store } = await fixture(t)
+  const original = sources(1)
+  for (const f of original) {
+    const path = join(dir, f.path)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, f.content)
+  }
+  await writeFile(join(dir, 'vendor', 'rates', 'ignored.mjs'), 'unselected')
+  const selection = {
+    base: 'current' as const,
+    dir,
+    tests,
+    files: original.slice(0, -1).map((f) => f.path),
+  }
+  const input = {
+    ...selection,
+    recipe: 'single' as const,
+    goal: 'update local dependency',
+    allowSend: true as const,
+    expectedHash: (await inspectInput(home, selection)).baseHash,
+  }
+  const engine = new Engine(
+    store,
+    home,
+    async () => ({ summary: 'update rates', edits: sources(2).slice(1, -1) }),
+    registry,
+  )
+  return { engine, store, original, input, dir }
+}
+
+test('V83 · offline permission names the lockfile and denial leaves no staged dependency', win, async (t) => {
+  const { engine, store, input, dir } = await approvalFixture(t)
+  try {
+    const run = store.create(randomUUID(), { ...input, scope: 'applicable' })
+    engine.start(run)
+    const slot = engine.slots.get(run.id)!
+    const deadline = Date.now() + 35000
+    while (engine.slots.has(run.id) && !store.get(run.id).tool && Date.now() < deadline) await delay(25)
+    const { tool, stateVersion } = store.get(run.id)
+    assert.ok(tool?.sensitive)
+    assert.match(tool.command[0], /package-lock\.json.*오프라인.*네트워크 차단/)
+    store.tx(() => engine.decide(tool.id, stateVersion, tool.fingerprint, 'deny'))
+    engine.signalDecision(run.id, 'deny')
+    await slot.done
+    assert.equal(store.get(run.id).state, 'review_blocked')
+    assert.equal(store.get(run.id).reason, 'CHECK_DENIED')
+    assert.equal(store.keys('dependency-install').length, 0)
+    await assert.rejects(readdir(join(dir, 'node_modules')), { code: 'ENOENT' })
+  } finally {
+    await engine.stop()
+    engine.close()
+  }
+})
+
 test(
   'V83/P1-10 · proposal stays unverified, PC consent binds installs through post-test, Undo and cleanup',
   win,
   async (t) => {
-    const { home, dir, registry, store } = await fixture(t)
-    const original = sources(1)
-    for (const f of original) {
-      const path = join(dir, f.path)
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, f.content)
-    }
-    await writeFile(join(dir, 'vendor', 'rates', 'ignored.mjs'), 'unselected')
-    const selection = {
-      base: 'current' as const,
-      dir,
-      tests,
-      files: original.slice(0, -1).map((f) => f.path),
-    }
-    const expectedHash = (await inspectInput(home, selection)).baseHash
-    const engine = new Engine(
-      store,
-      home,
-      async () => ({ summary: 'update rates', edits: sources(2).slice(1, -1) }),
-      registry,
-    )
+    const { engine, store, original, input, dir } = await approvalFixture(t)
     const api = createServer(engine, 'owner', () => {})
     const request = async (path: string, body: object) => {
       return await api.inject({
@@ -155,13 +210,6 @@ test(
       })
     }
     try {
-      const input = {
-        ...selection,
-        recipe: 'single' as const,
-        goal: 'update local dependency',
-        allowSend: true as const,
-        expectedHash,
-      }
       const proposal = store.create(randomUUID(), { ...input, scope: 'proposal_only' })
       engine.start(proposal)
       await engine.slots.get(proposal.id)!.done

@@ -83,6 +83,27 @@ test('V52 linked checkout: interruption, busy branch, shared writes and ownershi
   const independent = await snapshot({ ...selection, expectedHash: baseHash, attemptDir, cacheRoot: '' })
   const snapshotMs = Math.round(performance.now() - t0)
   assert.notEqual(await common(independent.candidateDir), shared)
+  // DEV-36b: even with a locked sibling, the opt-in preparation command
+  // touches only a disposable private mirror, never the user's common dir.
+  const scratch = join(root, 'private')
+  await mkdir(scratch)
+  const prepared = await snapshot({ ...selection, expectedHash: baseHash, attemptDir: scratch }, true)
+  assert.ok(prepared.privateWorktree)
+  assert.ok(prepared.privateWorktree.mirrorBytes > 0)
+  assert.equal(prepared.privateWorktree.checkoutBytes, await bytes(prepared.baseDir))
+  assert.notEqual(await common(prepared.candidateDir), shared)
+  assert.equal((await readdir(scratch)).sort().join(), 'a,b')
+  assert.equal(
+    (await git(prepared.candidateDir, 'worktree', 'list', '--porcelain')).split('worktree ').length,
+    2,
+  )
+  assert.equal(await git(prepared.candidateDir, 'remote'), '')
+  assert.equal(await git(prepared.candidateDir, 'rev-list', '--count', 'HEAD'), '1')
+  assert.equal(await readFile(join(busy, 'private.txt'), 'utf8'), 'user edit')
+  assert.deepEqual(await state(), before)
+  t.diagnostic(
+    JSON.stringify({ privatePreparation: prepared.privateWorktree, totalMs: prepared.preparationMs }),
+  )
   const receipt = join(root, 'registration.json')
   await writeFile(receipt, JSON.stringify({ own, head, stage: 'intent' }), { flag: 'wx' })
   const start = performance.now()

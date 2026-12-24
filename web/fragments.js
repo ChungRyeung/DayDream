@@ -8,7 +8,7 @@ const node = (id) =>
   id !== 'synthesis'
 const validName = (value) =>
   typeof value === 'string' && !!value.trim() && value.length <= 80 && !/[\x00-\x1f\x7f]/.test(value)
-export const isMember = (n) => ['Agent', 'Condition', 'Human', 'Settings', 'Retry'].includes(n?.kind)
+export const isMember = (n) => ['Agent', 'Condition', 'Human', 'Settings', 'Retry','Merge'].includes(n?.kind)
 export const validFragments = (pins) =>
   Array.isArray(pins) &&
   pins.length <= 32 &&

@@ -13,6 +13,7 @@ import { launchCanvas } from './flow-plan.ts'
 import { withLocalInference } from './provider-policy.ts'
 import { collectSelection } from './workspace.ts'
 import { checkSlot } from './checks.ts'
+import { runCondition,registeredCondition } from './bot-conditions.ts'
 import {
   bot,
   rule,
@@ -30,6 +31,7 @@ import {
   type Bot,
   type Item,
   type Entry,
+  reopenQuestion,
   type Rule,
 } from './bot-state.ts'
 
@@ -94,6 +96,22 @@ export class BotQueue {
   private stop = new AbortController()
   private work = new Set<Promise<void>>()
   private running = new Set<string>()
+  private owners = new Map<string,string>()
+  private lastRule?:string
+  protected resourceLimits() {
+    const count=(value:string|undefined,fallback:number)=>!value?fallback:/^[1-4]$/.test(value)?Number(value):1
+    const total=count(process.env.DAYDREAM_BOT_PARALLEL,4)
+    return {total,perBot:Math.min(total,count(process.env.DAYDREAM_BOT_PER_BOT,2))}
+  }
+  private room(botId:string) {
+    const {total,perBot}=this.resourceLimits()
+    const active=[...this.owners.values()]
+    for(const key of this.engine.slots.keys()) {
+      const owner=this.store.get(key).input.automation?.botId
+      if(owner)active.push(owner)
+    }
+    return active.length<total && active.filter(id=>id===botId).length<perBot
+  }
   constructor(engine: Engine) {
     this.engine = engine
     const s = (this.store = engine.store)
@@ -160,6 +178,7 @@ export class BotQueue {
       b.localOnly ||
       !r.source ||
       !matchesGithub(r.source, event) ||
+      (r.config.eventType ?? 'issue_comment') !== (event.eventType ?? 'issue_comment') ||
       !(Date.parse(event.at) >= r.start)
     )
       return false
@@ -185,6 +204,7 @@ export class BotQueue {
     const s = this.store
     e.status = status
     e.reason = reason
+    if(e.startedAt)e.elapsedMs=Math.max(0,Date.now()-Date.parse(e.startedAt))
     if (e.itemId && (status === 'skipped' || status === 'failed' || status === 'unknown')) {
       const i = item(s, r.botId, e.itemId)
       if (!i.runId) {
@@ -198,6 +218,9 @@ export class BotQueue {
     if (
       [
         'BOT_AUTHORITY_CHANGED',
+        'BOT_BITBUCKET_SETUP',
+        'BOT_CONDITION_CHANGED',
+        'BOT_CONDITION_REQUIRED',
         'BOT_GH_LOGIN_OR_ACCESS',
         'BOT_GITHUB_SOURCE_CHANGED',
         'BOT_PROJECT_CHANGED',
@@ -226,7 +249,7 @@ export class BotQueue {
     s.tx(() => {
       const b = bot(s, i.botId)
       if (q.device && !registered(s, q.device)) {
-        i.question = { text: q.text, choices: q.choices, node: q.node }
+        i.question = reopenQuestion(q)
         i.answer = undefined
         i.reason = 'DEVICE_REVOKED'
         saveItem(s, i)
@@ -300,7 +323,7 @@ export class BotQueue {
         i.response = result.summary
         i.answer = undefined
         i.status = result.question ? 'needs_response' : 'done'
-        if (result.question) i.question = { text: result.question, choices: [] }
+        if (result.question) i.question = { text: result.question, choices: result.choices, guidance:result.guidance }
         this.files.appendLog(b.id, '봇 · ' + (result.question ?? result.summary))
         saveItem(s, i, true)
       })
@@ -313,13 +336,17 @@ export class BotQueue {
       }
     }
   }
-  private reserve(r: Rule) {
+  private reserve(r: Rule, e:Entry, calls:number) {
     const today = day(r.config, Date.now())
     if (today !== r.day) {
       r.day = today
       r.count = 0
+      r.reservedCalls=0
     }
     ensure(r.count < r.config.dailyLimit, 'DAILY_LIMIT')
+    ensure(!r.config.dailyCalls || (r.reservedCalls??0)+calls<=r.config.dailyCalls,'BOT_DAILY_CALLS')
+    r.reservedCalls=(r.reservedCalls??0)+calls
+    e.reservedCalls=calls
     r.count++
   }
   private async memory(b: Bot, r: Rule, e: Entry, guard: () => void) {
@@ -361,7 +388,7 @@ export class BotQueue {
       () => {
         ensure(this.files.load(b.id).version === f.version, 'BOT_FILES_STALE')
         ensure(!e.launchKey, 'DELIVERY_UNKNOWN')
-        this.reserve(r)
+        this.reserve(r,e,1)
         e.launchKey = randomUUID()
         saveRule(s, r)
       },
@@ -374,8 +401,9 @@ export class BotQueue {
       const conflict = current.version !== f.version || !!current.conflicts.length
       const conversationIds = candidates.map((i) => i.id)
       const source = '기억 정리 · ' + e.at + ' · ' + e.id
-      r.memorySeq = candidates.at(-1)!.seq
+      const through = candidates.at(-1)!.seq!
       if (!conflict && f.memory === memory) {
+        r.memorySeq = through
         this.finish(r, e, 'success', 'NO_CHANGES')
         return
       }
@@ -386,6 +414,7 @@ export class BotQueue {
           conversationIds,
           reason: '새 대화 ' + from.length + '건 요약',
         })
+        r.memorySeq = through
         this.finish(r, e, 'success')
       } else {
         const i = newItem(b, {
@@ -394,6 +423,7 @@ export class BotQueue {
           private: true,
           status: 'needs_response',
           proposal: memory,
+          proposalThroughSeq: through,
           conversationIds,
           filesVersion: f.version,
           title: '기억 정리 제안',
@@ -409,6 +439,8 @@ export class BotQueue {
   }
 
   private async process(r: Rule, e: Entry) {
+    e.startedAt=iso()
+    e.wonPerHour=r.config.wonPerHour
     const s = this.store,
       c = r.config,
       b = bot(s, r.botId)
@@ -426,7 +458,7 @@ export class BotQueue {
     try {
       guard()
       if (c.kind === 'event' && !e.event) {
-        const result = await this.poll(r.source!, r.cursor!)
+        const result = await this.poll(r.source!, r.cursor!, undefined, c.eventType)
         guard()
         s.tx(() => {
           let count = 0
@@ -440,12 +472,15 @@ export class BotQueue {
       if (today !== r.day) {
         r.count = 0
         r.day = today
+        r.reservedCalls=0
       }
       if (r.count >= c.dailyLimit) return this.finish(r, e, 'skipped', 'DAILY_LIMIT')
       if ((r.waiting && r.waiting !== e.itemId) || (r.lastRun && busy(s.get(r.lastRun))))
         return this.finish(r, e, 'skipped', 'BOT_RULE_BUSY')
       if (c.kind === 'memory') return await this.memory(b, r, e, guard)
       const { source, questions, graph } = flowFor(this.engine, b, c)
+      if(c.dailyCalls && (r.reservedCalls??0)+graph.maxCalls>c.dailyCalls)
+        return this.finish(r,e,'skipped','BOT_DAILY_CALLS')
       const { files, preview } = await collectSelection(source)
       guard()
       const digest = hashBody(preview.files)
@@ -464,11 +499,19 @@ export class BotQueue {
             event: e.event,
             source: e.source,
           })
-      const { input, plan, pin } = await prepare(this.engine, b, f, c, r.source, i)
+      const { input, plan, pin, approvedSuite, precheck } = await prepare(this.engine, b, f, c, r.source, i, { files, preview })
       guard()
       ensure(pin === r.pin, 'BOT_AUTHORITY_CHANGED')
       ensure(plan.input.expectedHash === preview.baseHash, 'BASE_CHANGED')
-      if (c.precheck === 'tests') {
+      if(c.precheck==='registered'){
+        ensure(precheck?.source,'BOT_CONDITION_REQUIRED')
+        const proceed=await runCondition(c.condition,b.dir,precheck.fingerprint,files,digest!==r.digest,
+          e.source,guard,AbortSignal.any([this.stop.signal,AbortSignal.timeout(60000)]))
+        guard()
+        if(!proceed)return this.finish(r,e,'skipped','BOT_CONDITION_FALSE')
+      }
+      if (c.precheck === 'tests' || c.precheck === 'failed_tests') {
+        ensure(approvedSuite, 'PRECHECK_FAILED')
         const deadline = AbortSignal.timeout(60000)
         try {
           const cases = await this.check(
@@ -479,10 +522,15 @@ export class BotQueue {
             undefined,
             'bot-precheck',
             this.store,
+            approvedSuite,
           )
           guard()
           ensure(!deadline.aborted, 'PRECHECK_TIMEOUT')
-          ensure(cases?.length && cases.every((v) => v.status === 'passed'), 'PRECHECK_FAILED')
+          ensure(cases?.length && cases.every((v) => v.status !== 'skipped'), 'PRECHECK_FAILED')
+          const failed = cases.some((v) => v.status === 'failed')
+          if (c.precheck === 'failed_tests') {
+            if (!failed) return this.finish(r, e, 'skipped', 'NO_FAILED_TESTS')
+          } else ensure(!failed, 'PRECHECK_FAILED')
         } catch (err) {
           ensure(!deadline.aborted && !/TIMEOUT|TIMED_OUT/.test(errorCode(err)), 'PRECHECK_TIMEOUT')
           throw err
@@ -506,7 +554,11 @@ export class BotQueue {
         return
       }
       ensure(this.engine.slots.size < 4, 'ENGINE_BUSY')
+      const prior=c.kind==='checkup'&&r.lastRun?s.get(r.lastRun):undefined
       plan.automation = {
+        ...(c.kind==='checkup'?{checkup:true,
+          previousReport:prior?.state==='report_ready' && prior.input.automation?.revision===r.version &&
+            prior.summary ? hashBody(prior.summary.trim().replace(/\s+/g,' ')):undefined}:{}),
         id: r.id,
         revision: r.version,
         eventId: e.id,
@@ -518,7 +570,9 @@ export class BotQueue {
       }
       const key = randomUUID()
       s.tx(() => {
-        this.reserve(r)
+        if(c.precheck==='registered')ensure(precheck?.fingerprint===registeredCondition(c.condition,b.dir).fingerprint,
+          'BOT_AUTHORITY_CHANGED')
+        this.reserve(r,e,graph.maxCalls)
         r.waiting = undefined
         e.launchKey = key
         e.itemId = i.id
@@ -550,11 +604,14 @@ export class BotQueue {
       )
     }
   }
-  private start(key: string, job: () => Promise<void>) {
+  private start(key: string, job: () => Promise<void>, botId=key) {
     this.running.add(key)
+    this.owners.set(key,botId)
+    if(botId!==key)this.lastRule=key
     const work = job().finally(() => {
       this.work.delete(work)
       this.running.delete(key)
+      this.owners.delete(key)
     })
     this.work.add(work)
     return work
@@ -573,7 +630,7 @@ export class BotQueue {
           const persisted = item(s, i.botId, i.id)
           const q = persisted.question
           if (q?.deadline) {
-            persisted.question = { text: q.text, choices: q.choices, node: q.node }
+            persisted.question = reopenQuestion(q)
             persisted.answer = undefined
             persisted.reason = errorCode(err)
             saveItem(s, persisted)
@@ -581,10 +638,12 @@ export class BotQueue {
           continue
         }
       }
-      if (i.type === 'chat' && i.pending && !this.running.has(i.botId) && this.work.size < 4)
+      if (i.type === 'chat' && i.pending && !this.running.has(i.botId) && this.room(i.botId))
         jobs.push(this.start(i.botId, () => this.chat(i)))
     }
-    for (const key of s.keys(ruleKind)) {
+    const candidates=s.keys(ruleKind)
+    const offset=this.lastRule ? candidates.indexOf(this.lastRule)+1 : 0
+    for (const key of [...candidates.slice(offset),...candidates.slice(0,offset)]) {
       const r = rule(s, key),
         b = bot(s, r.botId)
       if (!r.enabled || b.paused || this.running.has(key)) continue
@@ -595,7 +654,7 @@ export class BotQueue {
         suspend(s, b, r.reason, r)
         continue
       }
-      if (at >= r.nextAt) {
+      if (at >= r.nextAt && r.config.eventType!=='bitbucket_pr') {
         try {
           s.tx(() => {
             let due = r.nextAt
@@ -618,7 +677,7 @@ export class BotQueue {
           continue
         }
       }
-      if (this.work.size >= 4) continue
+      if (!this.room(r.botId)) continue
       const e = r.logs.findLast((l) => l.status === 'queued')
       if (!e) continue
       // Defer distinct events while the prior run or Human decision is outstanding.
@@ -627,12 +686,12 @@ export class BotQueue {
         if (!answer) continue
         answer.status = 'pending'
         saveRule(s, r)
-        jobs.push(this.start(key, () => this.process(r, answer)))
+        jobs.push(this.start(key, () => this.process(r, answer),r.botId))
         continue
       }
       e.status = 'pending'
       saveRule(s, r)
-      jobs.push(this.start(key, () => this.process(r, e)))
+      jobs.push(this.start(key, () => this.process(r, e),r.botId))
     }
     await Promise.all(jobs)
   }
