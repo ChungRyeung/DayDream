@@ -5,6 +5,7 @@
   ".gitignore",
   ".node-version",
   ".prettierrc.json",
+  "CHANGELOG.md",
   "LICENSE",
   "README.md",
   "SECURITY.md",

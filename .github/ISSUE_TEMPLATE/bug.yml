@@ -11,7 +11,7 @@ body:
     attributes:
       label: 실행 환경
       description: DayDream 버전, OS, Node.js 버전과 설치 방법을 적어 주세요. 모바일 문제라면 기기 OS와 브라우저도 적어 주세요.
-      placeholder: DayDream 0.10.0 / Windows 11 x64 / Node.js 26.13.0 / ZIP
+      placeholder: DayDream 0.11.0 / Windows 11 x64 / Node.js 26.13.0 / ZIP
     validations:
       required: true
   - type: dropdown
