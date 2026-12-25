@@ -203,6 +203,13 @@ test('fix-and-test isolates parallel writers, checks the combined patch and rest
   assert.equal(team.selected, 'C+T')
   assert.equal(team.calls, 4)
   assert.deepEqual(team.usage, { input: 40, output: 20, cached: 8, unknown: 0 })
+  const report=await api('/runs/'+run.id+'/usage')
+  assert.deepEqual(report.runs.map((r:{id:string})=>r.id),[run.id])
+  const rows=report.runs[0].rows
+  assert.equal(rows.length,4)
+  assert.equal(new Set(rows.map((r:{number:number})=>r.number)).size,4)
+  assert.ok(rows.every((r:{input:number;cached:number})=>r.input===10&&r.cached===2))
+  assert.ok(!JSON.stringify(report).includes(run.input.dir))
   assert.equal(calls[0].task, 'plan')
   assert.equal(new Set(calls.map((c) => c.cwd)).size, 4)
   for (const writer of calls.slice(1, 3)) {

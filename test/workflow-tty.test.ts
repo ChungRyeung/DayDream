@@ -69,9 +69,14 @@ async function fixture(t: TestContext) {
     controllable: () => access.control,
     view: () => ({ console: tty.snapshot(true), editable: access.editable ? [r.id] : [] }),
   }
+  const journal = new Map<string, unknown>()
   const engine = {
     slots: new Map([[runId, { team: { live } }]]),
-    store: { get: () => ({ team: { roles: { [r.id]: r } } }) },
+    store: {
+      get: () => ({ team: { roles: { [r.id]: r } } }),
+      find: (topic: string, key: string) => journal.get(topic + key),
+      save: (topic: string, key: string, value: unknown) => journal.set(topic + key, value),
+    },
   } as unknown as Engine
   app.setErrorHandler((e, _, reply) => {
     if (e instanceof Problem) return reply.code(e.status).send({ error: e.message })
@@ -185,7 +190,7 @@ test('scheduling is guarded by live access, role attempt, revision and queue sta
 })
 
 test('a workflow PTY accepts only its bound role and owner, stages exactly once, then requires user Enter and validated JSON', async (t) => {
-  const { begin, connect, api, writes, tty, procs, access } = await fixture(t)
+  const { begin, connect, api, writes, tty, procs, access, post, runId } = await fixture(t)
   let checks = 0
   let submissions = 0
   const { target, attach, answer } = begin(
@@ -241,6 +246,12 @@ test('a workflow PTY accepts only its bound role and owner, stages exactly once,
   assert.equal(checks,2)
   assert.equal(submissions,1)
   assert.equal(tty.snapshot(true).turns[0].submitted,true)
+  await post('studio/progress', {runId}, 403, { ...browser, 'sec-fetch-site':'cross-site' })
+  const pending = await post('studio/progress', {runId})
+  assert.deepEqual(pending.connections,[{role:target.role,attempt:target.attempt,call:target.call,state:'running'}])
+  assert.deepEqual(pending.log.map((row:{step:string})=>row.step),['connected','prepared','submitted'])
+  for(const row of pending.log)assert.deepEqual(Object.keys(row).sort(),['at','attempt','call','role','step'])
+  assert.doesNotMatch(JSON.stringify(pending),/f\.ts|suite\.ts|fixture|Updated|pid|owner|lease/)
   await api('adopt', { ...h, text: val.text.replace('f.ts', 'suite.ts') }, 400)
   assert.equal(tty.snapshot(true).turns.length, 1)
   access.profile = false
@@ -250,6 +261,9 @@ test('a workflow PTY accepts only its bound role and owner, stages exactly once,
   const proposal = await answer
   assert.equal((proposal as Proposal & { operatorConfirmed?: boolean }).operatorConfirmed, true)
   assert.deepEqual(proposal.edits, result.edits)
+  const saved = await post('studio/progress', {runId})
+  assert.equal(saved.log.filter((row:{step:string})=>row.step==='adopted').length,1)
+  assert.doesNotMatch(JSON.stringify(saved),/Updated|export const/)
   assert.equal(tty.snapshot(true).turns.length, 0)
   await api('adopt', val, 409)
   await api('close', h)

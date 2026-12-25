@@ -1,4 +1,6 @@
 import {guardOrigin} from './origin.ts'
+import { validateSwarmPlan } from './swarm.ts'
+import { assertCanvas } from './flow-guard.ts'
 import { enabledTeamHook } from './team-hooks.ts'
 import { dependencies, requireDependencies } from './change-dependencies.ts'
 import { readSelection, selectionGroups, targetKey, type Saved } from './candidate-selection.ts'
@@ -8,6 +10,7 @@ import { recordToolOutput } from './tool-output.ts'
 import { planFor, planInstruction } from './host-plan.ts'
 import { projectFor } from './project-policy.ts'
 import { reserveEstimate } from './budget.ts'
+import { openUsage } from './usage-report.ts'
 import { requestCanvasDirect } from './direct-api.ts'
 import { requestPayment } from './canvas-consent.ts'
 import { isPaid } from '../shared/contracts.ts'
@@ -208,7 +211,7 @@ export class TeamExecution {
   constructor(run: Run, svc: Services, plan?: TeamPlan) {
     this.run = run
     this.live = new LiveControl(run, svc.store, svc.canvas?.reuse)
-    this.live.consult = (role, brief, signal,local) => this.advisory(role, brief, signal,local)
+    this.live.consult = (role, brief, signal,local,onQuestion) => this.advisory(role, brief, signal,local,onQuestion)
     this.team = run.team!
     this.svc = svc
     this.plan = plan
@@ -356,23 +359,26 @@ export class TeamExecution {
     }
     return t.calls+required+1<=t.maxCalls
   }
-  ownerAdvice(){
+  ownerAdvice(provider:string,model:string|undefined,node:string){
     ensure(this.canRequestAdvice(),'BUDGET_EXHAUSTED')
     const t=this.team
     t.calls++
+    const meter=openUsage(this.store,this.run,t.calls,
+      {id:node.replace(/^role:/,''),attemptId:this.run.attemptId,provider,model},'consult')
     t.consultations=(t.consultations??0)+1
     this.step('owner_advice')
     let settled=false
     return (usage:unknown)=>{
       if(settled)return
       settled=true
+      meter.finish(usage)
       countUsage(t,usage)
       if(!this.signal.aborted&&this.store.get(this.run.id).state==='running')this.step('owner_advice_returned')
     }
   }
   // The extra turn is a separate read-only request. It never owns a graph
   // output port, session, tool grant or reviewer vote.
-  private async advisory(role: AgentRole, brief: string, stop: AbortSignal,local=false) {
+  private async advisory(role: AgentRole, brief: string, stop: AbortSignal,local=false,onQuestion?:(text:string)=>void) {
     ensure(!isPaid(role.provider),'DIRECT_SCOPE_DENIED',403)
     const { input } = this.run, t = this.team
     const attempt = role.attemptId
@@ -405,15 +411,18 @@ export class TeamExecution {
     }
     let usage: unknown
     let billedModel:string|undefined,settle:ReturnType<typeof reserveEstimate>
+    let meter:ReturnType<typeof openUsage>|undefined, reason:string|undefined
     let charged=false
     try {
       settle=reserveEstimate(this.run,t,role,'consult')
       t.calls++
+      meter=openUsage(this.store,this.run,t.calls,role,'consult')
       charged=true
       t.consultations = (t.consultations ?? 0) + 1
       this.step('consult_' + role.id)
       const request: ProviderRequest = {
         task:'plan', signal, cwd, model:role.model, effort:role.effort, outputTokens:role.outputTokens,
+        onMeter:meter.sample,
         localOnly:local||input.localOnly,
         files:[{ path:'work-brief.txt', content:brief }],
         onLocalMemory:phase=>{if(!signal.aborted)this.step(phase)},
@@ -426,14 +435,18 @@ export class TeamExecution {
       usage = result.usage ?? usage
       billedModel=result.actualModel??billedModel
       ensure(!result.edits.length, 'UNEXPECTED_EDITS')
-      return safe(result.question ?? result.summary)
+      const question = result.question?.trim()
+      if(question)onQuestion?.(safe(question))
+      return safe(question || result.summary)
     } catch (e) {
+      reason=errorCode(e)
       if (errorCode(e) === 'JOB_UNKNOWN') this.rejectedJob = true
       throw e
     } finally {
       if (lock) this.svc.locks.delete(lock)
       if(charged)countUsage(t, usage)
       settle?.(usage,billedModel)
+      meter?.finish(usage,billedModel,reason)
       if (!this.signal.aborted && !stop.aborted && this.live.controllable(this.store.get(this.run.id)))
         this.step('consult_finished_' + role.id)
     }
@@ -471,6 +484,7 @@ export class TeamExecution {
     let reserved = false,
       finished = false
     let settle:ReturnType<typeof reserveEstimate>
+    let meter:ReturnType<typeof openUsage>|undefined
     let paidSent=false
     let revision: Reissue | undefined
     let answered=''
@@ -500,6 +514,7 @@ export class TeamExecution {
       settle=reserveEstimate(this.run,t,role,'role')
       if(settle){role.usage=undefined;role.actualModel=undefined}
       t.calls++
+      meter=openUsage(this.store,this.run,t.calls,role,'role')
       // A supervised reviewer must still complete a fresh, structured review.
       if (supervisedReview) this.reservations.set(id, 1)
       else this.reservations.delete(id)
@@ -575,6 +590,18 @@ export class TeamExecution {
         isStale()
         await guardOrigin(this.store,this.run)
         isStale()
+        // A paused operator session can outlive the original queue check.
+        // Recheck sealed recipients and source evidence at actual dispatch.
+        if (input.graph?.nodes.some(n => n.config.orchestrator)) {
+          const latest = this.store.get(this.run.id)
+          assertCanvas(this.store, latest, policy())
+          const from = input.graph.edges.find(e => e.to === id + '.plan')?.from.split('.')[0]
+          if (from && input.graph.nodes.some(n => n.id === from && n.config.orchestrator)) {
+            const issuer = latest.team!.roles[from]
+            ensure(issuer?.state === 'completed' && issuer.attemptId === t.roles[from]?.attemptId, 'STALE_ATTEMPT')
+            sealRole(this.store, latest, issuer)
+          }
+        }
         // A forwarded result can contain data from an earlier role even
         // when the destination has no skills or hooks of its own.
         for (const source of Object.values(t.roles)) {
@@ -599,6 +626,7 @@ export class TeamExecution {
       const request: ProviderRequest = {
         cwd: folder,
         model: role.model,
+        onMeter:sample=>meter?.sample(sample),
         effort: role.effort,
         outputTokens: role.outputTokens,
         files: structuredClone(files),
@@ -607,6 +635,7 @@ export class TeamExecution {
         instruction: text,
         signal,
         task,
+        ...(task==='plan'&&input.graph?.nodes.some(n=>n.id===id&&n.config.orchestrator)?{orchestrator:true}:{}),
         targetHash,
         localOnly: localAssignment || !!recoveryPlan || requiresLocalInference(input) || input.localOnly,
         ...(!task && !test ? this.authorOps(role) : {}),
@@ -724,6 +753,7 @@ export class TeamExecution {
               // Final accounting in call() covers only the last invocation.
               countUsage(t,role.usage)
               settle?.(role.usage,role.actualModel)
+              meter?.finish(role.usage,role.actualModel)
               settle=undefined
               reserved=false
               role.usage=undefined
@@ -731,6 +761,7 @@ export class TeamExecution {
               ensure(this.canRepeat(role),'BUDGET_EXHAUSTED')
               settle=reserveEstimate(this.run,t,role,'role')
               t.calls++
+              meter=openUsage(this.store,this.run,t.calls,role,'role')
               reserved=true
               this.step('local_followup_'+id)
               await this.lifecycle(role,'beforeModel',request.signal)
@@ -798,6 +829,8 @@ export class TeamExecution {
       }
       ensure(Buffer.byteLength(JSON.stringify(response)) <= 1024 * 1024, 'OUTPUT_LIMIT')
       ensure(!task || !response.edits.length, 'ROLE_READ_ONLY')
+      if (input.graph && task === 'plan' && !response.question)
+        validateSwarmPlan(input.graph, id, response.summary)
       role.summary = (operator ? '직접 채택 · ' : '') + safe(response.summary)
       if (response.question) {
         role.question = safe(response.question)
@@ -847,6 +880,7 @@ export class TeamExecution {
       this.reservations.set(id,1)
       if(reserved) countUsage(t,role.usage)
       settle?.(role.usage,role.actualModel)
+      meter?.finish(role.usage,role.actualModel)
       settle=undefined
       reserved=false
       finished=true
@@ -900,6 +934,7 @@ export class TeamExecution {
       if (reserved) role.queueMs = Math.max(0, Date.parse(role.startedAt!) - begin)
       if (reserved) countUsage(t, role.usage)
       settle?.(role.usage,role.actualModel,isPaid(role.provider)&&!paidSent)
+      meter?.finish(role.usage,role.actualModel,role.reason,isPaid(role.provider)&&!paidSent)
       if (!this.signal.aborted) this.step('agent_' + id + '_' + role.state)
     }
     // Release the provider lock, close old callbacks and charge the cancelled

@@ -1,4 +1,6 @@
 import {mergeOpinions,reviewWave} from './review-merge.js'
+import {swarmControls,children} from './swarm-controls.js'
+import { patchScope } from './patch-routing.js'
 function mergePanel(graph,id,team){
   const refs=graph.edges.filter(e=>e.to===id+'.items'&&e.from.endsWith('.findings')).map(e=>e.from.split('.')[0]).sort()
   if(!refs.length)return ''
@@ -97,6 +99,11 @@ const nbtn = (n, show = false) =>
   cb('node', title(n) + (show ? ' · ' + n.id : ''), symbols[n.kind], 'tiny', attr('id', n.id))
 const geminiAccess =
   'Gemini CLI의 개인 Google 로그인 지원이 종료됐습니다. 기존 조직 계정의 사용 자격을 확인하세요.'
+const swarms={
+  'swarm-codex':['Codex 스웜','로그인한 Codex가 Claude Code에 구현, 별도 Codex에 테스트를 배정합니다.'],
+  'swarm-gemini':['Gemini 스웜','Gemini가 Claude Code와 Codex에 개별 업무를 배정합니다. '+geminiAccess],
+  'swarm-nested':['다단계 스웜','Gemini 아래에 두 리드를 배치하고 각 팀의 하위 에이전트가 분담합니다. 모든 연결은 변경할 수 있습니다. '+geminiAccess],
+}
 export const presets = {
   [defaultTemplate]: [
     '세 AI 협업',
@@ -143,6 +150,8 @@ export function skeleton() {
  <div id="cv-toolbar"></div>
  <div class="cv-body">
  <div class="cv-field">
+   <div id="cv-swarm"></div>
+   <div class="cv-graph-area">
    <div id="cv-surface" tabindex="0" role="region" aria-label="노드 캔버스">
      <div id="cv-world">
        <svg width="1" height="1" xmlns="http://www.w3.org/2000/svg" id="cv-lines" aria-hidden="true">
@@ -156,6 +165,7 @@ export function skeleton() {
    <div class="cv-inset cv-tools">
     ${ci('out', '축소', 'minus')}${cb('reset', '100%', '', 'plain tiny', 'id="cv-zoom" title="실제 크기"')}${ci('in', '확대', 'plus')}
     <i></i>${ci('fit', '전체 보기 · F', 'fit')}${ci('help', '키보드와 배선 도움말', 'help')}
+   </div>
    </div>
  </div>
  <aside id="cv-panel" aria-label="노드와 실행 설정"><div id="cv-tabs"></div><div id="cv-detail" class="scroll"></div></aside>
@@ -172,6 +182,7 @@ export function top(s) {
  <span class="cv-version">${r ? e(r.id?.slice(0,8)) : version ? 'v' + e(version) : '초안'}${s.dirty && !r ? ' · 변경' : ''}</span>
  </div>
  <div class="inline cv-top-actions">
+  <button type="button" class="tiny" data-usage-dashboard title="사용량 대시보드">${icon('usage',15)} 사용량</button>
  ${s.docked?button('split-diff','변경','code','tiny')+button('split-log','기록·검사','check','tiny'):''}
  ${
    r
@@ -191,7 +202,10 @@ export function top(s) {
        cb('save', '저장', 'save', 'tiny') +
        cb('preview', s.rerun ? '재실행 검토' : '실행 검토', 'play', 'primary tiny')
  }
+  ${s.workTicket?'<span class="badge ok">업무 연결 · PC</span>':''}
   ${button('studio', r?.team ? 'CLI 분할' : '라이브 스튜디오', 'terminal', 'tiny')}
+  <button type="button" class="tiny" data-desk="board" title="프로젝트 결정·업무와 실행 이력">결정·업무</button>
+  ${r?'<button type="button" class="tiny" data-desk="history">흐름·복구</button>':'<button type="button" class="tiny" data-desk="guide">시작 안내</button>'}
   ${!r||s.graph.costPlan?cb('cost-plan',r?'비용 내역':s.graph.costPlan?'비용 계획 적용 중':'비용 계획','list','tiny'):''}
   ${button('skills', '스킬 관리', 'layers', 'tiny')}
   ${button('bots', '개인 봇', 'bot', 'tiny')}
@@ -372,6 +386,7 @@ function agentForm(s, n) {
  ${field('model', local ? '로컬 모델 ID' : '모델', c.model, `maxlength="256" list="cv-models" placeholder="${local ? '서버의 모델 ID' : 'CLI 기본 모델'}"`)}
  <datalist id="cv-models">${[...models,...modelHints(c.provider,profile)].map((x) => opt(x, x, c.model)).join('')}</datalist>
  <div id="cv-model-controls">${modelControls(s, n)}</div>
+ ${swarmControls(s.graph,n)}
  ${isPaid(c.provider)?`<p class="ask">PC 수동 호출 · ${e(paidHosts[c.provider])}. AC_DIRECT_API=1과 DAYDREAM_CANVAS_API=1, 본인의 공식 API 키가 필요합니다. 모든 담당자의 모델을 명시하고 비용 계획에서 이 노드의 단가와 출력 한도를 설정하세요. 각 요청 본문을 검토하고 동의할 때만 전송합니다.</p>`:''}
  ${s.profiles?.length?cb('model-advice','모델 추천','spark','tiny wide'):''}
  ${writable ? flag('readOnly', '이 연결은 읽기 전용으로 제한', c) + '<p class="note">구현·테스트 담당은 변경안을 작성해야 합니다. 읽기 전용을 선택하면 실행이 차단됩니다. 읽기만 하려면 역할을 계획 또는 리뷰로 바꾸세요.</p>' : '<p class="note">계획과 리뷰 역할은 항상 읽기 전용입니다. 연결한 자료만 읽고 변경안을 작성하지 않습니다.</p>'}
@@ -513,11 +528,13 @@ function configuration(s, n) {
       )
   }
 }
+import {usageBadge} from './usage-report.js'
 function runNode(s, n) {
   const r = s.run,
     x = r.team?.roles[n.id]
   const steps = (r.trace || []).filter((t) => t.id === n.id)
   return `<div class="row"><h3>${e(title(n))}</h3>${badge(x?.verdict || x?.state || steps.at(-1)?.state || 'queued')}</div>
+ ${x?`<div class="dd-readout"><button data-desk="usage" data-desk-role="${e(n.id)}">${usageBadge(r,n.id,s.live)}</button><button data-desk="history" data-desk-role="${e(n.id)}">시도·복구</button></div>`:''}
  <p class="note">${e(subtitle(n))}</p>
  ${
    x?.question
@@ -531,6 +548,7 @@ function runNode(s, n) {
  ${n.kind==='Merge'?mergePanel(s.graph,n.id,r.team):''}
  ${x ? cb('checkpoint-context', '컨텍스트와 사용량', 'history', 'tiny wide', attr('id', n.id)) : ''}
  ${attemptEvidence(r, n)}
+ ${patchScope(s.graph, n.id, r)}
  ${r.allowedActions?.includes('canvas_comment')&&(r.team.comments.some(c=>!c.stale)||r.team.reviews.some(v=>v.verdict==='changes_requested'))?cb('corrections','작성자별 수정 요청','refresh','tiny wide'):''}
  ${n.kind==='Merge'?s.graph.edges.filter(l=>l.to===n.id+'.items').map(l=>l.from).sort().map(from=>{
     const [id,key]=from.split('.'),source=r.team?.roles[id]
@@ -587,6 +605,7 @@ function nodePanel(s) {
   '<p class="note">이 노드와 연결된 선행 노드만 새로 실행합니다. '+(n.kind==='Apply'?'원본 변경에는 승인이 필요합니다.':'승인과 적용은 제외합니다.')+'</p>':''}
  ${field('label', '표시 이름', n.label, 'maxlength="120"')}
  <div id="cv-node-issues">${nodeIssues(s)}</div>
+ ${patchScope(g, n.id)}
  ${configuration(s, n)}
  ${cb('tab', '배선 보거나 바꾸기', 'link', 'tiny wide', attr('tab', 'links'))}`
   )
@@ -804,7 +823,8 @@ export function details(s) {
   return nodePanel(s)
 }
 export function templates() {
-  return Object.entries(presets)
+  const [first,...others]=Object.entries(presets)
+  return [first,...Object.entries(swarms),...others]
     .map(
       ([name, [label, note]]) =>
         `<button type="button" class="wide cv-choice" data-act="cv" data-cv="template" data-key="${name}">${icon(name === 'empty' ? 'plus' : 'flow')}<span><b>${label}</b><small>${note}</small></span>${icon('next')}</button>`,
@@ -842,6 +862,9 @@ export function preview(g, plan, s, answers) {
  ${costPreview(g,current)}
  ${plan.hostPlan ? fold('호스트 기본 계획 v'+plan.hostPlan.version+' · 모델 호출 0회',json(plan.hostPlan)) : ''}
  <p>${counts({ ...plan, plannedCalls: current?.length ?? plan.plannedCalls })} · 동시 호출 최대 ${g.maxParallel}개</p>
+ ${g.nodes.some(n=>n.config.orchestrator)?`<h3>스웜 배정</h3>
+ <p class="note">확인한 역할에 한해 DayDream이 호출합니다. 오케스트레이터는 각 직속 역할에 전달할 업무만 작성합니다. 잘못된 배정표는 해당 분기 실행을 중단합니다.</p>
+ ${g.nodes.filter(n=>n.config.orchestrator).map(n=>kv(n.id+' · '+providers[n.config.provider],children(g,n.id).map(t=>t.id+' · '+providers[t.config.provider]).join(' / '))).join('')}`:''}
  <p class="note">${e(route(g, a))}</p>
  ${g.nodes.some((n) => n.kind === 'Condition' || n.kind === 'Retry') ? `<p class="note">호출 예정 수는 현재 확인된 분기를 반영합니다. 실행 중 판정과 재시도에 따라 달라집니다. 전체 호출 한도는 ${g.maxCalls}회입니다.</p>` : ''}
  ${replayPlan(s, plan, routing)}${controlSummary(g, answers, routing)}
@@ -864,6 +887,7 @@ export function preview(g, plan, s, answers) {
  ${c.sendPaths?.length?kv('모델 전송 범위',c.sendPaths.join(' · ')):''}
  ${routing.skipped.has(r.id)||plan.reuse?.includes(r.id)?'':localScope(r.localBounds)}
  ${kv('입력·출력 최대 범위', r.files?.join(' · ') || '없음')}
+ ${routing.skipped.has(r.id) || plan.reuse?.includes(r.id) || r.reason ? '' : patchScope(g, r.id)}
  ${r.writePaths?.length?kv('변경 허용 경로',r.writePaths.join(' · ')):''}${kv(
    '입력 배선',
    g.edges
@@ -887,7 +911,7 @@ export function preview(g, plan, s, answers) {
  ${fold('실행에 포함된 호스트 단계', json(plan.steps || a.internal), true)}${kv('배선 지문', plan.graphHash, true)}${kv('실행 환경 지문', plan.snapshotHash, true)}${fold('전송 계획 전체', json(plan))}`
 }
 export const help = `<h3>배선</h3><p>양쪽 포트를 끌어 연결하거나 출력과 입력을 차례로 누르세요. 설정 패널의 배선 목록으로도 연결하고 해제할 수 있습니다. 연결된 선을 선택하고 Delete를 누르면 선만 지웁니다.</p>
- <p>요청 또는 계획 중 하나와 작업 폴더를 구현·테스트 담당에 연결합니다. 구현의 변경안을 테스트의 참고 변경에 연결하면 구현 후 테스트를 작성합니다. 해제하면 병렬로 진행할 수 있습니다.</p>
+ <p>요청 또는 계획 중 하나와 작업 폴더를 구현·테스트 담당에 연결합니다. 참고 변경 입력에는 여러 변경안을 연결할 수 있습니다. 연결한 역할이 모두 완료되면 변경안을 읽기 전용으로 첨부합니다. 해제하면 독립적으로 작성할 수 있습니다.</p>
  <p>검사 노드에서 통합과 독립 후보 비교를 선택하세요. 최종본 리뷰는 검사의 최종본 출력과 리뷰의 검토 대상을 연결하고 검토 판정을 승인에 연결합니다.</p>
  <h3>고급 노드</h3>
  <p>질문의 답변을 조건 분기에 연결한 후 참과 거짓을 각각 담당자의 실행 조건에 연결하세요. 반복 수정은 검사 노드의 반복 정책에 연결합니다. 공유 설정은 여러 담당자에게 같은 맥락을 전달합니다.</p>

@@ -366,7 +366,11 @@ export function compose(d) {
   return `<header class="bar"><div class="inline"><span class="small-menu">${ib('list', '실행 목록', 'list')}</span><h1>새 실행</h1></div><div class="inline">${button('studio', '라이브 스튜디오', 'terminal', 'tiny')}${button('sample', '예제 불러오기', 'file', 'tiny')}${ib('pane', '역할 배정 열기 또는 닫기', 'panel')}</div></header>
  <div class="scroll compose" data-scroll="compose">
   <div class="page">
-   <div class="lede"><div class="eyebrow">DayDream</div><h2>어떤 작업을 맡길까요?</h2></div>
+     <div class="lede"><div class="eyebrow">DayDream</div><h2>어떤 작업을 맡길까요?</h2>
+       <button type="button" data-desk="guide" class="plain tiny">${icon('list',15)} 첫 실행 안내</button>
+       <button type="button" data-desk="board" class="plain tiny">${icon('grid',15)} 프로젝트 결정·업무</button>
+      <button type="button" data-usage-dashboard class="tiny">${icon('usage',15)} 사용량 대시보드</button>
+     </div>
    ${d.restorePoint ? `<article class="card"><b>선택한 복원 지점 · ${e(d.restoreTitle)}</b><p>저장한 코드 파일과 기준을 유지하세요. 다른 모델을 선택할 수 있습니다. 참고 자료는 전송 전에 표시합니다. 기존 권한·기억·도구 승인은 가져오지 않습니다.</p>${button('detach-point','지점 연결 해제','','tiny')}</article>`:''}
    <section class="draft-block"><h3>작업 방식</h3>
    <div class="row wrap">${button('run-budget','비용 계획','timer','tiny')}

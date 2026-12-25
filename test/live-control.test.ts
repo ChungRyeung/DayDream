@@ -34,7 +34,11 @@ async function until(predicate: () => unknown, detail: () => string) {
   }
 }
 
-async function fixture(t: TestContext, mode: 'read' | 'team' | 'code') {
+async function fixture(
+  t: TestContext,
+  mode: 'read' | 'team' | 'code' | 'batch',
+  adviser?: (req: ProviderRequest) => Proposal | Promise<Proposal>,
+) {
   const root = await mkdtemp(join(import.meta.dirname, 'live-'))
   const [home, dir, registry] = ['home', 'dir', 'registry'].map((p) => join(root, p))
   for (const folder of [home, dir, registry]) await mkdir(folder)
@@ -47,6 +51,7 @@ async function fixture(t: TestContext, mode: 'read' | 'team' | 'code') {
   async function model(req: ProviderRequest): Promise<Proposal> {
     calls.push(req)
     req.onSession('SESSION_SENTINEL')
+    if (adviser && req.files[0]?.path === 'work-brief.txt') return adviser(req)
     if (req.task === 'plan') {
       await hold.promise
       return { edits: [], summary: plan }
@@ -105,7 +110,12 @@ async function fixture(t: TestContext, mode: 'read' | 'team' | 'code') {
     const { planHash } = await api('/plan', input)
     run = await api('/runs', { ...input, planHash })
   } else {
-    const graph = template(mode === 'read' ? 'local-to-review' : 'plan-and-code', { ...selection, goal })
+    const graph = template(
+      mode === 'read' ? 'local-to-review' : mode === 'batch' ? 'three-providers' : 'plan-and-code',
+      { ...selection, goal },
+    )
+    if (mode === 'batch')
+      Object.assign(graph.nodes.find((n) => n.id === 'spec')!.config, { provider: 'lmstudio', model: 'tester' })
     const { planHash } = await api('/flows/plan', { graph })
     run = await api('/flows/run', { graph, planHash, allowSend: true })
   }
@@ -118,6 +128,157 @@ async function fixture(t: TestContext, mode: 'read' | 'team' | 'code') {
   const post = (body: object, status = 200, key = randomUUID()) => api(path + '/live', body, status, key)
   return { store, engine, file, current, read, live, path, post, api, calls, hold, detail }
 }
+
+async function pausedBatch(t: TestContext, adviser: NonNullable<Parameters<typeof fixture>[2]>, readOnly = false) {
+  const f = await fixture(t, readOnly ? 'read' : 'batch', adviser)
+  const { post, read, live, current, hold, detail } = f
+  await post({ action: 'pause', revision: (await read()).revision })
+  hold.resolve()
+  await until(() => live.view(current()).participants.includes('plan'), detail)
+  const member = (role: string, required = true) => ({
+    role,
+    attempt: current().team!.roles[role].attemptId,
+    required,
+    text: 'BRIEF_SENTINEL_' + role,
+  })
+  const finished = async () => {
+    await until(() => !live.view(current()).consulting, detail)
+    return read()
+  }
+  return { ...f, member, finished }
+}
+
+test('local batch validates everyone before dispatch and preserves only linked evidence for each attempt', async (t) => {
+  const { member, finished, post, read, calls, current, file, engine } = await pausedBatch(t, (req) => ({
+    edits: [],
+    summary: req.model === 'tester' ? 'Include the zero case.' : 'Use multiplication.',
+    question: '',
+  }))
+  const { revision } = await read()
+  const group = revision + 1
+  const command = { action: 'batch', revision, timeout: 30 }
+  const plan = member('plan'), spec = member('spec', false)
+  for (const [other, status, message] of [
+    [member('fix'), 403, 'LOCAL_ONLY_REQUIRED'],
+    [member('review'), 409, 'STALE_LIVE_CONTROL'],
+    [plan, 409, 'DUPLICATE_ROLE'],
+    [{ ...spec, attempt: randomUUID() }, 409, 'STALE_LIVE_CONTROL'],
+    [{ ...spec, text: 'api_key=not-a-secret' }, 400, 'SECRET_DETECTED'],
+  ] as const) {
+    assert.equal((await post({ ...command, members: [plan, other] }, status)).error, message)
+  }
+  const batch = { ...command, members: [plan, spec] }
+  await post({ ...batch, timeout: 9 }, 400)
+  assert.equal((await read()).revision, revision)
+  assert.equal(calls.length, 1)
+  const key = randomUUID()
+  await post(batch, 200, key)
+  const done = await finished()
+  await post(batch, 200, key)
+  assert.equal(calls.length, 3)
+  assert.equal(done.paused, true)
+  assert.equal(done.blockedBatch, undefined)
+  assert.equal(done.budget.consultations, 2)
+  assert.equal(done.budget.used, 3)
+  assert.equal(engine.localSlots.size, 0)
+  assert.deepEqual(done.pending, {})
+  const events = done.events.filter((event) => event.group === group)
+  assert.deepEqual(events.map((e) => e.kind), ['batch', 'consult', 'advice', 'consult', 'advice', 'batch'])
+  assert.equal(events[0].seq, group)
+  assert.deepEqual(events[0].members, batch.members.map(({ role, attempt, required }) => ({ role, attempt, required })))
+  assert.equal(events.at(-1)?.result, 'complete')
+  assert.equal(events.at(-1)?.parent, group)
+  for (const [i, { role, attempt, text }] of batch.members.entries()) {
+    const call = calls[i + 1]
+    assert.equal(call.task, 'plan')
+    assert.equal(call.localOnly, true)
+    assert.deepEqual(call.files, [
+      { path: 'work-brief.txt', content: JSON.stringify({ question: text, mode: 'read-only independent advisory' }) },
+    ])
+    const [sent, answer] = events.filter((e) => e.role === role)
+    assert.equal(sent.provider, i === 0 ? 'ollama' : 'lmstudio')
+    assert.equal(sent.attempt, attempt)
+    assert.equal(sent.parent, group)
+    assert.equal(answer.parent, sent.seq)
+    assert.equal(answer.attempt, attempt)
+    assert.equal(answer.text, i === 0 ? 'Use multiplication.' : 'Include the zero case.')
+  }
+  assert.doesNotMatch(JSON.stringify(done.events), /BRIEF_SENTINEL|SESSION_SENTINEL/)
+  assert.doesNotMatch(JSON.stringify(current()), /BRIEF_SENTINEL/)
+  assert.equal(await readFile(file, 'utf8'), source)
+})
+
+test('a request for clarification is an intermediate report, never a completed result', async t => {
+  const { member, finished, read, post } = await pausedBatch(t, () => ({
+    edits: [], question:'Which folder?', summary:'Not yet checked.',
+  }),true)
+  const {revision}=await read()
+  await post({action:'batch',revision,timeout:30,members:[member('plan',true)]})
+  const done=await finished()
+  assert.equal(done.events.at(-1)?.result,'incomplete')
+  assert.equal(done.events.find(x=>x.kind==='clarification')?.text,'Which folder?')
+  assert.equal(done.events.some(x=>x.kind==='advice'),false)
+  assert.equal(done.blockedBatch,revision+1)
+  assert.equal((await post({action:'resume',revision:done.revision},409)).error,'BATCH_REVIEW_REQUIRED')
+})
+
+test('missing required advice blocks resume until the correct batch is acknowledged separately', async (t) => {
+  const { member, finished, read, post, current, calls, file, engine, detail } = await pausedBatch(t, () => ({
+    edits: [{ path: 'double.mjs', content: fixed }],
+    summary: 'INVALID_EDIT_SENTINEL',
+  }), true)
+  const batch = (revision: number, required: boolean) => ({
+    action: 'batch', revision, timeout: 30, members: [member('plan', required)],
+  })
+  await post(batch((await read()).revision, false))
+  const optional = await finished()
+  assert.equal(optional.events.at(-1)?.result, 'incomplete')
+  assert.equal(optional.blockedBatch, undefined)
+  assert.equal(optional.paused, true)
+  await post(batch(optional.revision, true))
+  const failed = await finished()
+  const group = optional.revision + 1
+  assert.equal(failed.blockedBatch, group)
+  assert.equal(failed.events.at(-1)?.result, 'incomplete')
+  assert.equal(failed.events.filter((e) => e.kind === 'error' && e.group === group).length, 1)
+  assert.equal(failed.events.some((e) => e.kind === 'advice'), false)
+  const { revision } = failed
+  assert.equal((await post({ action: 'resume', revision }, 409)).error, 'BATCH_REVIEW_REQUIRED')
+  assert.equal((await post(batch(revision, true), 409)).error, 'CONSULT_BUSY')
+  assert.equal((await post({ action: 'ackBatch', revision, group: group - 1 }, 409)).error, 'STALE_LIVE_CONTROL')
+  const ack = await post({ action: 'ackBatch', revision, group })
+  assert.equal(ack.blockedBatch, undefined)
+  assert.equal(ack.paused, true)
+  assert.equal(ack.events.at(-1).kind, 'ackBatch')
+  assert.equal(ack.events.at(-1).group, group)
+  assert.equal(calls.length, 3)
+  await post({ action: 'resume', revision: ack.revision })
+  await until(() => !engine.slots.has(current().id), detail)
+  assert.equal(current().state, 'report_ready', detail())
+  assert.doesNotMatch(JSON.stringify((await read()).events), /INVALID_EDIT_SENTINEL|BRIEF_SENTINEL/)
+  assert.equal(await readFile(file, 'utf8'), source)
+})
+
+test('cancelling an in-flight local batch ignores late advice and leaves later members undispatched', async (t) => {
+  const { member, finished, read, post, calls, detail } = await pausedBatch(t, async ({ signal }) => {
+    if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+    return { edits: [], summary: 'LATE_SENTINEL' }
+  })
+  const { revision } = await read()
+  await post({ action: 'batch', revision, timeout: 30, members: [member('plan'), member('spec')] })
+  await until(() => calls.length === 2, detail)
+  const active = await read()
+  assert.equal(active.consulting, true)
+  assert.equal((await post({ action: 'resume', revision: active.revision }, 409)).error, 'CONSULT_BUSY')
+  await post({ action: 'cancelExchange', revision: active.revision })
+  const stopped = await finished()
+  assert.equal(stopped.events.at(-1)?.result, 'cancelled')
+  assert.equal(stopped.blockedBatch, revision + 1)
+  assert.equal(stopped.paused, true)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].signal.aborted, true)
+  assert.doesNotMatch(JSON.stringify(stopped.events), /LATE_SENTINEL|BRIEF_SENTINEL/)
+})
 
 test('PC canvas pauses at the next model, dispatches a note once, and retains only safe evidence', async (t) => {
   const { store, engine, current, read, live, path, post, api, calls, hold, detail } = await fixture(

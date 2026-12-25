@@ -18,6 +18,7 @@ const reasons = {
   TERMINAL_LIMIT: '동시에 여는 터미널은 8개까지입니다. 사용하지 않는 창을 먼저 종료하세요.',
   BUDGET_EXHAUSTED: '후속 단계와 검토에 필요한 호출을 제외하면 재호출할 수 없습니다.',
 }
+import { usageBadge } from './usage-report.js'
 const explain = (err) => (Object.hasOwn(reasons, err) ? reasons[err] : errorText(err))
 const button = (key, name, glyph, primary = false, disabled = false) =>
   `<button type="button" data-part-action="${key}" class="${primary ? 'primary' : ''}" ${disabled ? 'disabled' : ''}>${icon(glyph, 14)}${e(name)}</button>`
@@ -161,6 +162,14 @@ export function createParticipants({
     node.dataset.call=turn?.call||''
     node.querySelector('header').title=role.id+' · 시도 '+node.dataset.attempt+(turn?' · 호출 '+turn.call:'')
     const head = node.querySelector('.part-heading')
+    const meter=node.querySelector('.part-meter')
+    if(meter){
+      const reading=usageBadge(current,role.id,snapshot)
+      if(meter.dataset.value!==reading){
+        meter.innerHTML=reading
+        meter.dataset.value=reading
+      }
+    }
     const state = headerState(model, slot)
     const heading = `<b>${e(role.name)}</b><span>${e(providers[role.provider] || role.provider)} ${e(turn?.model || role.model || '')}</span><small>${state}</small>`
     if (head.dataset.value !== heading) {
@@ -357,7 +366,7 @@ export function createParticipants({
         }
         node.addEventListener('focusin',select)
         node.addEventListener('click',select)
-        node.innerHTML = `<header><div class="part-heading"></div><button class="part-zoom" type="button" data-part-action="zoom" aria-label="${e(model.role.name)} 창 확대 또는 복원">${icon('fit', 15)}</button></header>
+        node.innerHTML = `<header><div class="part-heading"></div><button type="button" class="part-meter tiny" title="이 역할의 사용량과 한도" data-desk="usage" data-desk-role="${e(model.role.id)}"></button><button class="part-zoom" type="button" data-part-action="zoom" aria-label="${e(model.role.name)} 창 확대 또는 복원">${icon('fit', 15)}</button></header>
        <div class="st-tty" hidden></div><div class="part-log"></div>
        <footer><span class="part-detail"></span><div class="part-actions"></div></footer>`
         cards.set(key, (card = { node, model }))

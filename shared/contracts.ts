@@ -2,7 +2,7 @@ import type { Graph, AgentKind } from '../web/graph.js'
 import { z } from 'zod'
 import {validCostPlan,type CostPlan} from '../web/cost-policy.js'
 
-export const version = '0.11.0'
+export const version = '0.16.0'
 export const host = '127.0.0.1'
 // A separate PC-only preview can coexist with a working older daemon.
 export const port = process.env.AC_HOME && process.env.AC_STUDIO_PREVIEW === '1' ? 8768 : 8765
@@ -391,6 +391,7 @@ export type Check = {
 }
 export type Case = { id: string; status: 'passed' | 'failed' | 'skipped'; cause?: string; equalityFailure?: true }
 export type AgentRole = Role & {
+  referenceDelivery?: { attempt: string; sources: { id: string; attempt: string; hash: string; bytes: number }[] }
   slotState?: 'yielded' | 'requeued'
   hostPlanHash?: string
   readPaths?: string[]

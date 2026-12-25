@@ -41,6 +41,7 @@ export function sealRole(store: Store, run: Run, role: AgentRole, save = false) 
     role.signature,
     role.inputHash,
     role.feedbackHash,
+    ...(role.referenceDelivery?.attempt === role.attemptId ? [role.referenceDelivery] : []),
     ...(role.hostPlanHash ? [role.hostPlanHash] : []),
     role.summary,
     role.verdict,

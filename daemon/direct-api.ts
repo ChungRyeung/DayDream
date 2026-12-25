@@ -374,6 +374,12 @@ async function sendDirect(
       body: JSON.stringify(body),
     })
     if (!response.ok) {
+      if(response.status===429){
+        const retry=response.headers?.get?.('retry-after')
+        const reset=retry&&/^\d{1,7}$/.test(retry)?Date.now()+Number(retry)*1000:
+          retry&&retry.endsWith(' GMT')?Date.parse(retry):undefined
+        req.onMeter?.({limits:[{reached:true,retry:true,reset}]})
+      }
       await response.body?.cancel()
       throw new Problem(
         409,
@@ -384,7 +390,8 @@ async function sendDirect(
             : 'DIRECT_HTTP_FAILED',
       )
     }
-    const { text, actual, input_tokens, output_tokens } = decode(provider, await bounded(response))
+    const raw=await bounded(response)
+    const { text, actual, input_tokens, output_tokens } = decode(provider, raw)
     requireValid(!text.includes(JSON.stringify(verifiedKey).slice(1, -1)), 'DIRECT_UNEXPECTED_OUTPUT')
     requireValid(
       typeof actual === 'string' &&
@@ -398,7 +405,15 @@ async function sendDirect(
         output_tokens <= limit,
       'DIRECT_USAGE_INVALID',
     )
-    const usage = { input_tokens, output_tokens, billing: 'separate_api', costUsd: null }
+    const cached=provider==='gemini-api'?raw.usageMetadata?.cachedContentTokenCount:
+      provider==='anthropic-api'?raw.usage?.cache_read_input_tokens:raw.usage?.input_tokens_details?.cached_tokens
+    const written=provider==='anthropic-api'?raw.usage?.cache_creation_input_tokens:undefined
+    if(Number.isSafeInteger(cached)&&cached>=0)
+      req.onMeter?.({cacheBasis:provider==='anthropic-api'?'separate-field':provider==='gemini-api'?'unconfirmed':'input-detail'})
+    const usage = { input_tokens, output_tokens, billing: 'separate_api', costUsd: null,
+      ...(Number.isSafeInteger(cached)&&cached>=0?{cached_input_tokens:cached}:{}),
+      ...(Number.isSafeInteger(written)&&written>=0?{cache_write_tokens:written}:{}),
+    }
     req.onReply?.(usage, actual)
     if(canvas)requireValid(!looksSecret(text),'DIRECT_UNEXPECTED_OUTPUT')
     const proposal = req.task ? parseRole(text,req) : parseProposal(text, req)

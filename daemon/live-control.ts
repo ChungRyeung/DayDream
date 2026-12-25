@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
+import {swarmTask} from './swarm.ts'
 import {
   active,
   clean,
@@ -13,11 +14,13 @@ import { z } from '../shared/flow.ts'
 import { hashBody } from '../shared/local.ts'
 import type { Engine } from './engine.ts'
 import type { Store } from './store.ts'
+import { roleMeters } from './usage-report.ts'
 import { requiresLocalInference } from './provider-policy.ts'
 import type { ProviderRequest, Proposal } from './provider-types.ts'
 import { WorkflowTTY } from './workflow-tty.ts'
 import { revisePlan } from './host-plan.ts'
 import { revisionOptions, type RevisionOption } from './revision-scope.ts'
+import { patchReferences } from '../web/graph.js'
 
 const channel = 'pc-run-live-v1'
 const ruleChannel = 'pc-team-rules-v1'
@@ -38,6 +41,9 @@ const command = z.discriminatedUnion('action', [
     followUp:z.array(role).max(4).optional(),destination:role.optional(),
     rounds:z.union([z.literal(2),z.literal(3)]),source:z.number().int().positive().optional()}),
   z.strictObject({revision,action:z.literal('cancelExchange')}),
+  z.strictObject({revision,action:z.literal('batch'),timeout:z.number().int().min(10).max(300),
+    members:z.array(z.strictObject({role,attempt:z.uuid(),required:z.boolean(),text:z.string().trim().min(1).max(1024)})).min(1).max(6)}),
+  z.strictObject({revision,action:z.literal('ackBatch'),group:z.number().int().positive()}),
   z.strictObject({ revision, action: z.literal('instruct'), role, text: z.string().trim().min(1).max(2048),
     adviceAttempt:z.uuid().optional() }),
   z.strictObject({ revision, action: z.literal('clear'), role }),
@@ -50,9 +56,13 @@ const command = z.discriminatedUnion('action', [
 ])
 type Command = z.infer<typeof command>
 type Update = {
+  group?:number
+  members?:{role:string;required:boolean;attempt:string}[]
+  until?:string
+  result?:'complete'|'incomplete'|'cancelled'|'timeout'
   seq: number
   at: string
-  kind: Command['action'] | 'send' | 'reply' | 'error' | 'check' | 'waiting' | 'advice'
+  kind: Command['action'] | 'send' | 'reply' | 'error' | 'check' | 'waiting' | 'advice' | 'clarification'
   attempt?: string
   parent?: number
   role: string
@@ -210,8 +220,9 @@ export class LiveControl {
       this.activeTools.delete(id)
     }
   }
-  consult?: (actor: AgentRole, brief: string, signal: AbortSignal,local?:boolean) => Promise<string>
+  consult?: (actor: AgentRole, brief: string, signal: AbortSignal,local?:boolean, onQuestion?:(text:string)=>void) => Promise<string>
   private consulting?: AbortController
+  private blockedBatch?:number
   private get participants() {
     const roles = Object.values(this.run.team!.roles)
     if (!this.consult || !this.hold || !this.waiting.size || this.consulting || this.draining.length ||
@@ -312,12 +323,14 @@ export class LiveControl {
             [{id:key,model:a.model,attempt:a.attemptId}]:[]
         }):[],
       consulting: !!this.consulting,
+      blockedBatch:this.blockedBatch,
       attempt: this.run.attemptId,
       budget: {
         used: this.run.team!.calls, limit: this.run.team!.maxCalls,
         consultations: this.run.team!.consultations ?? 0,
         tokenLimit:this.tokenLimit, reason:this.meterReason,
         usage: this.run.team!.usage,
+        meters: controllable ? roleMeters(this.store,this.run) : {},
       },
       editable,
       pending: Object.fromEntries(
@@ -425,6 +438,7 @@ export class LiveControl {
       return
     }
     if (kind === 'pause' || kind === 'resume') {
+      if(kind==='resume'&&this.blockedBatch) throw new Problem(409,'BATCH_REVIEW_REQUIRED')
       if (kind==='resume' && this.meterReason) throw new Problem(409,'USAGE_HOLD')
       if (this.consulting) throw new Problem(409, 'CONSULT_BUSY')
       if (this.paused === (kind === 'pause')) stale()
@@ -450,6 +464,82 @@ export class LiveControl {
       const controller=this.consulting
       if(!controller)stale()
       this.append({kind:'cancelExchange',role:'host',from:['user'],to:'host',text:'추가 업무 취소 요청'},()=>controller.abort())
+      return
+    }
+    if(c.action==='ackBatch'){
+      if(this.blockedBatch!==c.group||this.consulting)stale()
+      this.append({kind:'ackBatch',group:c.group,role:'host',from:['user'],to:'host',
+        text:'미완료 하위 업무 확인 · 별도 재개 필요'},()=>{this.blockedBatch=undefined})
+      return
+    }
+    if(c.action==='batch'){
+      const team=this.run.team!, group=this.revision+1
+      if(this.consulting||this.blockedBatch||!state.paused||!this.consult||current.input.automation)
+        throw new Problem(409,'CONSULT_BUSY')
+      if(new Set(c.members.map(m=>m.role)).size!==c.members.length)throw new Problem(409,'DUPLICATE_ROLE')
+      const pending=Object.values(team.roles).filter(r=>r.required!==false&&r.state==='queued'&&r.identity&&!r.sourceAttempt).length
+      if(this.meterReason||team.costLedger?.hold||team.calls+pending+c.members.length>team.maxCalls||
+         (team.consultations??0)+c.members.length>6)throw new Problem(409,'BUDGET_EXHAUSTED')
+      const members=c.members.map(m=>{
+        if(!state.participants.includes(m.role))stale()
+        const actor=team.roles[m.role]
+        if(actor.attemptId!==m.attempt)stale()
+        if(!['ollama','lmstudio'].includes(actor.provider))throw new Problem(403,'LOCAL_ONLY_REQUIRED')
+        if(privateText(m.text)||clean(m.text)!==m.text)throw new Problem(400,'SECRET_DETECTED')
+        return {...m,actor}
+      })
+      const deadline=Date.now()+c.timeout*1000
+      this.append({kind:'batch',role:'host',from:['user'],to:'host',group,
+        members:members.map(({role,attempt,required})=>({role,attempt,required})),
+        until:new Date(deadline).toISOString(),text:'로컬 하위 업무 '+members.length+'건 · 읽기 전용'},()=>{
+        const controller=this.consulting=new AbortController()
+        const timer=setTimeout(()=>controller.abort('deadline'),c.timeout*1000)
+        queueMicrotask(async()=>{
+          const completed=new Set<string>()
+          try{
+            // Share the normal model locks and budget. Each specialist sees only
+            // their own operator-approved brief, never a sibling response.
+            for(const m of members){
+              if(controller.signal.aborted||Date.now()>=deadline||this.meterReason||team.costLedger?.hold)break
+              if(!this.paused||!this.controllable(this.store.get(this.run.id))||
+                team.roles[m.role]!==m.actor||m.actor.attemptId!==m.attempt)break
+              const brief=JSON.stringify({question:m.text,mode:'read-only independent advisory'})
+              const parent=this.revision+1
+              this.append({kind:'consult',role:m.role,attempt:m.attempt,provider:m.actor.provider,
+                group,parent:group,from:['user'],to:m.role,text:'하위 업무 시작 · 지시 원문 비저장',bytes:Buffer.byteLength(brief)})
+              try{
+                let question=''
+                const response=await this.consult!(m.actor,brief,controller.signal,true,text=>{question=text})
+                if(controller.signal.aborted||Date.now()>=deadline||this.consulting!==controller||
+                  !this.paused||!this.controllable(this.store.get(this.run.id))||
+                  team.roles[m.role]!==m.actor||m.actor.attemptId!==m.attempt)break
+                if(question){
+                  this.append({kind:'clarification',group,parent,role:m.role,attempt:m.attempt,from:[m.role],to:'user',text:excerpt(question,1024)})
+                  continue
+                }
+                if(!response.trim()||privateText(response))throw new Problem(400,'SECRET_DETECTED')
+                this.append({kind:'advice',group,parent,role:m.role,attempt:m.attempt,from:[m.role],to:'host',text:excerpt(response,1024)})
+                completed.add(m.role)
+              }catch{
+                if(controller.signal.aborted)break
+                this.append({kind:'error',group,parent,role:m.role,attempt:m.attempt,from:[m.role],to:'host',text:'유효한 하위 결과 없음'})
+              }
+            }
+          }catch{ /* Keep a failed or interrupted group distinct from successful completions. */ }
+          finally{
+            clearTimeout(timer)
+            const missing=members.some(m=>m.required&&!completed.has(m.role))
+            const result=Date.now()>=deadline||controller.signal.reason==='deadline'?'timeout':
+              controller.signal.aborted?'cancelled':completed.size===members.length?'complete':'incomplete'
+            if(missing)this.blockedBatch=group
+            if(this.consulting===controller)this.consulting=undefined
+            try{
+              this.append({kind:'batch',group,parent:group,result,role:'host',from:['host'],to:'host',
+                text:'결과 수집 '+completed.size+'/'+members.length+(missing?' · 필수 결과 확인 필요':' · 사용자 재개 대기')})
+            }catch{ /* The run may have closed while a provider was stopping. */ }
+          }
+        })
+      })
       return
     }
     const key = c.role
@@ -675,6 +765,14 @@ export class LiveControl {
   }
   send(r: AgentRole, request: ProviderRequest, instruction: string, extra: boolean) {
     const g = this.run.input.graph
+    // Identify the read-only artifacts present in the assembled host input.
+    // This is not an acknowledgement from the model or an audit of PTY edits.
+    const refs = g ? patchReferences(g, r.id).flatMap(id => {
+      const source = this.run.team!.roles[id]
+      if (!source?.patch || !source.patchHash || source.state !== 'completed') return []
+      return [{ id, attempt: source.attemptId, hash: source.patchHash, bytes: Buffer.byteLength(source.patch) }]
+    }) : []
+    if (refs.length) r.referenceDelivery = { attempt: r.attemptId, sources: refs }
     const from = g
       ? g.edges
           .filter((e) => e.to.startsWith(r.id + '.') && !e.to.endsWith('.guard'))
@@ -691,12 +789,18 @@ export class LiveControl {
     const plans = from.flatMap((key) => {
       const upstream = this.run.team!.roles[key]
       if (!upstream?.summary || (upstream.nodeRole ?? upstream.id) !== 'plan') return []
+      if(g?.nodes.some(n=>n.id===key&&n.config.orchestrator)){
+        if(!g.edges.some(e=>e.from===key+'.plan'&&e.to===r.id+'.plan'))return []
+        const task=swarmTask(g,key,r.id,upstream.summary)
+        return instruction.includes(JSON.stringify(task))?[key+' → '+r.id+' · '+excerpt(task,240)]:[]
+      }
       return instruction.includes(JSON.stringify(upstream.summary)) ||
         request.files.some((f) => f.path === key + '.plan.txt' && f.content === upstream.summary)
         ? [key + ' → ' + excerpt(upstream.summary, 240)]
         : []
     })
     const preview = [
+      refs.length ? '참고 변경 ' + refs.map(x => x.id).join(' + ') + ' → ' + r.id + ' · 읽기 전용' : '',
       ...plans,
       g?.nodes.find((n) => n.id === r.id)?.config.instruction,
       instruction.split('\n', 1)[0].split('Review data: ', 1)[0],

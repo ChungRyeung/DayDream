@@ -2,7 +2,7 @@ import {effectiveSettings} from './setting-sources.ts'
 import {assertSettings,registerSettings} from './setting-versions.ts'
 import { rememberBindings } from './run-evidence.ts'
 import { correctionPlan, routingOptions } from './review-routing.ts'
-import { workspaceCode,workspaceOps,workspaceTests } from '../web/graph.js'
+import { patchReferences,workspaceCode,workspaceOps,workspaceTests } from '../web/graph.js'
 import { hostPlan } from './host-plan.ts'
 import {localBounds} from './local-models.ts'
 import { requiresLocalInference, requireLocalGraph, requireVerifiedLocal } from './provider-policy.ts'
@@ -10,6 +10,9 @@ import { randomUUID } from 'node:crypto'
 import { relative } from 'node:path'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { flowInput, flowRun, z, type FlowInput } from '../shared/flow.ts'
+import { validateTicket, linkTicket, verifyTicket } from './project-board.ts'
+const workTicket = z.strictObject({cardId:z.uuid(),stamp:z.string().regex(/^[a-f0-9]{64}$/)}).optional()
+type PcFlowInput = FlowInput & {workTicket?:z.infer<typeof workTicket>}
 import {
   selection,
   canvasAssignment as assignment,
@@ -132,6 +135,7 @@ function routeFor(n: Node, graph: Graph, input: RunInput, store: Store, inspectA
   if(c.localCheck&&suites.some(p=>!input.tests.includes(p)))
     ensure(c.role==='test'&&suites.every(p=>input.tests.includes(p)||writePaths.includes(p)),'LOCAL_OUT_OF_SCOPE',403)
   ensure(new Set(files).size === files.length && files.length <= 32, 'REVIEW_SCOPE_INVALID')
+  const references = patchReferences(graph, n.id).map(id => id + '.patch')
   return {
     ...settings,
     settingsSources:sources.map(x=>[x.id,x.config.settingsLayer??'linked',inherit]),
@@ -145,7 +149,7 @@ function routeFor(n: Node, graph: Graph, input: RunInput, store: Store, inspectA
     files,
     readOnly: files.filter((p) => !writePaths.includes(p)),
     target,
-    reference: source(graph, n.id, 'reference'),
+    ...(references.length > 1 ? { references } : { reference: references[0] }),
     plan: source(graph, n.id, 'plan') ?? source(graph, n.id, 'request'),
     instruction: c.instruction,
   }
@@ -186,7 +190,7 @@ function replyFor(engine: Engine, body: FlowInput) {
 }
 export async function planCanvas(
   engine: Engine,
-  body: FlowInput,
+  body: PcFlowInput,
   options: {
     botContext?: string
     inspectAll?: boolean
@@ -279,6 +283,7 @@ export async function planCanvas(
   ensure(!relative(input.dir, preview.root), 'WORKSPACE_CHANGED')
   ensure(!files.some((f) => looksSecret(f.content)), 'SECRET_DETECTED', 400)
   input.dir = preview.root
+  if(body.workTicket)await verifyTicket(engine,{...body.workTicket,dir:input.dir},!!graph.localOnly)
   input.expectedHash = preview.baseHash
   const configs = graph.nodes
     .filter((n) => n.kind === 'Agent')
@@ -451,7 +456,7 @@ export async function planCanvas(
     os: process.platform,
     arch: process.arch,
   })
-  const planHash = hashBody([snapshotHash, flowId, version, report.internal])
+  const planHash = hashBody([snapshotHash, flowId, version, report.internal,...(body.workTicket?[body.workTicket]:[])])
   input.planHash = planHash
   const summary = {
     ...report,
@@ -591,7 +596,7 @@ export async function verifyResources(run: Run, store: Store) {
 export function launchCanvas(
   engine: Engine,
   k: string,
-  body: FlowInput & { planHash?: string; allowSend?: boolean },
+  body: PcFlowInput & { planHash?: string; allowSend?: boolean },
   plan?: CanvasPlan,
 ) {
   const { store } = engine
@@ -612,7 +617,11 @@ export function launchCanvas(
         decisionHash: undefined,
       })
     }
-    return createRun(store, k, plan)
+    const task=body.workTicket&&{...body.workTicket,dir:plan.input.dir}
+    if(task)validateTicket(store,task,!!plan.input.graph?.localOnly)
+    const created=createRun(store,k,plan)
+    if(task)linkTicket(store,{...task,runId:created.id})
+    return created
   })
   const run = store.get(receipt.runId)
   if (fresh) engine.start(run, undefined, undefined, { canvas: plan })
@@ -662,7 +671,7 @@ export function canvasRoutes(app: FastifyInstance, engine: Engine, key: Reader) 
       const report = analyze((req.body as FlowInput)?.graph)
       if (report.errors.length)
         return reply.code(409).send({ error: report.errors[0].code, errors: report.errors })
-      const body = (launch ? flowRun : flowInput).parse(req.body)
+      const body = (launch ? flowRun.extend({workTicket}) : flowInput.extend({workTicket})).parse(req.body)
       const k = launch ? key(req) : undefined
       const plan = k && store.receipt(k) ? undefined : await planCanvas(engine, body)
       if (!k) return plan!.summary

@@ -1,0 +1,147 @@
+.ud-plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 410px), 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.ud-pace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: clamp(266px, 30vh, 300px);
+  padding: 15px 17px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--ud-line);
+  background: var(--ud-card);
+  color: var(--ud-ink);
+  box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.ud-pace-head, .ud-pace-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 5px 12px;
+  flex-wrap: wrap;
+  line-height: 1.4;
+}
+.ud-pace-head h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ud-ink);
+  margin: 0;
+}
+.ud-pace-head h3 span {
+  margin-left: 2px;
+  color: var(--ud-muted);
+  font-weight: 550;
+  font-size: 12px;
+}
+.ud-pace-head small, .ud-pace-foot, .ud-pace-foot small {
+  color: var(--ud-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: keep-all;
+}
+.ud-pace-foot {
+  justify-content: space-between;
+}
+.ud-pace-foot > span {
+  white-space: nowrap;
+}
+.ud-pace-foot > span::before {
+  display: inline-block;
+  width: 17px;
+  margin-right: 6px;
+  vertical-align: 3px;
+  border-top: 1px dashed currentColor;
+  content: '';
+}
+.ud-pace-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin: 20px 10px 37px 32px;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ud-pace-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  cursor: crosshair;
+}
+.ud-pace-svg svg[overflow="visible"] { overflow: visible; }
+.ud-pace-grid { pointer-events: none; }
+.ud-pace-grid line { stroke: var(--ud-line); }
+.ud-pace-grid text { fill: var(--ud-muted); font-size: 11px; }
+.ud-pace-v { opacity: .58; }
+.ud-pace-grid [data-ud-hot] { fill: #e06060; fill-opacity: .055; }
+.ud-pace-grid [data-ud-pace-guide] {
+  stroke: var(--ud-muted);
+  stroke-width: 1.15;
+  stroke-dasharray: 4 5;
+  stroke-opacity: .78;
+}
+.ud-pace-stroke {
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ud-pace-wash { fill-opacity: .064; pointer-events: none; }
+.ud-pace-active .ud-pace-wash { fill-opacity: .14; }
+.ud-pace-active .ud-pace-stroke { stroke-width: 2.8; }
+.ud-pace-dim { opacity: .28; }
+.ud-pace-end, .ud-pace-probe circle { stroke: var(--ud-card); stroke-width: 1.6; }
+.ud-pace-end, .ud-pace-badge { cursor: pointer; }
+.ud-pace-badge text {
+  font: 700 11px system-ui, sans-serif;
+  fill: #101927;
+}
+.ud-pace-badge:focus-visible rect, .ud-pace-badge[aria-pressed="true"] rect {
+  stroke: var(--ud-ink);
+  stroke-width: 1.5;
+}
+.ud-pace-probe { pointer-events: none; }
+.ud-pace-probe line {
+  stroke: var(--ud-muted);
+  stroke-dasharray: 2 4;
+  opacity: .6;
+}
+.ud-pace-tip, .ud-pace-empty {
+  position: absolute;
+  color: var(--ud-ink);
+  background: var(--ud-card);
+  border: 1px solid var(--ud-line);
+  border-radius: 8px;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+  padding: 7px 10px;
+  max-width: 100%;
+  word-break: keep-all;
+}
+.ud-pace-tip {
+  z-index: 3;
+  box-shadow: 0 4px 16px #0003;
+}
+.ud-pace-tip strong, .ud-pace-tip span { display: block; overflow-wrap: anywhere; }
+.ud-pace-tip span { color: var(--ud-muted); font-size: 11px; }
+.ud-pace-empty {
+  inset: 50% auto auto 50%;
+  transform: translate(-50%,-50%);
+  text-align: center;
+  width: max-content;
+  color: var(--ud-muted);
+  cursor: default;
+}
+@container (max-width: 355px) {
+  .ud-pace-foot { gap: 3px; flex-direction: column; }
+  .ud-pace-field { margin: 17px 4px 32px 27px; }
+  .ud-pace-head small, .ud-pace-foot small { font-size: 10px; }
+}

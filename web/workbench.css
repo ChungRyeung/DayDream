@@ -1,0 +1,59 @@
+#workbench { position:fixed; inset:0 0 0 auto; width:min(100vw,var(--desk-width,420px)); display:grid; grid-template-rows:auto auto minmax(0,1fr); z-index:38; background:var(--panel); color:var(--text); border-left:1px solid var(--line); box-shadow:-14px 0 46px #0003; font-size:13px; text-align:left }
+#workbench[hidden],#workbench [hidden] {display:none!important}
+#workbench button {flex-shrink:0}
+#workbench button[aria-pressed=true] {background:color-mix(in srgb,var(--primary) 10%,var(--panel));color:var(--primary);border-color:color-mix(in srgb,var(--primary) 35%,var(--line))}
+.desk-edge {position:absolute; height:100%; width:7px; left:-4px; cursor:col-resize; touch-action:none;z-index:1}
+.desk-edge:hover,.desk-edge:focus-visible {background:var(--primary)}
+.desk-head {display:flex;align-items:center;gap:4px;padding:12px 14px 8px}
+.desk-head>div {flex:1;min-width:0}
+.desk-head span {font-size:11px;color:var(--meta)}
+.desk-head strong {display:block;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.desk-tabs {display:flex;gap:3px;overflow:auto;padding:4px 10px 10px;border-bottom:1px solid var(--line);scrollbar-width:thin}
+.desk-tabs button {flex:1 0 auto;padding:6px;font-size:12px;border:1px solid transparent;border-radius:7px;color:var(--secondary);background:transparent}
+.desk-contents {min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.desk-page {padding:14px 12px 36px 16px;overflow-wrap:anywhere;container-type:inline-size}
+.desk-page h3 {margin:16px 0 9px;font-size:14px}
+.desk-page h3:first-child {margin-top:0}
+.desk-page p {line-height:1.6;margin:6px 0}
+.desk-page pre {white-space:pre-wrap;word-break:break-word;max-height:25rem;overflow:auto}
+.desk-blank {padding:28px 10px;text-align:center;color:var(--secondary)}
+.dd-h-section {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 10px}
+.dd-lineage,.dd-series-picker {max-height:30dvh;overflow:auto;display:grid;gap:4px;margin-bottom:10px;scrollbar-width:thin}
+.dd-leaf {display:grid;grid-template-columns:1fr auto;gap:4px;text-align:left;white-space:normal}
+.dd-leaf small {grid-column:1/-1}
+.dd-leaf.depth-1 {margin-left:10px}
+.dd-leaf.depth-2 {margin-left:20px}
+.dd-leaf.depth-3 {margin-left:30px}
+.dd-leaf.depth-4 {margin-left:40px}
+.dd-role-tiles {display:grid;grid-template-columns:repeat(auto-fit,minmax(146px,1fr));gap:5px;margin-bottom:10px}
+.dd-role-tiles>button {display:block;white-space:normal;text-align:left}
+.dd-role-tiles small,.dd-series-picker small {display:block;margin-top:4px;color:var(--meta)}
+.dd-series-picker label {display:flex;flex-direction:row;align-items:center;gap:8px;padding:7px;border-bottom:1px solid var(--line)}
+.dd-hop,.dd-next {border-left:2px solid var(--line);padding:6px 12px;margin:6px}
+.dd-next.now {border-color:var(--primary);background:var(--raised);border-radius:0 10px 10px 0}
+.dd-next button {background:transparent;border:0;padding:0;justify-content:flex-start;text-align:left}
+.dd-next button[data-guide="role"] {white-space:normal;max-width:100%;line-height:1.6}
+.dd-next button[data-guide="role"]:not(:first-child) {margin:5px 0 3px 28px;width:calc(100% - 28px);font-size:12px;text-decoration:underline;text-underline-offset:3px}
+.dd-next button>span {width:24px;height:24px;display:grid;place-items:center;border-radius:50%;background:var(--field);color:var(--primary);font:12px var(--mono)}
+.dd-next p {padding-left:30px;font-size:12px;color:var(--secondary)}
+.dd-guide-highlight {outline:3px solid var(--primary)!important;outline-offset:3px}
+#rail {overflow:auto;scrollbar-width:thin}
+#rail>* {flex-shrink:0}
+.dd-pinned #workbench {box-shadow:none}
+.dd-pinned #studio:not([hidden]) {right:var(--desk-width)}
+.dd-pinned.dd-split #canvas {width:calc((100vw - var(--desk-width)) * var(--desk-split,.48))}
+.dd-pinned.dd-split #studio:not([hidden]) {left:calc((100vw - var(--desk-width)) * var(--desk-split,.48))}
+.dd-pinned:not(.dd-split) #canvas,.dd-pinned #shell {width:calc(100% - var(--desk-width))}
+.dd-pinned #shell {--list-w:195px;--pane-w:clamp(275px,22vw,400px)}
+.dd-pinned #canvas .cv-top-actions {min-width:0;overflow:auto;scrollbar-width:thin}
+.dd-pinned #canvas .cv-top-actions>* {flex-shrink:0}
+#studio [data-desk],#canvas [data-desk] {flex-shrink:0;white-space:nowrap}
+.dd-split #cv-head [data-desk=board] {order:-3}
+.dd-readout {display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-width:0}
+.dd-readout button {border:1px solid var(--line);font-size:11px;min-height:24px;padding:3px 7px}
+#studio .part-meter {max-width:39%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:11px;padding:3px 6px;min-height:23px}
+#studio .st-tabs {overflow-x:auto;scrollbar-width:thin}
+#studio .st-tabs>div:first-child{flex-shrink:0}
+body:has(#workbench:not([hidden])) #notice:not(:empty) {z-index:48}
+@media(max-width:1249px){[data-desk-control=pin]{display:none}}
+@media(max-width:680px){.desk-edge{display:none} #workbench{max-height:88dvh;top:auto;border-top:1px solid var(--line);width:100%;height:78dvh}.desk-head{padding:6px 12px}.desk-head>div>span{display:none}}

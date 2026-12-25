@@ -117,6 +117,28 @@ test('Single JSONL turn preserves CRLF, session, question and bounded usage', ()
   assert.equal(read([...events.slice(0, 2), answer, events[4]]).question, '대상은?')
 })
 
+test('Codex exec attributes only explicit cached input and retains completed usage on invalid output', () => {
+  const trace: unknown[] = []
+  const run = (items: unknown[]) => parseTurn(items.map((item) => JSON.stringify(item)).join('\n'), {
+    files, onSession: () => {}, onMeter: (sample) => trace.push(sample),
+  })
+  const finish = (cached: number) => ({
+    type: 'turn.completed', usage: { input_tokens: 30, output_tokens: 20, cached_input_tokens: cached },
+  })
+  assert.deepEqual(run(events).usage, events.at(-1)?.usage)
+  assert.deepEqual(run([...events.slice(0, -1), finish(31)]).usage, finish(31).usage)
+  assert.deepEqual(trace, [])
+  assert.deepEqual(run([...events.slice(0, -1), finish(0)]).usage, finish(0).usage)
+  assert.deepEqual(trace.splice(0), [{ cacheBasis: 'input-detail' }])
+  const bad = message({ ...proposal, edits: [{ path: '../out', content: 'private' }] })
+  const completed = [...events.slice(0, 2), bad, finish(12)]
+  assert.throws(() => run(completed), /OUT_OF_SCOPE/)
+  assert.deepEqual(trace.splice(0), [{ cacheBasis: 'input-detail' }, { failedUsage: finish(12).usage }])
+  assert.throws(() => run([...completed, ...events]), /UNEXPECTED_EVENT/)
+  assert.throws(() => run([...events.slice(0, -1), finish(-1)]), /USAGE_MISSING/)
+  assert.deepEqual(trace, [])
+})
+
 test('Missing usage, incomplete turns, additional tool activity and out-of-scope edits cannot yield a proposal', () => {
   assert.throws(() => read(events.slice(0, -1)), /INCOMPLETE_TURN/)
   assert.throws(() => read([...events.slice(0, -1), { type: 'turn.completed' }]), /USAGE_MISSING/)

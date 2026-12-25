@@ -265,7 +265,7 @@ test('Gemini private workspace enforces Google login, disables tools/hooks and e
     assert.deepEqual(p.models, ['gemini-3.5-flash'])
     const res = await executeCloud(p, { ...request(cwd), model: p.models[0] }, env, run)
     assert.equal(res.actualModel, 'gemini-3.5-flash')
-    assert.deepEqual(res.usage, { ...usage, cached_input_tokens: 0 })
+    assert.deepEqual(res.usage, usage)
     for (const [code, stderr, expected] of [
       [0, 'Security Warning: Skipping system settings file', 'GEMINI_CONTROLS_UNCONFIRMED'],
       [
@@ -433,7 +433,7 @@ test('V16/V92 · both login adapters preserve review evidence and count used rep
     assert.equal(reviewed.targetHash, targetHash)
     assert.equal(reviewed.verdict, 'approved')
     assert.deepEqual(reviewed.reviewedPaths, ['a.ts'])
-    assert.deepEqual(seen, [[{ ...usage, cached_input_tokens: 0 }, model]])
+    assert.deepEqual(seen, [[usage, model]])
     assert.throws(
       () => parseCloudTurn(id, turn(answer.replace(targetHash, 'a'.repeat(64))), req),
       /REVIEW_TARGET_CHANGED/,
@@ -451,6 +451,156 @@ test('V16/V92 · both login adapters preserve review evidence and count used rep
     assert.throws(() => parseCloudTurn(id, turn(reply), { ...testRole, model: 'other' }), /MODEL_CHANGED/)
     assert.equal(seen.length, 4)
   }
+})
+
+test('distinguish missing cache counters, explicit zero and populated fields', () => {
+  const claudeUsage=(counts:object)=>parseCloudTurn('claude',lines([
+    ...claude.slice(0,-1),{...end,usage:{...usage,...counts}},
+  ]),request('')).usage
+  assert.deepEqual(claudeUsage({}),usage)
+  assert.deepEqual(claudeUsage({cache_read_input_tokens:0}),{...usage,cached_input_tokens:0})
+  assert.deepEqual(claudeUsage({cache_read_input_tokens:15,cache_creation_input_tokens:4}),
+    {...usage,cached_input_tokens:15,cache_write_tokens:4})
+})
+
+test('Claude usage observations exclude account information and unrelated CLI metadata', () => {
+  const samples:unknown[]=[]
+  parseCloudTurn('claude',lines([
+    init,
+    {type:'rate_limit_event',session_id:init.session_id,rate_limit_info:{rateLimitType:'five_hour',resetsAt:8000,
+      utilization:0.36,account:'not-for-reports',status:'allowed'}},
+    {...end,total_cost_usd:0.05,modelUsage:{[init.model]:{contextWindow:8192,config:'private'}}},
+  ]),{...request(''),onMeter:row=>samples.push(row)})
+  assert.deepEqual(samples,[{context:8192,reportedUSD:0.05,
+    limits:[{window:300,reset:8000000,percent:36,reached:false}]}])
+})
+
+const rateEvent = (info: object) => ({
+  type: 'rate_limit_event', session_id: init.session_id, rate_limit_info: info,
+})
+const limited = rateEvent({ status: 'rejected', rateLimitType: 'five_hour', utilization: 1, resetsAt: 8000 })
+const failed = {
+  ...end, session_id: init.session_id, subtype: 'error_during_execution', is_error: true,
+  usage: { ...usage, cache_read_input_tokens: 5, cache_creation_input_tokens: 3, user: 'private' },
+  modelUsage: { [init.model]: { contextWindow: 8192 } }, total_cost_usd: 0.07,
+  result: 'failed', errors: ['private'],
+}
+const reportedFailure = {
+  failedUsage: { ...usage, cached_input_tokens: 5, cache_write_tokens: 3 },
+  cacheBasis: 'separate-field', context: 8192, reportedUSD: 0.07,
+}
+const rejectedLimit = { window: 300, reset: 8000000, percent: 100, reached: true }
+
+test('Claude streams verified limits before exit, and rejected calls meter counters without marking delivery complete', async () => {
+  await scratch('claude', async (cwd, file, env) => {
+    const cli = fake('claude')
+    const profile = await inspectCloud('claude', file, cwd, env, cli)
+    const samples: unknown[] = []
+    let sessions = 0, replies = 0
+    const events = [
+      init,
+      rateEvent({ status: 'allowed_warning', rate_limit_type: 'seven_day', utilization: 0.75, resets_at: 9000 }),
+      limited, failed,
+    ]
+    await assert.rejects(executeCloud(profile, {
+      ...request(cwd), model: 'sonnet',
+      onMeter: row => samples.push(row),
+      onReply: () => { replies++ },
+      onSession: () => { sessions++ },
+    }, env, async (file, args, opts) => {
+      if (!opts.input) return cli(file, args, opts)
+      for (const event of events) opts.onJsonLine?.(event)
+      assert.deepEqual(samples, [
+        { limits: [{ window: 10080, percent: 75, reset: 9000000, reached: false }] },
+        { limits: [rejectedLimit] },
+      ])
+      return { ...ok(lines(events)), code: 1 }
+    }), /CLAUDE_RATE_LIMIT/)
+    assert.equal(samples.length, 3)
+    assert.deepEqual(samples.at(-1), reportedFailure)
+    assert.equal(replies, 0)
+    assert.equal(sessions, 0)
+    assert.doesNotMatch(JSON.stringify(samples), /private|test-123|failedUsage.*result/)
+  })
+})
+
+test('Claude retains verified buffered limits and error counters but never guesses an account window', () => {
+  const samples: unknown[] = []
+  const req = { ...request(''), onMeter: (row: unknown) => samples.push(row), onReply: () => assert.fail('no reply') }
+  assert.throws(() => parseCloudTurn('claude', lines([init, limited, failed]), req), /CLAUDE_RATE_LIMIT/)
+  assert.deepEqual(samples.pop(), { ...reportedFailure, limits: [rejectedLimit] })
+  const truncated = { ...end, session_id: init.session_id, stop_reason: 'max_tokens' }
+  assert.throws(() => parseCloudTurn('claude', lines([init, truncated]), req), /CLOUD_INCOMPLETE_TURN/)
+  assert.deepEqual(samples.pop(), { failedUsage: usage })
+  const credits = rateEvent({ status: 'rejected', errorCode: 'credits_required', rateLimitType: 'seven_day_opus' })
+  assert.throws(() => parseCloudTurn('claude', lines([init, credits]), req), /CLAUDE_BILLING_RESTRICTED/)
+  assert.deepEqual(samples.pop(), { limits: [{ window: undefined, percent: undefined, reset: undefined, reached: true }] })
+  for (const change of [
+    { session_id: undefined }, { session_id: 'another' }, { num_turns: 2 }, { permission_denials: ['Bash'] },
+    { usage: { ...usage, output_tokens: -1 } }, { modelUsage: { 'claude-opus-5': {} } },
+  ]) {
+    assert.throws(() => parseCloudTurn('claude', lines([init, { ...failed, ...change }]), req))
+  }
+  assert.deepEqual(samples, [])
+})
+
+test('Claude live observations never replace the final proposal or break the console observer', async () => {
+  await scratch('claude', async (cwd, file, env) => {
+    const cli = fake('claude')
+    const profile = await inspectCloud('claude', file, cwd, env, cli)
+    const statuses: string[] = []
+    let measurements = 0, replies = 0
+    const events = [init,
+      rateEvent({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0 }),
+      rateEvent({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.1 }),
+      { ...end, session_id: init.session_id },
+    ]
+    const result = await executeCloud(profile, {
+      ...request(cwd),
+      onMeter: () => { measurements++; throw Error('report unavailable') },
+      onReply: () => { replies++ },
+      onProgress: event => statuses.push(event.text),
+    }, env, async (file, args, opts) => {
+      if (!opts.input) return cli(file, args, opts)
+      await opts.beforeStart?.()
+      for (const event of events) opts.onJsonLine?.(event)
+      return ok(lines(events))
+    })
+    assert.equal(measurements, 2)
+    assert.equal(replies, 1)
+    assert.equal(result.summary, 'fixed')
+    assert.ok(statuses.includes('system.init'))
+    assert.ok(statuses.includes('result'))
+  })
+})
+
+test('Claude refuses unbound, cross-session and malformed telemetry in live and buffered paths', async () => {
+  await scratch('claude', async (cwd, file, env) => {
+    const cli = fake('claude')
+    const profile = await inspectCloud('claude', file, cwd, env, cli)
+    for (const events of [
+      [limited, init, failed],
+      [{ ...init, apiKeySource: 'environment' }, limited, failed],
+      [{ ...init, tools: ['Bash'] }, limited, failed],
+      [{ ...init, model: 'claude-opus-5' }, limited, failed],
+      [init, { ...limited, session_id: 'another' }, limited, failed],
+      [init, { ...limited, session_id: undefined }, { ...failed, session_id: undefined }],
+      [init, rateEvent({ status: 'allowed', utilization: 2, resetsAt: -12 })],
+      [init, rateEvent({ status: 'allowed', utilization: 0.1, rateLimitType: 'five_hour', rate_limit_type: 'seven_day' })],
+      [init, { ...end, session_id: init.session_id }, limited],
+      [init, { ...end, session_id: init.session_id }],
+    ]) {
+      const samples: unknown[] = []
+      await assert.rejects(executeCloud(profile, {
+        ...request(cwd), model: 'sonnet', onMeter: row => samples.push(row),
+      }, env, async (file, args, opts) => {
+        if (!opts.input) return cli(file, args, opts)
+        for (const event of events) opts.onJsonLine?.(event)
+        return { ...ok(lines(events)), code: 1 }
+      }), /CLAUDE_EXEC_FAILED/)
+      assert.deepEqual(samples, [])
+    }
+  })
 })
 
 test('reject tool activity, unapproved paths, mismatched models, missing usage and partial turns', () => {

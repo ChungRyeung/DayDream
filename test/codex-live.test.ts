@@ -142,6 +142,40 @@ test('Codex live declines overridden endpoints and conflicting authentication be
     assert.ok(!attempt.sent.some((m) => m.method === 'account/read' || m.method === 'thread/start'))
   }
 })
+test('Codex passes numeric rate observations and leaves an absent cache counter unknown', async () => {
+  const trace:unknown[]=[]
+  const call=mock({onMeter:row=>trace.push(row)})
+  await call.started
+  call.notify('account/rateLimits/updated',{rateLimits:{
+    account:'DO_NOT_STORE',primary:{usedPercent:12,resetsAt:10000,windowDurationMins:300}
+  }})
+  call.notify('thread/tokenUsage/updated',{tokenUsage:{
+    modelContextWindow:512,last:{inputTokens:250,outputTokens:90}
+  }})
+  call.notify('item/completed',{item:{type:'agentMessage',text:'{}',phase:'final_answer'}})
+  call.notify('turn/completed',{turn:{id:turn,status:'completed'}})
+  assert.deepEqual((await call.result).usage,{input_tokens:250,output_tokens:90})
+  assert.deepEqual(trace,[{limits:[{window:300,percent:12,reset:10000000}]},{context:512}])
+})
+test('Codex live uses only the completed turn’s final cached input observation', async () => {
+  for (const cachedInputTokens of [undefined, 26, 0, 3]) {
+    const trace: unknown[] = []
+    const call = mock({ onMeter: (sample) => trace.push(sample) })
+    await call.started
+    for (const cached of [10, cachedInputTokens]) {
+      call.notify('thread/tokenUsage/updated', { tokenUsage: {
+        last: { inputTokens: 25, outputTokens: 13, cachedInputTokens: cached },
+      } })
+    }
+    call.notify('item/completed', { item: { type: 'agentMessage', text: '{}', phase: 'final_answer' } })
+    call.notify('turn/completed', { turn: { id: turn, status: 'completed' } })
+    assert.deepEqual((await call.result).usage, {
+      input_tokens: 25, output_tokens: 13,
+      ...(cachedInputTokens == null ? {} : { cached_input_tokens: cachedInputTokens }),
+    })
+    assert.deepEqual(trace, cachedInputTokens != null && cachedInputTokens <= 25 ? [{ cacheBasis: 'input-detail' }] : [])
+  }
+})
 test('Codex live starts a typed turn, binds steering to the turn and resumes only the same account', async () => {
   const first = mock()
   const state = await first.started

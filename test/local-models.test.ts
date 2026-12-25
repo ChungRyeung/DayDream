@@ -251,6 +251,27 @@ for (const provider of ['ollama', 'lmstudio'] as const) {
     assert.deepEqual(data.files, input.files)
     assert.deepEqual(data.allowed, ['lib/a.ts'])
   })
+  test(provider + ' retains only verified malformed-response counts without reporting delivery twice', async (t) => {
+    const { state, generate } = await fixture(t, provider)
+    const failed: unknown[] = []
+    const replies: unknown[] = []
+    const options: Partial<ProviderRequest> = {
+      onMeter: (sample) => { if (sample.failedUsage) failed.push(sample.failedUsage) },
+      onReply: (usage) => replies.push(usage),
+    }
+    state.raw = '{"private":'
+    await assert.rejects(generate(options), /LOCAL_INVALID_OUTPUT/)
+    const measured = { input_tokens: 100, output_tokens: 20 }
+    assert.deepEqual(failed.splice(0), [measured])
+    assert.deepEqual(replies, [])
+    state.tokens = -1
+    await assert.rejects(generate(options), /LOCAL_USAGE_MISSING/)
+    state.tokens = 20
+    state.raw = ''
+    await generate(options)
+    assert.deepEqual(failed, [])
+    assert.deepEqual(replies, [measured])
+  })
   test(provider + ' rejects incomplete output, tools, truncation and model substitution', async (t) => {
     const { state, generate } = await fixture(t, provider)
     state.stop = 'length'

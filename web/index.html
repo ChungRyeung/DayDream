@@ -19,9 +19,16 @@
     <link rel="stylesheet" href="/xterm-vendor.css" />
     <link rel="stylesheet" href="/studio.css" />
     <link rel="stylesheet" href="/orchestration.css" />
+    <link rel="stylesheet" href="/swarm-strip.css" />
+    <link rel="stylesheet" href="/swarm-panel.css" />
     <link rel="stylesheet" href="/participate.css" />
     <link rel="stylesheet" href="/tty-picker.css" />
     <link rel="stylesheet" href="/split.css" />
+    <link rel="stylesheet" href="/workbench.css" />
+    <link rel="stylesheet" href="/project-board.css" />
+    <link rel="stylesheet" href="/usage-report.css" />
+    <link rel="stylesheet" href="/usage-dashboard.css" />
+    <link rel="stylesheet" href="/usage-pace.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -42,8 +49,10 @@
     </div>
     <main id="canvas" aria-label="워크플로우 캔버스" hidden></main>
     <main id="studio" aria-label="라이브 스튜디오" hidden></main>
+    <aside id="workbench" aria-label="프로젝트 작업 패널" hidden></aside>
     <div id="offline" role="alert" hidden></div>
     <dialog id="modal" aria-labelledby="modal-heading"></dialog>
+    <dialog id="usage-dashboard" aria-labelledby="ud-heading"></dialog>
     <div id="notice" role="status" aria-live="polite"></div>
   </body>
 </html>

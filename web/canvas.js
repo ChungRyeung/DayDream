@@ -1,4 +1,7 @@
 import { draftGraph } from './draft-graph.js'
+import {swarmPanel} from './swarm-panel.js'
+import {swarmTemplate,attachChild,reparent} from './swarm-builder.js'
+import {childEditor,manualBrief,applyBrief} from './swarm-controls.js'
 import {settingVersions,takeDefault} from './setting-versions.js'
 import {defaultsManager,linkDefaults} from './setting-defaults.js'
 import {
@@ -177,6 +180,13 @@ export function canvasEditor(root, app) {
     menu.hidden = false
     $('#cv-search').focus()
   }
+  const showSwarm=swarmPanel(id=>{
+    choose(id,true)
+    if(s.run?.team&&Object.hasOwn(s.run.team.roles,id))app.showParticipant(id)
+  })
+  function refreshSwarm(){
+    showSwarm($('#cv-swarm'),{graph:s.graph,run:s.run,selected:s.selected,live:s.live,compact:s.docked||narrow()})
+  }
   function paint(keep = false) {
     if (!isOpen() || !s.graph) return
     const before = document.activeElement,
@@ -192,6 +202,7 @@ export function canvasEditor(root, app) {
     set('banner', banner(s))
     set('foot', foot(s))
     set('tabs', tabs(s))
+    refreshSwarm()
     const body = $('#cv-detail'),
       scroll = body.scrollTop
     set('detail', details(s))
@@ -324,6 +335,7 @@ export function canvasEditor(root, app) {
     }
     Object.assign(s, {
       graph: copy(graph),
+      workTicket:null,
       advanced: graph.nodes.some((n) => advancedKinds.includes(n.kind)),
       rerun: null,
       rerunOrigin:null,
@@ -352,6 +364,17 @@ export function canvasEditor(root, app) {
   }
   async function useTemplate(name) {
     const { dir, files, tests, goal } = name === 'empty' ? {} : await example()
+    if(['swarm-gemini','swarm-nested','swarm-codex'].includes(name)){
+      const g=swarmTemplate({dir,files,tests,goal},name==='swarm-nested')
+      if(name==='swarm-codex'){
+        g.name='Codex · Claude와 Codex에 위임'
+        find(g,'plan').config.provider='codex'
+      }
+      load(g)
+      await settingDefaults.auto()
+      choose('plan')
+      return
+    }
     const g = template(name, {
       dir,
       files,
@@ -505,14 +528,23 @@ export function canvasEditor(root, app) {
         return reviewPlan(readAnswers(modal),false,target)
       })
     }
+    if(s.workTicket) {
+      if(handoff||target)throw Error('업무 초안은 PC 전체 실행에서만 검토할 수 있습니다.')
+      const {cardId,stamp,dir,localOnly}=s.workTicket
+      if(dir!==ofKind(graph,'Workspace')?.config.dir || (localOnly&&!graph.localOnly))
+        throw Error('등록한 업무의 폴더와 로컬 실행 범위를 유지하세요.')
+      await post('/project-board/draft',{dir,cardId,stamp})
+      if(s.graph!==draft)throw Error('PLAN_CHANGED')
+    }
     const body = {
+      ...(s.workTicket?{workTicket:{cardId:s.workTicket.cardId,stamp:s.workTicket.stamp}}:{}),
       ...(answers ? { answers } : {}),
       ...(!target&&s.rerun ? { rerun: s.rerun } : {}),
       graph,
       ...(!target&&s.record && !s.dirty ? { flowId: s.record.id, version: s.record.version } : {}),
     }
     const ws=ofKind(graph,'Workspace')?.config
-    const eligible = body.flowId && !body.rerun && !graph.localOnly && !graph.stopAt &&
+    const eligible = !body.workTicket && body.flowId && !body.rerun && !graph.localOnly && !graph.stopAt &&
       !ws?.create?.length && !ws?.remove?.length && !ws?.moves?.length &&
       graph.nodes.some(n=>n.kind==='Human' && n.config.duringRun) &&
       !graph.nodes.some(n=>n.config.advisor&&n.config.advisor!=='off') &&
@@ -529,13 +561,17 @@ export function canvasEditor(root, app) {
       '<p class="note">선행 노드에서 새로 시작합니다. 원래 초안과 이전 실행은 유지됩니다.</p>':''
     dialog(
       target ? '선택한 출력까지 실행 검토' : handoff ? '휴대폰 공유 실행 최종 검토' : '워크플로우 실행 검토',
-      focus + transfer + picker.html + preview(graph, plan, target?{graph}:s, answers),
+      (s.workTicket?'<p class="note">프로젝트 업무에 이 실행을 연결합니다. 전송 범위와 비용을 확인하세요.</p>':'') + focus + transfer + picker.html + preview(graph, plan, target?{graph}:s, answers),
       handoff ? '공개하고 PC에서 실행' : '확인하고 실행',
       async () => {
         if(s.graph!==draft)throw Error('PLAN_CHANGED')
         if(!handoff && modal.querySelector('[data-mobile-handoff]')?.checked)
           return reviewPlan(answers,true)
         const interactive = picker.selected(modal)
+        if(body.workTicket){
+          await post('/project-board/draft',{...body.workTicket,dir:ws.dir})
+          if(s.graph!==draft)throw Error('PLAN_CHANGED')
+        }
         const run = await mutate(
           handoff?'/remote/handoff/run':'/flows/run',
           { ...body, planHash: plan.planHash, allowSend: true,...(handoff?{handoffEpoch:plan.handoffEpoch}:{}) },
@@ -543,6 +579,7 @@ export function canvasEditor(root, app) {
           true,
           interactive,
         )
+        if(body.workTicket)s.workTicket=null
         await open(app.current()?.id === run.id ? app.current() : run)
         if (interactive.length) app.openStudio(interactive[0].split('/')[1] || interactive[0])
       },
@@ -610,6 +647,42 @@ export function canvasEditor(root, app) {
     if (el.dataset.revision && el.dataset.revision !== String(app.current()?.stateVersion))
       throw Error('실행 상태가 바뀌었습니다. 최신 기록을 열고 다시 선택하세요.')
     switch (cv) {
+      case 'swarm-add':
+      case 'swarm-manual': {
+        if(!editable())return
+        const parent=active(),initial=s.graph
+        if(!parent||parent.config.role!=='plan')throw Error('계획 노드를 먼저 선택하세요.')
+        const verify=()=>{
+          if(!editable()||initial!==s.graph||active()!==parent)throw Error('계획이 변경됐습니다. 다시 선택하세요.')
+        }
+        const edit=fn=>{
+          verify()
+          let added
+          commit(g=>{added=fn(g)})
+          if(initial===s.graph)throw Error('노드와 호출 한도를 확인하세요.')
+          modal.close()
+          choose(added)
+        }
+        if(cv==='swarm-manual'){
+          return dialog('Gemini 분담표 직접 가져오기',manualBrief(initial,parent.id),'초안에 반영',()=>{
+            const data=modal.querySelector('#sw-brief').value
+            edit(g=>applyBrief(g,parent.id,data))
+          })
+        }
+        const input=key=>modal.querySelector('#sw-'+key)
+        dialog('하위 에이전트 추가',childEditor(initial,parent,s.profiles),'연결하기',()=>{
+          const role=input('role').value
+          const paths=[...modal.querySelectorAll('[data-sw-role="'+role+'"] input:checked')].map(el=>el.value)
+          edit(g=>attachChild(g,parent.id,{role,paths,provider:input('provider').value,
+            childId:input('branch').value,model:input('model').value,instruction:input('instruction').value}))
+        })
+        const role=input('role'),provider=input('provider')
+        role.onchange=()=>modal.querySelectorAll('[data-sw-role]').forEach(row=>row.hidden=row.dataset.swRole!==role.value)
+        provider.onchange=()=>{input('model').value=provider.value==='ollama'?defaultOllamaModel:''}
+        role.onchange()
+        provider.onchange()
+        return
+      }
       case 'cost-plan': {
         if(s.run){
           const current=app.current()
@@ -995,6 +1068,12 @@ export function canvasEditor(root, app) {
         if (field === 'localOnly') s.profiles = []
         const n = activeIn(g),
           c = global ? g : n.config
+        if(field==='swarmParent')return reparent(g,n.id,value)
+        if(field==='orchestrator'){
+          if(value)c.orchestrator=true
+          else delete c.orchestrator
+          return
+        }
         if (field === 'mode') return switchMode(g, n, value)
         if(field==='modelMode'){
           if(value==='inherit')c.model=takeDefault(g,n)
@@ -1030,6 +1109,7 @@ export function canvasEditor(root, app) {
           return
         }
         if (field === 'role' && n.kind === 'Agent') {
+          delete c.orchestrator
           if (n.label === rolesKO[c.role]) n.label = rolesKO[value]
           if (c.instruction === defaultInstruction(c.role)) c.instruction = defaultInstruction(value)
           c.required = true
@@ -1104,6 +1184,7 @@ export function canvasEditor(root, app) {
     $('#cv-head')._cv = null
     set('foot', foot(s))
     set('toolbar', toolbar(s))
+    refreshSwarm()
     const v = $('.cv-version')
     if (v) v.textContent = (s.record?.version ? 'v' + s.record.version : '초안') + (s.dirty ? ' · 변경' : '')
     stage.paint()
@@ -1141,6 +1222,8 @@ export function canvasEditor(root, app) {
     ev.dataTransfer.effectAllowed = 'copy'
   })
   function hotkeys(ev) {
+    if(ev.target.closest?.('#usage-dashboard'))return
+    if(ev.target.closest?.('#workbench'))return
     if (document.body.classList.contains('studio-open') && (!s.docked || !root.contains(ev.target))) return
     if (!isOpen() || modal.open || ev.isComposing || isBusy() || stage.dragging()) return
     const key = ev.key.toLowerCase(),
@@ -1229,10 +1312,30 @@ export function canvasEditor(root, app) {
   return {
     isOpen,
     importDraft,
+    previewSwarm:()=>useTemplate('swarm-nested'),
+    projectDraft(data) {
+      if((previousDraft?.dirty || (!s.run && s.dirty))&&!window.confirm('저장하지 않은 캔버스 초안을 닫고 업무 초안을 여시겠어요?'))return false
+      const reuse=s.graph&&ofKind(s.graph,'Workspace')?.config
+      const prior=reuse?.dir===data.dir?reuse:undefined
+      const graph=template(data.localOnly?'gemma-team':defaultTemplate,{
+        dir:data.dir,goal:data.goal||data.text||'',files:prior?.files||[],tests:prior?.tests||[],
+      })
+      graph.localOnly=!!data.localOnly
+      graph.name=(data.goal||'프로젝트 업무').split('\n')[0].slice(0,48)
+      load(graph)
+      s.workTicket=data.ticketId?{cardId:data.ticketId,stamp:data.stamp,dir:data.dir,localOnly:data.localOnly}:null
+      s.dirty=true
+      choose(ofKind(graph,'Workspace').id,true)
+      paint()
+      toast('업무 초안을 열었습니다. 작업 파일, 모델, 전송 범위를 확인하세요.')
+      return true
+    },
+    summary:()=>isOpen()&&s.graph?{graph:s.graph,profiles:s.profiles,selected:s.selected,runId:s.run?.id,docked:s.docked,analysis:s.analysis}:null,
+    chooseNode:id=>{if(isOpen()&&s.graph&&find(s.graph,id)){s.panel=true;choose(id,true);paint(true)}},
     runId:()=>isOpen()?s.run?.id:null,
     selection:()=>s.selected,
     lastNode:id=>views.get(id)?.selected || (sessionStorage.ddNode?.startsWith(id+'/')?sessionStorage.ddNode.slice(id.length+1):''),
-    center:()=>{if(isOpen() && active())stage.reveal(active())},
+    center:()=>{if(isOpen() && !stage.dragging() && active())stage.reveal(active())},
     follow(run,role){
       if(!run?.input?.graph)return
       if(!isOpen()||s.run?.id!==run.id) void open(run)
@@ -1243,6 +1346,7 @@ export function canvasEditor(root, app) {
       const key=frame=>JSON.stringify([frame?.revision,frame?.console?.revision,frame?.console?.turns?.map(t=>[t.call,t.placed,t.submitted,t.attached,t.changing])])
       if(key(s.live)===key(data))return
       s.live=data
+      refreshSwarm()
       if(!stage.dragging())stage.paint()
     },
     dock(on){

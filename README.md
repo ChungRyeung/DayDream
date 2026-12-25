@@ -11,11 +11,16 @@
 
 ![DayDream 캔버스에서 주문 배송비 계산 예제의 계획, 구현, 테스트, 검사, 리뷰를 연결한 화면](docs/canvas.png)
 
-**0.11.0 · Windows x64**　[변경 사항과 업데이트 안내](CHANGELOG.md) · [캔버스와 참여 CLI 사용법](docs/live.md)
+**0.16.0 · Windows x64**　[변경 사항과 업데이트 안내](CHANGELOG.md) · [캔버스와 참여 CLI 사용법](docs/live.md)
+
+**[프로젝트 패널 사용법](docs/workbench.md)**　캔버스와 참여 CLI 옆에서 결정·업무, 흐름·복구, 사용량, 누적 리뷰, 시작 안내를 열 수 있습니다.
 
 개인이 비상업적 목적으로 사용할 수 있습니다. 무료 재배포, 수정본 공개, 업무·상업 이용은 **사전 서면 허가**가 필요합니다. [전체 이용 조건](LICENSE)을 먼저 확인하세요.
 
 ## 무엇을 할 수 있나요?
+
+- **[하네스 간 위임과 스웜](docs/workbench.md#하네스-간-위임과-스웜)**에서 여러 단계의 계획·구현·테스트 담당자를 연결합니다. 상단의 축소 트리에서 역할과 진행 상태를 보고 해당 노드와 참여 CLI로 이동합니다.
+- **[사용량 대시보드](docs/workbench.md#사용량-대시보드)**에서 Codex·Claude Code의 계정 한도, Ollama 로컬 모델과 DayDream의 실행별 사용량, 비용, 35일 히트맵을 확인합니다.
 
 - **팀별 후보 비교**와 **두 계획 병합**을 새 캔버스 초안으로 열 수 있습니다. [워크플로우 확장 안내](docs/workflow-extensions.md) · [세션과 인계](docs/session-extensions.md) · [비용 계획](docs/budget.md) · [백업 보관](docs/backup-policy.md)
 - **프로젝트 검색**에서 큰 저장소를 좁혀 보고 작업할 코드와 테스트를 직접 담습니다. [파일 검색·역할별 모델 추천·실행 기록](docs/project-index.md)

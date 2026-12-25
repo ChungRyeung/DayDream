@@ -84,7 +84,7 @@ export function registerConsultation(app:FastifyInstance,engine:Engine,key:Reade
     if(!existing&&rooms.size>=4)throw new Problem(409,'PROVIDER_BUSY')
     if(!engine.store.claim(key(req),'owner-conversation',runId,{hash:hashBody(b),scope},()=>({id:runId})).fresh)
       throw new Problem(409,'STALE_DECISION')
-    const finish=slot.team.ownerAdvice()
+    const finish=slot.team.ownerAdvice('gemini',b.model,b.node)
     if(existing){
       existing.finish=finish
       existing.state='pending'

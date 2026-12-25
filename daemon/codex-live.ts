@@ -23,6 +23,7 @@ type LiveOptions = {
   homeStamp?: string
   beforeSteer?: (text: string) => Promise<void>
   progress?: (message: string) => void
+  onMeter?: import('./provider-types.ts').ProviderRequest['onMeter']
   resume?: string
   expectedAccount?: string
   expectedPreviousTurn?: string
@@ -208,7 +209,7 @@ export async function liveProtocol(
     ended = false,
     requested = false,
     steering = false
-  let usage: unknown
+  let usage: { input_tokens: number; output_tokens: number; cached_input_tokens?: number } | undefined
   let timeout: NodeJS.Timeout
   let failed: Error | undefined
   let streamed = 0
@@ -244,6 +245,20 @@ export async function liveProtocol(
   function record(msg: RecordValue) {
     const method = msg.method
     const params = object(msg.params)
+    if(method==='account/rateLimits/updated' && requested && !ended){
+      const snapshot=params.rateLimits as RecordValue|undefined
+      const limits=[snapshot?.primary,snapshot?.secondary].flatMap(row=>{
+        if(!row||typeof row!=='object')return []
+        const {usedPercent,windowDurationMins,resetsAt}=row as RecordValue
+        return [{
+          window:typeof windowDurationMins==='number'?windowDurationMins:undefined,
+          percent:typeof usedPercent==='number'?usedPercent:undefined,
+          reset:typeof resetsAt==='number'?resetsAt*1000:undefined,
+        }]
+      })
+      opts.onMeter?.({limits})
+      return
+    }
     if (
       method === 'account/updated' ||
       method === 'model/rerouted' ||
@@ -285,6 +300,10 @@ export async function liveProtocol(
           'CODEX_TOOL_UNSUPPORTED',
         )
       check(data.status === 'completed' && text && !steering && !deciding, 'CODEX_INCOMPLETE_TURN')
+      // Only the final turn snapshot is returned. A prior partial update may
+      // have described a different cache count or included a field now absent.
+      if (usage?.cached_input_tokens != null && usage.cached_input_tokens <= usage.input_tokens)
+        opts.onMeter?.({ cacheBasis: 'input-detail' })
       ended = true
       done.resolve({ text, usage })
       return
@@ -301,7 +320,9 @@ export async function liveProtocol(
       return
     }
     if (method === 'thread/tokenUsage/updated') {
-      const stats = object(object(params.tokenUsage).last)
+      const tokenUsage=object(params.tokenUsage)
+      const stats = object(tokenUsage.last)
+      if(typeof tokenUsage.modelContextWindow==='number')opts.onMeter?.({context:tokenUsage.modelContextWindow})
       const count = (n: unknown) => {
         check(typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
         return n
@@ -309,7 +330,7 @@ export async function liveProtocol(
       usage = {
         input_tokens: count(stats.inputTokens),
         output_tokens: count(stats.outputTokens),
-        cached_input_tokens: count(stats.cachedInputTokens ?? 0),
+        ...(stats.cachedInputTokens == null ? {} : { cached_input_tokens: count(stats.cachedInputTokens) }),
       }
       return
     }

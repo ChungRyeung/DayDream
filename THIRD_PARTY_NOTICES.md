@@ -1,6 +1,6 @@
 # DayDream · 제3자 소프트웨어 고지
 
-## 0.11.0 소스 배포본에 포함된 코드
+## 0.16.0 소스 배포본에 포함된 코드
 
 브라우저 터미널은 [xterm.js](https://github.com/xtermjs/xterm.js)와 [FitAddon](https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit)을 사용합니다. `web/xterm-vendor.js`와 `web/xterm-vendor.css`는 `playwright-core` 1.66.1의 Trace Viewer에 들어 있는 터미널 모듈에서 가져왔습니다. JS 모듈의 외부 도우미를 로컬 CommonJS 로더로 교체하고 스타일 요소에 콘텐츠 보안 정책(CSP)용 nonce를 적용했습니다. 두 파일에 저작권과 MIT 허가 문구가 들어 있습니다.
 

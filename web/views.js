@@ -59,6 +59,9 @@ export function rail(s) {
   return `<div class="logo" aria-label="DayDream">${logo}</div>
  ${item('canvas', '워크플로우 캔버스', 'flow', false)}
  ${item('studio', '라이브 스튜디오', 'terminal', false)}
+ <button type="button" class="icon" data-usage-dashboard title="사용량 대시보드" aria-label="사용량 대시보드">${icon('usage')}</button>
+ <button type="button" class="icon" data-desk="board" title="프로젝트 결정·업무와 실행 이력" aria-label="프로젝트 결정·업무와 실행 이력">${icon('grid')}</button>
+ <button type="button" class="icon" data-desk="guide" title="시작 안내" aria-label="시작 안내">${icon('list')}</button>
  ${item('list', '실행', 'chat', s.filter === 'all' && s.section !== 'pane')}
  ${item('inbox', '내 응답 필요', 'inbox', s.filter === 'inbox')}
  ${item('projects', '프로젝트', 'folder', false)}
@@ -444,6 +447,7 @@ export function focus(s) {
  ${can(r, 'resume') && r.state === 'paused' ? button('resume', '재개', 'play', 'tiny') : ''}
  ${can(r, 'cancel') ? button('cancel', '중지', 'stop', 'tiny') : ''}</div></div>
  <h2 class="goal">${e(r.input.goal)}</h2>
+ ${team?'<div id="focus-swarm"></div>':''}
  ${s.lifecycle?.enabled && r.state==='waiting_approval'?fold('이 PC의 적용 정책',effectPolicy(s.lifecycle),true):''}
  <div class="inline wrap meta"><span role="status">${badge(status(r))}</span>${chip('branch', r.workspace?.branch || r.input.base)}${chip('file', r.input.files.length + '개 코드 · ' + r.input.tests.length + '개 검사')}${r.input.localOnly ? chip('lock', '로컬 전용') : ''}${pending ? button('to-decision', '결정으로 이동', 'down', 'tiny') : ''}</div>
  ${s.mode !== 0 ? flow(s) : ''}

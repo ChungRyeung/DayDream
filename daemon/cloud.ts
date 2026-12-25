@@ -8,6 +8,7 @@ import { hashBody } from '../shared/local.ts'
 import { editScope, parseProposal } from './codex.ts'
 import { parseRole, roleInput } from './role-output.ts'
 import type { Profile, ProviderRequest, Proposal } from './provider-types.ts'
+import type { MeterSample, Quota } from './usage-report.ts'
 import { runManaged } from './runner.ts'
 import { providerProgress } from './provider-progress.ts'
 
@@ -136,7 +137,7 @@ async function locate(provider: Cloud, source: NodeJS.ProcessEnv) {
 
 // A CLI updater can replace an executable between the plan, login check and
 // dispatch, even at the same path and version. Bind its file identity as well.
-async function executableRevision(path: string) {
+export async function executableRevision(path: string) {
   const stat = await lstat(path, { bigint: true }).catch(() => null)
   if (!stat?.isFile()) throw fault('CLOUD_PROFILE_CHANGED')
   return hashBody([stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].map(String))
@@ -626,6 +627,7 @@ export async function geminiConsultation(model:string,
 
 function usage(raw: unknown) {
   const x = obj(raw)
+  const cached = x.cache_read_input_tokens ?? x.cached
   const count = (n: unknown) => {
     if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw fault('CLOUD_USAGE_MISSING')
     return n
@@ -633,23 +635,57 @@ function usage(raw: unknown) {
   return {
     input_tokens: count(x.input_tokens),
     output_tokens: count(x.output_tokens),
-    cached_input_tokens: count(x.cache_read_input_tokens ?? x.cached ?? 0),
+    ...(cached == null ? {} : { cached_input_tokens: count(cached) }),
+    ...(x.cache_creation_input_tokens == null ? {} : { cache_write_tokens: count(x.cache_creation_input_tokens) }),
   }
 }
 
-// Keep diagnostics free of session IDs, account information and message bodies.
+// Claude CLI reports fractions in stream-json. Its interactive statusLine
+// reports percentages and is a separate protocol, never parsed here.
+function claudeLimit(event: Event, session: string): Quota | undefined {
+  const raw = event.rate_limit_info
+  if (event.session_id !== session || !raw || typeof raw !== 'object' || Array.isArray(raw)) return
+  const info = raw as Event
+  if (
+    (info.rateLimitType != null && info.rate_limit_type != null && info.rateLimitType !== info.rate_limit_type) ||
+    (info.resetsAt != null && info.resets_at != null && info.resetsAt !== info.resets_at)
+  ) return
+  const type = info.rateLimitType ?? info.rate_limit_type
+  const seconds = info.resetsAt ?? info.resets_at
+  const { utilization, status } = info
+  const reached = status === 'rejected' || status === 'blocked'
+  if (!reached && status !== 'allowed' && status !== 'allowed_warning') return
+  // Model-specific, overage and unnamed windows must not become plan windows.
+  const window = type === 'five_hour' ? 300 : type === 'seven_day' ? 10080 : undefined
+  const percent = typeof utilization === 'number' && utilization >= 0 && utilization <= 1
+    ? utilization * 100 : undefined
+  const reset = typeof seconds === 'number' && seconds > 0 && Number.isSafeInteger(seconds * 1000)
+    ? seconds * 1000 : undefined
+  if (!reached && percent === undefined && reset === undefined) return
+  return { window, percent, reset, reached }
+}
+
+function publishMeter(request: ProviderRequest, sample: MeterSample) {
+  try {
+    if (!request.signal.aborted) request.onMeter?.(sample)
+  } catch { /* Local telemetry must never affect delivery or authorization. */ }
+}
+
+// Live frames and the authoritative response use exactly the same init,
+// session, model, controls and tool checks. Only a complete, successful
+// response is allowed to advance the run via onReply.
 const cloudEvents = channel('agent-canvas.cli-event')
-export function parseCloudTurn(provider: Cloud, stdout: string, request: ProviderRequest): Proposal {
+function cloudFrames(provider: Cloud, request: ProviderRequest, mode: 'live' | 'failed' | 'final') {
   let session: string | undefined
   let model: string | undefined
   let end: Event | undefined
   let content = ''
   let userSeen = false
+  const limits: Quota[] = []
+  let rejection: string | undefined
   const claude = provider === 'claude'
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue
-    const e = obj(json(line))
-    if (cloudEvents.hasSubscribers) {
+  function read(e: Event) {
+    if (mode !== 'live' && cloudEvents.hasSubscribers) {
       const tag = (v: unknown) => (typeof v === 'string' && /^[a-z_]{1,36}$/.test(v) ? v : 'unknown')
       cloudEvents.publish({
         provider,
@@ -681,11 +717,14 @@ export function parseCloudTurn(provider: Cloud, stdout: string, request: Provide
           e.mcp_servers.length
         )
           throw fault('CLAUDE_CONTROLS_UNCONFIRMED')
+        if (request.model && (claudeAliases.includes(request.model)
+          ? claudeId.exec(e.model)?.[1] !== request.model
+          : e.model !== request.model)) throw fault('CLOUD_MODEL_CHANGED')
       }
       session = e.session_id
       model = e.model
-      request.onSession(session)
-      continue
+      if (mode === 'final') request.onSession(session)
+      return
     }
     if (e.session_id != null && e.session_id !== session) throw fault('CLOUD_UNEXPECTED_EVENT')
     // Claude Code 2.1.220 reports inference progress in addition to the
@@ -701,7 +740,7 @@ export function parseCloudTurn(provider: Cloud, stdout: string, request: Provide
         (e.uuid !== undefined && (typeof e.uuid !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(e.uuid)))
       )
         throw fault('CLOUD_UNEXPECTED_EVENT')
-      continue
+      return
     }
     if (e.type === 'result') {
       end = e
@@ -719,9 +758,78 @@ export function parseCloudTurn(provider: Cloud, stdout: string, request: Provide
     } else if (!claude && e.type === 'message' && e.role === 'assistant' && typeof e.content === 'string') {
       content += e.content
     } else if (claude && e.type === 'rate_limit_event') {
-      continue
+      const quota = claudeLimit(e, session)
+      if (!quota) return
+      const old = limits.findIndex(q => q.window === quota.window)
+      if (old >= 0) limits.splice(old, 1)
+      limits.push(quota)
+      if (quota.reached) {
+        rejection = (e.rate_limit_info as Event).errorCode === 'credits_required'
+          ? 'CLAUDE_BILLING_RESTRICTED' : 'CLAUDE_RATE_LIMIT'
+      }
+      if (mode === 'live') publishMeter(request, { limits: [quota] })
     } else throw fault('CLOUD_UNEXPECTED_EVENT')
   }
+  return { read, snapshot: () => ({ session, model, end, content, limits, rejection }) }
+}
+
+function claudeSample(end: Event, model: string, consumed: ReturnType<typeof usage>): MeterSample {
+  const details = end.modelUsage === undefined ? undefined : obj(end.modelUsage)[model] as Event | undefined
+  const sample: MeterSample = {}
+  if (consumed.cached_input_tokens != null) sample.cacheBasis = 'separate-field'
+  const context = details?.contextWindow, cost = end.total_cost_usd
+  if (typeof context === 'number' && Number.isSafeInteger(context) && context > 0) sample.context = context
+  if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) sample.reportedUSD = cost
+  return sample
+}
+
+function failedClaudeSample(end: Event, session: string, model: string): MeterSample | undefined {
+  // A truncated generation can carry valid counters even though no answer
+  // can be applied. A process failure with a success-shaped reply cannot.
+  const truncated = end.is_error === false && end.subtype === 'success' && end.stop_reason === 'max_tokens'
+  if (
+    end.session_id !== session ||
+    (!truncated && end.is_error !== true) ||
+    (end.subtype !== 'success' && !(typeof end.subtype === 'string' && /^error_[a-z_]+$/.test(end.subtype))) ||
+    (end.num_turns !== 0 && end.num_turns !== 1) ||
+    (end.permission_denials !== undefined && (!Array.isArray(end.permission_denials) || end.permission_denials.length))
+  ) return
+  try {
+    if (end.modelUsage !== undefined && Object.keys(obj(end.modelUsage)).join() !== model) return
+    const failedUsage = usage(end.usage)
+    return { ...claudeSample(end, model, failedUsage), failedUsage }
+  } catch { /* Missing counters stay unknown. Keep the original CLI failure. */ }
+}
+
+export function parseCloudTurn(provider: Cloud, stdout: string, request: ProviderRequest): Proposal {
+  return cloudResponse(provider, stdout, request)
+}
+
+function cloudResponse(provider: Cloud, stdout: string, request: ProviderRequest,
+  failed?: string, streamed = false): Proposal {
+  const claude = provider === 'claude'
+  const frames = cloudFrames(provider, request, failed ? 'failed' : 'final')
+  try {
+    for (const line of stdout.split(/\r?\n/)) {
+      if (line.trim()) frames.read(obj(json(line)))
+    }
+  } catch (err) {
+    if (failed) throw fault(failed)
+    throw err
+  }
+  const { session, end, limits, rejection, ...turn } = frames.snapshot()
+  let { model, content } = turn
+  // Never turn a failed process into a reply, even if its stdout ends in a
+  // success-shaped frame. Partial streams may still contain a trusted quota.
+  if (claude && (failed || !end || end.is_error === true || end.stop_reason === 'max_tokens')) {
+    const sample: MeterSample = limits.length && !streamed ? { limits } : {}
+    if (end && session && model) Object.assign(sample, failedClaudeSample(end, session, model))
+    if (Object.keys(sample).length) publishMeter(request, sample)
+    if (rejection && (!failed || failed === 'CLAUDE_EXEC_FAILED' || failed === 'CLAUDE_RATE_LIMIT'))
+      throw fault(rejection)
+    throw fault(failed ?? 'CLOUD_INCOMPLETE_TURN')
+  }
+  if (failed) throw fault(failed)
   if (!end || !model) throw fault('CLOUD_INCOMPLETE_TURN')
   if (claude) {
     if (
@@ -741,20 +849,20 @@ export function parseCloudTurn(provider: Cloud, stdout: string, request: Provide
     if (models.length !== 1 || !geminiModel.test(models[0])) throw fault('GEMINI_MODEL_UNCONFIRMED')
     model = models[0]
   }
-  // An alias tracks a family. An explicit model must match the full ID,
-  // including its revision, even when the CLI falls back within that family.
+  // Claude pins the requested family or exact revision at init. Gemini
+  // confirms its actual model only in the terminal statistics.
   if (claude && end.modelUsage !== undefined && !Object.hasOwn(obj(end.modelUsage), model))
     throw fault('CLOUD_MODEL_CHANGED')
-  if (
-    request.model &&
-    (claude && claudeAliases.includes(request.model)
-      ? claudeId.exec(model)?.[1] !== request.model
-      : model !== request.model)
-  )
+  if (!claude && request.model && model !== request.model)
     throw fault('CLOUD_MODEL_CHANGED')
   // Record a verified provider reply even if the proposed patch or review is
   // rejected later. Failed roles still used this call and its token budget.
   const consumed = usage(claude ? end.usage : end.stats)
+  if (claude) {
+    const sample = claudeSample(end, model, consumed)
+    if (limits.length && !streamed) sample.limits = limits
+    if (Object.keys(sample).length) publishMeter(request, sample)
+  }
   request.onReply?.(consumed, model)
   const text = content.trim()
   const body = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text)?.[1] ?? text
@@ -853,18 +961,34 @@ export async function executeCloud(
       args.push('--effort', request.effort)
     }
     const progress = providerProgress(provider, request)
+    const live = provider === 'claude' && request.onMeter ? cloudFrames(provider, request, 'live') : undefined
+    let observing = true
+    const tap = live ? {
+      ...progress,
+      onJsonLine(event: Event) {
+        if (observing && !signal.aborted) {
+          try { live.read(event) }
+          catch { observing = false } // Stop on unexpected frames. Final validation still runs.
+        }
+        progress.onJsonLine?.(event)
+      },
+    } : progress
     try {
       const result = await launch(
         [...flags, ...args, '--output-format', 'stream-json'],
         input,
         request.beforeSend,
-        progress,
+        tap,
       )
-      if (result.code !== 0) throw fault(failure(provider, result))
-      return progress.finish(parseCloudTurn(provider, result.stdout, request))
+      const failed = result.code !== 0 ? failure(provider, result) : undefined
+      if (failed && provider !== 'claude') throw fault(failed)
+      const streamed = !!live?.snapshot().limits.length
+      return progress.finish(cloudResponse(provider, result.stdout, request, failed, streamed))
     } catch (error) {
       progress.failed()
       throw error
+    } finally {
+      observing = false
     }
   })
 }

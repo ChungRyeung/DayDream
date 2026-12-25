@@ -2,6 +2,7 @@ import {conversationPicker} from './cli-history.js'
 import { e, icon, logo, label, size, stamp, providers, errorText, filename } from './ui.js'
 import { defaultOllamaModel, maybeSecret } from './graph.js'
 import { createOrchestration, flowModel } from './orchestration.js'
+import {swarmPanel} from './swarm-panel.js'
 import { createParticipants } from './participate.js'
 
 const profiles = [
@@ -85,8 +86,12 @@ function layout() {
  <section class="st-left"><div class="st-tabs">
  <div>${btn('participate', '참여 CLI', 'terminal')}${btn('workflow', '실행 입출력', 'layers')}${btn('cli', '독립 CLI', 'grid')}</div>
  <span class="st-count"></span>
+ <button type="button" class="tiny" data-usage-dashboard title="사용량 대시보드">${icon('usage',15)} 사용량</button>
+ <button type="button" class="tiny" data-desk="board">결정·업무</button>
+ <button type="button" class="tiny" data-desk="history">흐름·복구</button>
  ${btn('all', '모두 시작', 'play', '모두 시작', 'primary')}${btn('end', '모두 종료', 'stop')}
  ${btn('side', '', 'panel', '협업 흐름 열기 또는 접기')}</div>
+ <div id="studio-swarm" hidden></div>
  <div class="st-terminal">${profiles.map(card).join('')}</div>
  <div class="st-participants" hidden></div>
   <div class="st-reconnecting ask" role="status" hidden>참여 상태를 다시 확인하고 있습니다. 연결되면 제어가 재개됩니다.</div>
@@ -135,6 +140,17 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         .filter((s) => s.id || s.state !== 'idle')
         .map(({ id, provider, role, state, model }) => ({ id, provider, role, state, model })),
     })
+  }
+  const paintSwarm=swarmPanel(id=>{
+    if(!run?.team)return
+    if(mode!=='participate')showMode('participate')
+    pickRole(run.id,id)
+  })
+  function syncSwarm(){
+    const host=$('#studio-swarm')
+    if(!host)return
+    host.hidden=docked||mode==='cli'||!run?.team
+    if(!host.hidden)paintSwarm(host,{run,selected:selectedRole,compact:true})
   }
   function sync() {
     if (root.hidden || !orch) return
@@ -187,10 +203,12 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     if (mode === 'workflow') paintIO()
     participants?.sync(run, live)
     if(changed && run)follow(run.id,selection())
+    syncSwarm()
   }
   function follow(id,role){
     if(root.hidden||!run||id!==run.id)return
     selectedRole=role||''
+    syncSwarm()
     if(mode==='cli' && docked)showMode('participate')
     const agent=Object.hasOwn(run.team?.roles||{},selectedRole)?selectedRole:''
     participants?.focusRole(agent)
@@ -261,6 +279,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   }
   function showMode(value) {
     mode = value
+    syncSwarm()
     const cli = mode === 'cli'
     $('.st-terminal').hidden = !cli
     $('.st-managed').hidden = mode !== 'workflow'
@@ -691,6 +710,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     button('split').setAttribute('aria-pressed',String(docked))
     button('split').innerHTML=icon('grid',15)+(docked?'CLI 전체':'분할 보기')
     dock(docked)
+    syncSwarm()
     panel(!docked)
     if(docked && live)onEvents(live)
   }
@@ -929,7 +949,23 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     reset()
     if(restore)sessionStorage.ddDock=restore
   })
-  return { open, sync, reset, follow, hide }
+  return { open, sync, reset, follow, hide,
+    live:()=>!root.hidden&&live?.runId===run?.id?live:null,
+    showRole(id){
+      if(root.hidden)open(true,id)
+      if(!run)return
+      showMode(run.team?'participate':'workflow')
+      if(run.input.graph&&!docked)setDock(true)
+      pickRole(run.id,id)
+    },
+    showExchange(){
+      if(root.hidden)open(true)
+      if(!run?.team)return
+      showMode('participate')
+      panel(true)
+      $('.orch-consult')?.scrollIntoView({block:'nearest'})
+    },
+  }
 }
 
 function setupGrip(el){
@@ -938,6 +974,7 @@ function setupGrip(el){
   function size(next){
     value=Math.max(30,Math.min(70,Math.round(next)))
     document.body.style.setProperty('--dd-canvas',value+'%')
+    document.body.style.setProperty('--desk-split',value/100)
     el.setAttribute('aria-valuenow',value)
     el.setAttribute('aria-orientation',narrow.matches?'horizontal':'vertical')
     localStorage.ddCanvasWidth=value
@@ -945,7 +982,8 @@ function setupGrip(el){
   size(value)
   el.addEventListener('pointerdown',e=>el.setPointerCapture(e.pointerId))
   el.addEventListener('pointermove',e=>{
-    if(el.hasPointerCapture(e.pointerId))size(100*(narrow.matches?e.clientY/innerHeight:e.clientX/innerWidth))
+    const width=document.body.classList.contains('dd-pinned')?document.querySelector('#workbench').getBoundingClientRect().left:innerWidth
+    if(el.hasPointerCapture(e.pointerId))size(100*(narrow.matches?e.clientY/innerHeight:e.clientX/width))
   })
   el.addEventListener('dblclick',()=>size(48))
   el.addEventListener('keydown',e=>{

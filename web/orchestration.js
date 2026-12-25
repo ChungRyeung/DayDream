@@ -15,6 +15,9 @@ const kinds = {
   deferRole:['답변 보류','timer'],
   meter: ['사용량 기준', 'timer'],
   exchange:['추가 업무','layers'],
+  batch:['하위 업무 묶음','layers'],
+  clarification:['추가 확인 필요','chat'],
+  ackBatch:['미완료 확인','tick'],
   cancelExchange:['업무 취소','stop'],
   consult: ['추가 질의', 'send'],
   advice: ['동료 답변', 'chat'],
@@ -282,6 +285,7 @@ export function availableTarget(roles, editable, role) {
 const reasons = {
   USAGE_HOLD: '토큰 보류 기준에 도달했습니다. 기준을 높이거나 해제한 후 재개하세요.',
   CONSULT_BUSY: '동료의 답변이 도착한 뒤 배정을 재개하세요.',
+  BATCH_REVIEW_REQUIRED:'흐름·복구에서 미완료 하위 업무를 먼저 확인하세요.',
   PROVIDER_BUSY: '같은 로컬 모델 제공사가 작업 중입니다.',
   STALE_LIVE_CONTROL: '다른 곳에서 지시나 배정 상태가 바뀌었습니다. 최신 상태를 확인하세요.',
   LIVE_CONTROL_DENIED: '이 실행은 PC에서 실시간 지시를 받을 수 없습니다.',
@@ -432,6 +436,7 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
       questions.dataset.ids=questionSet
       questions.innerHTML=(live.questions||[]).map(q=>`<article class="card">
         <strong>${e(roleName(q.role))} · 답변 필요</strong><p>${e(q.question)}</p>
+        <button type="button" data-desk="board" data-desk-question="${e(q.questionId)}" data-desk-role="${e(q.role)}">결정 보드에 기록…</button>
         <label>같은 역할에 답변 · ${e(new Date(q.expiresAt).toLocaleTimeString())}까지
           <textarea rows="2" data-id="${e(q.questionId)}" maxlength="1536">${e(drafts.get(q.questionId)||'')}</textarea></label>
         <p class="note">같은 모델에 한 번 더 요청합니다. 나중에 답하려면 보류 후 재시도하세요.</p>

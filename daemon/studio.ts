@@ -212,6 +212,36 @@ export function registerStudio(
 ) {
   const pool = new Map<string, Entry>()
   const workflowHistory=new Map<string,Conversation>()
+  // Keep only local workflow identifiers and milestones. Never persist terminal
+  // bytes, owner credentials, process IDs, provider session IDs or leases.
+  type Step='connected'|'prepared'|'submitted'|'adopted'|'gap'|'parked'|'reattached'|'closed'
+  type Log={role:string;attempt:string;call:string;at:string;step:Step}
+  const progressKey='pc-cli-progress-v1'
+  function mark(s:Entry,step:Step){
+    if(!engine||!s.target)return
+    const {runId,role,attempt,call}=s.target
+    try{
+      const log=engine.store.find<Log[]>(progressKey,runId)??[]
+      if(step==='gap'&&log.some(x=>x.call===call&&x.step===step))return
+      engine.store.save(progressKey,runId,[...log.slice(-511),{role,attempt,call,at:new Date().toISOString(),step}])
+    }catch{
+      // A missing observation must never cause a second Enter, acceptance or CLI launch.
+    }
+  }
+  if(engine)app.post('/api/studio/progress',async req=>{
+    pc(req)
+    const {runId}=z.strictObject({runId:id}).parse(req.body)
+    const run=engine.store.get(runId)
+    if(run.collected||run.sessionState==='deleted')throw new Problem(410,'RECORD_NOT_FOUND')
+    const connections=[]
+    for(const entry of pool.values()){
+      if(entry.target?.runId!==runId||!live(entry)||entry.stop.signal.aborted)continue
+      const {role,attempt,call}=entry.target
+      if(run.team?.roles[role]?.attemptId!==attempt)continue
+      connections.push({role,attempt,call,state:entry.state,until:entry.parked?.expires})
+    }
+    return {log:engine.store.find<Log[]>(progressKey,runId)??[],connections}
+  })
   const roleBook='studio-role-claude',directBook='studio-owner-claude'
   function projectScope(target:Binding){
     if(!engine)throw new Problem(403,'STUDIO_PC_ONLY')
@@ -332,6 +362,8 @@ export function registerStudio(
       if (s.stop.signal.aborted) s.pty.close()
       else if (s.cols !== cols || s.rows !== rows) s.pty.resize(s.cols, s.rows)
       s.state = 'running'
+      mark(s,'connected')
+      if(s.submitted)mark(s,'submitted')
       wake(s)
       s.exit = await finished.promise
       if (s.exit !== 0 && !s.stop.signal.aborted) {
@@ -346,6 +378,7 @@ export function registerStudio(
       }
     } finally {
       if (s.state !== 'failed') s.state = 'exited'
+      mark(s,'closed')
       s.pty = undefined
       s.connection?.release()
       wake(s)
@@ -443,6 +476,7 @@ export function registerStudio(
     const lease=randomUUID(),expires=Date.now()+(s.target?5:30)*60_000
     s.owner=randomUUID()
     s.parked={lease,expires}
+    mark(s,'parked')
     wake(s)
     return {lease,expires}
   })
@@ -464,6 +498,7 @@ export function registerStudio(
     s.rows=b.rows
     s.parked=undefined
     s.owner=b.owner
+    mark(s,'reattached')
     s.last=Date.now()
     return describe(s)
   })
@@ -582,6 +617,7 @@ export function registerStudio(
         throw error
       }
       s.placed = true
+      mark(s,'prepared')
     })
     return { placed: true }
   })
@@ -593,6 +629,7 @@ export function registerStudio(
     if (!s.submitted) throw new Problem(409, 'TTY_TASK_REQUIRED')
     await backend.spec(s.role, c)
     linked(s).adopt(b.text)
+    mark(s,'adopted')
     return { ok: true }
   })
   app.post('/api/studio/read', async (req) => {
@@ -611,7 +648,11 @@ export function registerStudio(
         for (const { s } of queries) s.notify.add(finish)
       })
     }
-    return queries.map(({ s, after }) => frame(s, after))
+    return queries.map(({ s, after }) => {
+      const result=frame(s,after)
+      if(result.skipped)mark(s,'gap')
+      return result
+    })
   })
   app.post('/api/studio/input', async (req) => {
     pc(req)
@@ -632,6 +673,7 @@ export function registerStudio(
       if(!c.submit)throw new Problem(409,'TTY_TASK_REQUIRED')
       await c.submit(()=>{linked(s);write()})
       s.submitted = true
+      mark(s,'submitted')
       const history=s.target&&s.conversationRef&&workflowHistory.get(s.conversationRef)
       if(history)history.submitted=true
     } else write()

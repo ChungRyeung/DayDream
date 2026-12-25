@@ -139,7 +139,7 @@ export function ports(node) {
         )
         if (role === 'plan') outputs.push(port('plan', '계획', 'Plan'))
         else {
-          inputs.push(port('reference', '참고 변경', 'Patch'))
+          inputs.push(port('reference', '참고 변경', 'Patch', { many: true }))
           outputs.push(port('patch', '변경안', 'Patch'))
         }
       }
@@ -511,6 +511,7 @@ const fields = {
   },
   Agent: {
     role: (s) => agentRoles.includes(s),
+    orchestrator: v=>v===true,
     research: bool,
     provider: (s) => providers.includes(s),
     model: (s) => text(s, 256),
@@ -775,6 +776,10 @@ export function affected(before, after) {
           n,
           contracts.get(n.id),
           incoming.get(n.id),
+          ...(n.config.orchestrator?[edges.filter(e=>e.from===n.id+'.plan').map(e=>{
+            const child=nodes.find(x=>x.id===nodeOf(e.to))
+            return [e.to,child?.config.role,child?.config.paths]
+          })]:[]),
           (fragments ?? []).filter((p) => Object.values(p.members).includes(n.id)),
         ]),
       ]),
@@ -857,6 +862,13 @@ export function deliveredPaths(c,workspace){
   const allowed = [...workspaceCode(workspace),...workspaceTests(workspace)].map(slash)
   const local = c.readPaths?.length ? c.readPaths.map(slash) : allowed
   return (c.sendPaths?.length ? c.sendPaths.map(slash) : local).filter(p=>local.includes(p)&&allowed.includes(p))
+}
+// A patch reference is an explicit data edge. Check.patches and Review.target
+// never add an implicit model recipient. Sort like the semantic graph, so a
+// reorder of the visual wires cannot reorder a model prompt.
+export function patchReferences(graph, id) {
+  return graph.edges.filter(edge => edge.to === id + '.reference' && edge.from.endsWith('.patch'))
+    .map(edge => nodeOf(edge.from)).sort(lexical)
 }
 function validateSettings(graph, byKind, add) {
   const input = byKind.Input[0],
@@ -1078,6 +1090,13 @@ function connections(graph, byId, add) {
     }
     if (kind !== 'Agent') continue
     const role = config.role
+    if(config.orchestrator){
+      const targets=[...(outgoing.get(id+'.plan')??[])]
+      if(role!=='plan'||config.research||!targets.length||targets.length>8||targets.some(to=>{
+        const child=byId.get(nodeOf(to))
+        return !to.endsWith('.plan')||child?.kind!=='Agent'||!['plan','code','test'].includes(child.config.role)
+      }))add('SWARM_INVALID_TARGETS','오케스트레이터의 계획 출력을 1~8개 하위 에이전트의 계획 입력에만 연결하세요.',id,'plan')
+    }
     if (role !== 'review') {
       if (wired(id, 'request') && wired(id, 'plan'))
         add('MULTIPLE_SOURCES', '요청과 계획 중 하나만 연결하세요.', id, 'plan')

@@ -2,6 +2,7 @@ import { analyze, makeNode, deliveredPaths, settingsMode } from './graph.js'
 import { arrange, unique } from './canvas-model.js'
 import { e, kv, opt, providers } from './ui.js'
 import { forecast, matchesAgents } from './cost-policy.js'
+import { routeSplit, splitOptions, splitSummary } from './patch-routing.js'
 
 // A plan can suggest a partition, never tool names, prompts, recipients or new files.
 function inputs(g, id) {
@@ -193,6 +194,7 @@ export function delegationPanel(g, body, app, finish, current, state) {
     const modes={single:files.map(()=>1),file:files.map((_,i)=>i+1),folder:indices(folders),output:indices(outputs)}
     let pending=!!(prior && g.costPlan)
     let proposal
+    let routingKey = ''
     main.innerHTML = `<p>같은 번호의 파일은 한 에이전트에게 맡깁니다. 원래 모델과 입력 연결을 유지하며 새 담당자는 통합 검사에 합류합니다.</p>
   <div class="row wrap"><button type="button" id="dd-single">직접 처리</button><button type="button" id="dd-file">파일별</button><button type="button" id="dd-folder">폴더별</button><button type="button" id="dd-output">산출물별</button><button type="button" id="dd-agent">리드 제안 검토</button></div>
   <label>호출당 예상 시간 · 초 (선택)<input type="number" id="dd-duration" min="1" max="3600" placeholder="직접 입력"></label>
@@ -201,6 +203,7 @@ export function delegationPanel(g, body, app, finish, current, state) {
   <div id="dd-alternatives"></div>
   <p id="dd-status" role="status"></p>
   ${files.map((p, i) => `<label>${e(p)}<input type="number" data-dd-group min="1" max="12" value="${(i % 12) + 1}"></label>`).join('')}
+  <div id="dd-patch-routing"></div>
   <div id="dd-preview"></div><button type="button" class="primary" id="dd-confirm">배선을 초안에 반영</button>`
     const fields = [...main.querySelectorAll('[data-dd-group]')]
     const update = () => {
@@ -223,7 +226,7 @@ export function delegationPanel(g, body, app, finish, current, state) {
         '<p class="note">계획부터 리뷰까지 역할당 한 번, 연결 순서와 로컬 제공자별 직렬 처리를 고려한 예상치입니다. 조건 미선택, 반복 호출, 도구와 응답 대기 시간에 따라 달라집니다. 분담 시 구현 역할의 단가를 복사합니다.</p>'
       try {
         if(pending)throw Error('리드 요청이 끝나고 사용량이 보고되어야 남은 예산을 계산할 수 있습니다.')
-        proposal = distribute(
+        const partition = distribute(
           g,
           key,
           fields.map((el) => Number(el.value)),
@@ -231,6 +234,16 @@ export function delegationPanel(g, body, app, finish, current, state) {
           researcher,
           prior?.spent,
         )
+        const routing = $('#dd-patch-routing')
+        const signature = JSON.stringify(partition.roles)
+        if (signature !== routingKey) {
+          routingKey = signature
+          routing.innerHTML = splitOptions(partition)
+        }
+        proposal = routeSplit(partition, [...routing.querySelectorAll('[data-patch-to]')].map(row => ({
+          id: row.dataset.patchTo,
+          sources: [...row.querySelectorAll('[data-patch-source]:checked')].map(el => el.dataset.patchSource),
+        })))
         $('#dd-preview').innerHTML =
           kv('선택한 배정 합계',estimate(proposal.graph,seconds,prior))+
           (proposal.adviser?kv('보조 조사 모델',proposal.adviser.model)+kv('조사 파일',proposal.adviser.files.join(', ')):'')+
@@ -242,7 +255,7 @@ export function delegationPanel(g, body, app, finish, current, state) {
           kv('동시 배정', proposal.parallel + '개 이내') +
           kv('담당 모델', providers[lead.config.provider] + ' · ' + (lead.config.model || '기본값')) +
           proposal.roles.map((r) => kv(r.id, r.paths.join(', '))).join('') +
-          '<p>기존 리드의 변경을 직접 참조하는 노드는 첫 업무만 참조합니다. 실행 전 각 노드의 모델과 연결을 확인하세요.</p>'
+          splitSummary(proposal)
       } catch (e) {
         proposal = null
         $('#dd-preview').textContent = e.message
@@ -255,6 +268,7 @@ export function delegationPanel(g, body, app, finish, current, state) {
       update()
     }
     for (const el of fields) el.oninput = update
+    $('#dd-patch-routing').onchange=update
     $('#dd-duration').oninput=update
     $('#dd-adviser').onchange=update
     $('#dd-single').onclick=()=>{fields.forEach(f=>f.value=1);update()}

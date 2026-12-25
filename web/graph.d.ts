@@ -42,6 +42,7 @@ export type Config = {
   limit?: number
   timeoutSec?: number
   role?: AgentKind | 'auto'
+  orchestrator?: true
   provider?: Provider
   model?: string
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -129,6 +130,7 @@ export const defaultTemplate: 'three-providers'
 export function makeNode(kind: Kind, id: string, x?: number, y?: number, config?: Config): Node
 export function ports(node: Node): { inputs: Port[]; outputs: Port[] }
 export function deliveredPaths(c:Config,workspace:Config):string[]
+export function patchReferences(graph:Graph,id:string):string[]
 export function workspaceCode(workspace?:Config):string[]
 export function workspaceTests(workspace?:{tests?:string[];create?:string[]}):string[]
 export function settingsMode(config:Config,field:'skills'|'hooks'|'memoryIds'|'context'):'inherit'|'replace'|'empty'

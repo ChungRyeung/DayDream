@@ -3,13 +3,15 @@ import { join } from 'node:path'
 import { host, port } from '../shared/contracts.ts'
 import { connect, up } from './client.ts'
 
-export async function launchUi(noOpen = false, json = false) {
+export async function launchUi(noOpen = false, json = false, view?:'usage'|'swarm') {
   await up()
   const { api } = await connect()
-  const { url } = await api<{ url: string }>('/ui', {})
+  const launch = await api<{ url: string }>('/ui', {})
+  let url=launch.url
   const prefix = 'http://' + host + ':' + port + '/#'
   if (typeof url !== 'string' || !url.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(url.slice(prefix.length)))
     throw new Error('INVALID_UI_URL')
+  if(view==='usage'||view==='swarm')url=url.replace('/#','/?view='+view+'#')
   console.log(json ? JSON.stringify({ url }) : url)
   if (noOpen) return
   const root = process.env.SystemRoot ?? 'C:\\Windows'

@@ -52,6 +52,8 @@ export type ProviderRequest = Operations & {
   beforeSteer?: (text: string) => Promise<void>
   /** Omitted for a normal edit. Planning, review and bot text responses have no writable paths. */
   task?: 'plan' | 'review' | 'bot-chat' | 'bot-memory'
+  /** Host-validated plan node with a fixed set of child recipients. */
+  orchestrator?: true
   targetHash?: string
   /** Paths included in files solely as references. */
   readOnly?: string[]
@@ -65,6 +67,7 @@ export type ProviderRequest = Operations & {
   signal: AbortSignal
   localOnly?: boolean
   onReply?: (usage: unknown, model: string) => void
+  onMeter?: (observation: import('./usage-report.ts').MeterSample) => void
   onProgress?: (event: ProviderProgress) => void
   beforeSend?: (phase?: 'stage') => Promise<void>
   onTerminalSubmit?: () => void

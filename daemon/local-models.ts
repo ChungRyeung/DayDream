@@ -882,7 +882,14 @@ function turn(provider: Local, response: Json, model: string, limit: number, con
   check(count(input_tokens) && count(output_tokens), 'LOCAL_USAGE_MISSING')
   if(input_tokens+output_tokens>=context)truncated(input,message.content,'context_limit',{input_tokens,output_tokens})
   check(input_tokens + output_tokens < context, 'LOCAL_CONTEXT_LIMIT')
-  return { proposal: parse(message.content), usage: { input_tokens, output_tokens } }
+  const measured = { input_tokens, output_tokens }
+  try {
+    return { proposal: parse(message.content), usage: measured }
+  } catch (error) {
+    // Do not emit a successful turn or onReply for malformed local JSON.
+    input.onMeter?.({ failedUsage: measured })
+    throw error
+  }
 }
 function validate(proposal: Json, p: Prepared, precise?:ReturnType<typeof windowRequest>,input?:ProviderRequest): Proposal {
   const flow=input?.localFlow
@@ -1095,6 +1102,7 @@ export function localAdapter(provider: Local, endpoint: Endpoint) {
           checkInput()
           signal.throwIfAborted()
           input.onLocalTurn?.({kind:'sending',view})
+          input.onMeter?.({context,outputLimit:limit,promptBytes:view.promptBytes})
           progress.start()
           if (provider === 'ollama' && progress.received) body.stream = true
           const response = await call(

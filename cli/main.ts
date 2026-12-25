@@ -42,7 +42,7 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
   .\\daydream.cmd --json                     실행과 응답 대기 현황 조회
   .\\daydream.cmd --version                  버전 확인
 
-  .\\daydream.cmd ui [--no-open]               집중 화면 시작 · 60초 동안 한 번만 쓸 수 있는 주소
+  .\\daydream.cmd ui [--usage | --swarm] [--no-open]  집중 화면 · 사용량 · 다단계 스웜 초안
   .\\daydream.cmd flow list                      캔버스 목록
   .\\daydream.cmd flow load <ID> [--version N]  배선 JSON 조회
   .\\daydream.cmd flow history <ID>             저장 버전 목록
@@ -366,6 +366,8 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     allowPositionals: true,
     options: {
       'no-open': { type: 'boolean' },
+      usage: { type: 'boolean' },
+      swarm: { type: 'boolean' },
       'project-confirm': {type:'string'},
       shell: { type: 'boolean' },
       'edit-in-code': { type: 'boolean' },
@@ -677,7 +679,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   invalid(
     v['source-turn'] !== undefined && (cmd !== 'send' || v.next || !id.safeParse(v['source-turn']).success),
   )
-  invalid(cmd !== 'ui' && v['no-open'])
+  invalid(cmd !== 'ui' && (v['no-open']||v.usage||v.swarm))
   invalid(cmd !== 'reject' && v.retract)
   invalid(cmd !== 'prepare' && v['all-groups'])
   invalid(cmd !== 'prepare' && cmd !== 'undo' && v.group)
@@ -730,8 +732,8 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   if (cmd === 'comment' || cmd === 'retry') roleId.parse(v.role)
   if (cmd === 'comment') invalid(v.file?.length !== 1 || !v.line || (rest.length && v.memo !== undefined))
   if (cmd === 'ui') {
-    invalid(Object.keys(v).some((key) => !['json', 'no-open'].includes(key)))
-    return launchUi(!!v['no-open'], !!v.json)
+    invalid((v.usage&&v.swarm)||Object.keys(v).some((key) => !['json', 'no-open','usage','swarm'].includes(key)))
+    return launchUi(!!v['no-open'], !!v.json,v.usage?'usage':v.swarm?'swarm':undefined)
   }
   let team: TeamInput | undefined
   if (isTeam) {

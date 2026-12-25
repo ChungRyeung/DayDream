@@ -1,0 +1,307 @@
+.swarm-strip {
+  container: swarm / inline-size;
+  --swarm-edge: color-mix(in srgb, var(--outline) 68%, var(--line));
+  --swarm-size: 39px;
+  --swarm-gap: 9px;
+  --swarm-drop: 9px;
+  --swarm-paper: color-mix(in srgb, var(--panel) 75%, var(--raised));
+  display: flex;
+  align-items: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--swarm-paper);
+  color: var(--text);
+  font: 12px/1.3 'Segoe UI Variable', Pretendard, 'Malgun Gothic', system-ui, sans-serif;
+  letter-spacing: -.015em;
+  text-align: left;
+  isolation: isolate;
+}
+.swarm-compact {
+  --swarm-size: 34px;
+  --swarm-gap: 7px;
+  --swarm-drop: 8px;
+}
+.swarm-scroll {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: inherit;
+  outline-offset: -2px;
+}
+.swarm-expanded .swarm-scroll {
+  max-height: min(40dvh - 14px, 390px);
+}
+.swarm-forest, .swarm-children {
+  display: flex;
+  align-items: flex-start;
+  position: relative;
+  width: max-content;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.swarm-forest {
+  padding: 10px 5px 11px;
+}
+.swarm-branch {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 var(--swarm-gap);
+  margin: 0;
+}
+.swarm-nested {
+  min-width: calc(var(--swarm-size) + 42px);
+}
+/* The sibling rail spans centres, never the full width of the subtrees.
+   A dashed downstroke means a dependency, not a direct plan assignment. */
+.swarm-children, .swarm-children > .swarm-branch {
+  padding-top: var(--swarm-drop);
+}
+.swarm-children::before, .swarm-children > .swarm-branch::before,
+.swarm-children > .swarm-branch::after {
+  content: '';
+  position: absolute;
+  height: var(--swarm-drop);
+  top: 0;
+  left: 50%;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.swarm-children::before {
+  border-left: 1.5px solid var(--swarm-edge);
+}
+.swarm-children > .swarm-branch::before {
+  width: 50%;
+  border-top: 1.5px solid var(--swarm-edge);
+  border-left: 1.5px solid var(--swarm-edge);
+}
+.swarm-children > .swarm-branch::after {
+  width: 50%;
+  left: 0;
+  border-top: 1.5px solid var(--swarm-edge);
+}
+.swarm-children > .swarm-branch:first-child::after {
+  display: none;
+}
+.swarm-children > .swarm-branch:first-child::before {
+  border-top-left-radius: 4px;
+}
+.swarm-children > .swarm-branch:last-child::before {
+  width: 0;
+  border-top: 0;
+  border-radius: 0;
+}
+.swarm-children > .swarm-via::before,
+.swarm-children:has(> .swarm-via:only-child)::before {
+  border-left-style: dashed;
+}
+.swarm-children > .swarm-via::after, .swarm-children > .swarm-via::before {
+  border-top-style: dashed;
+}
+.swarm-hub {
+  position: relative;
+  flex: none;
+}
+.swarm-strip .swarm-member, .swarm-strip .swarm-fold, .swarm-strip .swarm-expand {
+  padding: 0;
+  min-height: 0;
+  margin: 0;
+  gap: 3px;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+.swarm-strip .swarm-member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  border-radius: 10px;
+  --swarm-tint: var(--primary);
+}
+.swarm-children .swarm-draft { --swarm-tint: var(--violet) }
+.swarm-strip .swarm-running { --swarm-tint: var(--live) }
+.swarm-strip .swarm-done { --swarm-tint: var(--ok) }
+.swarm-strip .swarm-wait { --swarm-tint: var(--ask) }
+.swarm-strip .swarm-error { --swarm-tint: var(--bad) }
+.swarm-strip .swarm-skipped { --swarm-tint: var(--meta) }
+.swarm-core {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: stretch;
+  width: var(--swarm-size);
+  height: var(--swarm-size);
+  padding: 3px;
+  border: 2px solid color-mix(in srgb, var(--swarm-tint) 78%, var(--line));
+  background: var(--base);
+  border-radius: 12px;
+  transition: box-shadow .15s, border-color .15s;
+}
+.swarm-compact .swarm-core { padding: 2px; border-radius: 10px }
+.swarm-running .swarm-core {
+  border-color: var(--swarm-tint);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--swarm-tint) 42%, transparent);
+}
+.swarm-skipped .swarm-core { border-style: dashed }
+.swarm-skipped .swarm-mark { opacity: .58; filter: grayscale(.65) }
+.swarm-member:hover .swarm-core, .swarm-contains .swarm-core {
+  border-color: var(--text);
+}
+.swarm-member[aria-pressed=true] .swarm-core {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--swarm-tint) 50%, transparent);
+}
+.swarm-mark {
+  display: grid;
+  place-items: center;
+  font: 750 15px/1 'Segoe UI Variable', system-ui, sans-serif;
+  letter-spacing: -.05em;
+  border-radius: 7px;
+  color: #1a222c;
+  background: #d5d5d9;
+  box-shadow: inset 0 1px 1px #fff5, inset 0 -2px 1px #10111728;
+}
+.swarm-compact .swarm-mark { font-size: 13px; border-radius: 6px }
+.swarm-mark-Co { background: #e5e9ec }
+.swarm-mark-Cl { background: #bd6d4d; color: white }
+.swarm-mark-Ol { background: #b5d7ed }
+.swarm-mark-Ge { background: #9eb4fe }
+.swarm-mark-LM { background: #d2baff }
+.swarm-mark-Is { background: #92d3c6 }
+.swarm-mark-Ag { background: #a3cbff }
+.swarm-mark-OA { background: #91dbbf }
+.swarm-mark-An { background: #f0bc9e }
+.swarm-mark-GA { background: #bbbcff }
+.swarm-mark-xA { background: #c7c9d0 }
+.swarm-core .swarm-state, .swarm-core .swarm-crown, .swarm-core .swarm-link {
+  color: var(--swarm-tint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: var(--base);
+  border: 1px solid var(--rule);
+  width: 17px;
+  height: 17px;
+  right: -7px;
+  bottom: -6px;
+}
+.swarm-state svg, .swarm-link svg { stroke-width: 2.4 }
+.swarm-core .swarm-crown {
+  top: -8px;
+  left: -7px;
+  color: var(--ask);
+  padding: 1px;
+}
+.swarm-core .swarm-link {
+  left: -8px;
+  width: auto;
+  padding: 0 2px;
+  gap: 1px;
+  color: var(--secondary);
+  font: 600 10px/1 var(--mono);
+}
+.swarm-strip .swarm-fold, .swarm-strip .swarm-expand {
+  background: var(--panel);
+  color: var(--secondary);
+  border: 1px solid var(--rule);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.swarm-strip .swarm-fold {
+  position: absolute;
+  z-index: 1;
+  top: -6px;
+  right: -17px;
+  width: max-content;
+  min-width: 23px;
+  min-height: 18px;
+  padding: 0 3px;
+  border-radius: 8px;
+}
+.swarm-strip .swarm-expand {
+  height: 32px;
+  min-width: 39px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.swarm-strip .swarm-expand:hover, .swarm-strip .swarm-fold:hover,
+.swarm-strip .swarm-expand[aria-expanded=true] {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--outline);
+}
+.swarm-tools {
+  display: flex;
+  flex: none;
+  flex-flow: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 9px 8px 4px;
+}
+.swarm-summary{display:none}
+@container swarm (min-width:680px){
+  .swarm-strip:not(.swarm-expanded) .swarm-summary{
+    display:grid;align-self:center;gap:7px;min-width:0;flex:0 1 40%;padding:0 20px;
+    border-left:1px solid var(--line);color:var(--secondary)
+  }
+  .swarm-summary strong{font-size:13px;color:var(--text)}
+  .swarm-summary strong small{margin-left:8px}
+  .swarm-summary :is(span,strong,small){white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .swarm-summary small{font-weight:450;font-size:11px;color:var(--meta)}
+}
+.swarm-tools span {
+  color: var(--swarm-tint);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 650 11px/1.2 var(--mono);
+}
+.swarm-expanded .swarm-branch { padding-inline: 14px }
+.swarm-expanded .swarm-member {
+  width: 180px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  background: var(--field);
+  justify-content: flex-start;
+}
+.swarm-expanded .swarm-member[aria-pressed=true] {
+  border-color: var(--swarm-tint);
+  background: color-mix(in srgb, var(--swarm-tint) 9%, var(--field));
+}
+.swarm-caption {
+  flex: 1;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+.swarm-caption b, .swarm-caption small {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.swarm-caption small {
+  font-size: 11px;
+  color: var(--secondary);
+}
+.swarm-caption small:last-child:not(:nth-child(3)) { color: var(--violet) }
+@media (pointer: coarse) {
+  .swarm-strip .swarm-fold { min-width: 27px; min-height: 23px; right: -20px }
+}

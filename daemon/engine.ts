@@ -39,6 +39,7 @@ import {
 import { hashBody } from '../shared/local.ts'
 import { preview, snapshot, propose, type TextFile } from './workspace.ts'
 import {reserveEstimate} from './budget.ts'
+import {openUsage} from './usage-report.ts'
 import { checkCommand, checkSlot, compareChecks, pairedSlot, requireCheckBoundary } from './checks.ts'
 import { testRunner, workspaceTests } from '../web/graph.js'
 import { reviewWave } from '../web/review-merge.js'
@@ -807,6 +808,11 @@ export class Engine {
               step({costLedger:account.costLedger,phase:'cost_reserved'})
             }
             account.calls++
+            const meter=openUsage(this.store,run,account.calls,{
+              id:'single',attemptId:run.attemptId,provider:plan?.provider??input.provider??'unknown',model:req.model,
+            },'role')
+            req.onMeter=meter.sample
+            let usageFailure:string|undefined
             let delivered:Proposal|undefined,reported:unknown,reportedModel:string|undefined
             if(input.localSteps)req.onReply=(usage,model)=>{
               reported=usage
@@ -818,11 +824,16 @@ export class Engine {
             }
             try{
               delivered=await (this.model ? this.model(req) : dispatch(plan!.profile,req))
+            }catch(error){
+              usageFailure=codeOf(error)
+              throw error
             }finally{
+              const actual=this.store.get(id)
+              const observed=delivered?.usage??(input.localSteps?reported:actual.usage)
+              const billedModel=delivered?.actualModel??(input.localSteps?reportedModel:actual.actualModel)
+              meter.finish(observed,billedModel,usageFailure)
               if(settle){
-                const actual=this.store.get(id)
-                settle(delivered?.usage??(input.localSteps?reported:actual.usage),
-                  delivered?.actualModel??(input.localSteps?reportedModel:actual.actualModel))
+                settle(observed,billedModel)
                 if(!signal.aborted)step({costLedger:account.costLedger,phase:'cost_settled'})
               }
             }

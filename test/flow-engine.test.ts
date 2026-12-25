@@ -122,13 +122,20 @@ async function fixture(
   })
   const graph = (name = 'fix-and-test') =>
     template(name, { dir, files: ['sum.mjs'], tests: ['sum.test.mjs'], goal: 'Use addition. Check 0 + 4.' })
-  async function api(path: string, body?: object, expected = 200, key = randomUUID()) {
+  async function api(path: string, body?: object, expected: number|'deferCurrentQuestion' = 200, key = randomUUID()) {
     const res = await app.inject({
       url: '/api' + path,
       method: body ? 'POST' : 'GET',
       payload: body,
       headers: { host: '127.0.0.1:8765', 'x-canvas': 'test', 'idempotency-key': key },
     })
+    if(expected==='deferCurrentQuestion'){
+      // A parallel writer may publish a new revision between the snapshot
+      // and this fixture's defer. Let the loop read the current question
+      // again. All other 409s and attempts against stale work must fail.
+      if(res.statusCode===409 && res.json().error==='STALE_LIVE_CONTROL')return
+      expected=200
+    }
     assert.equal(res.statusCode, expected, path + ' ' + res.body.slice(0, 350))
     return res.json()
   }
@@ -151,7 +158,7 @@ async function fixture(
         const role = current.team.roles.fix
         if (live.questions.some((q: {questionId:string}) => q.questionId === role.questionId)) {
           await api(path, { revision:live.revision, action:'deferRole', role:'fix',
-            attempt:role.attemptId, questionId:role.questionId })
+            attempt:role.attemptId, questionId:role.questionId },'deferCurrentQuestion')
         }
       }
       if (current.state === 'waiting_hook_approval') {
@@ -232,6 +239,48 @@ test('V25 a patch reference serializes only the dependent agent and supplies act
     r.trace!.findIndex((e) => e.id === 'fix' && e.state === 'completed') <
       r.trace!.findIndex((e) => e.id === 'spec' && e.state === 'running'),
   )
+})
+test('Split authors supply only explicitly wired patches with per-attempt evidence and rerun dependencies', async t => {
+  const { submit, awaitRun, graph, api, calls, put } = await fixture(t, { split: true })
+  const g = graph()
+  conf(g,'workspace').files!.push('other.mjs')
+  await put('other.mjs','export const value = 4\n')
+  g.edges.push({from:'fix.patch',to:'spec.reference'})
+  const partition = distribute(g, 'fix', [1, 2])
+  const split = partition.graph
+  const second = partition.roles[1].id
+  const first = await awaitRun(await submit(split))
+  assert.equal(first.state, 'waiting_approval', first.reason)
+  const testRequest = () => calls.findLast(req => !req.task && req.readOnly?.includes('sum.mjs') &&
+    req.readOnly.includes('other.mjs'))!
+  assert.match(testRequest().instruction, /Read-only reference patch from fix /)
+  assert.doesNotMatch(testRequest().instruction, /value = 5/)
+  const rerun = { parentId:first.id, from:[second] }
+  assert.ok((await api('/flows/plan',{graph:split,rerun})).reuse.includes('spec'))
+  split.edges.unshift({from:second+'.patch',to:'spec.reference'})
+  const plan = await api('/flows/plan', {graph:split,rerun})
+  assert.deepEqual(plan.roles.find((role:{id:string}) => role.id === 'spec').references,
+    ['fix.patch', second+'.patch'])
+  assert.ok(plan.rerun.includes('spec'))
+  const result = await awaitRun(await submit(split,{rerun}))
+  assert.equal(result.state,'waiting_approval',result.reason)
+  const roles = result.team!.roles, request = testRequest()
+  assert.equal(roles.fix.sourceAttempt,first.team!.roles.fix.attemptId)
+  assert.equal(roles.spec.sourceAttempt,undefined)
+  assert.deepEqual(request.readOnly?.sort(),['other.mjs','sum.mjs'])
+  assert.match(request.instruction,/value = 5/)
+  assert.match(request.instruction,/x \+ y/)
+  assert.equal(request.instruction.match(/Read-only reference patch from/g)?.length,2)
+  assert.deepEqual(roles.spec.referenceDelivery,{
+    attempt:roles.spec.attemptId,
+    sources:['fix',second].map(id => ({
+      id, attempt:roles[id].attemptId, hash:roles[id].patchHash, bytes:Buffer.byteLength(roles[id].patch!),
+    })),
+  })
+  const live = await api(pathOf(result)+'/live')
+  const sent = live.events.find((row:{kind:string;role:string})=>row.kind==='send'&&row.role==='spec')
+  assert.ok(sent.from.includes('fix')&&sent.from.includes(second))
+  assert.doesNotMatch(JSON.stringify(sent),/diff --git|value = 5/)
 })
 test('V99 review ports isolate request, plan, both patches, checked candidate and approval input', async (t) => {
   const { submit, awaitRun, graph, api, calls, put, permissions, disk } = await fixture(t)

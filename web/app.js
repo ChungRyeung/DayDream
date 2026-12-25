@@ -28,9 +28,16 @@ import { botPanel } from './bots.js'
 import { createStudio } from './studio.js'
 import { ttyHeaders, ttyPicker } from './tty-picker.js'
 import { recentEvents, watchChanges } from './run-events.js'
+import { workbench } from './workbench.js'
+import { memoryNew } from './canvas-advanced.js'
+import { mayRerun } from './canvas-reply.js'
+import { installUsageReminders } from './usage-report.js'
+import { usageDashboard } from './usage-dashboard.js'
+import { swarmPanel } from './swarm-panel.js'
 
 const $ = (q) => document.querySelector(q)
 const ticket = location.hash.slice(1)
+const initialView=new URLSearchParams(location.search).get('view')
 if (location.hash || location.search) history.replaceState(null, '', location.pathname)
 const media = matchMedia('(max-width: 1023px)')
 const positions = new Map()
@@ -79,6 +86,8 @@ const toast = (msg) => {
   timer = setTimeout(() => (notice.textContent = ''), 4000)
 }
 function signedOut() {
+  usage.close()
+  desk.close()
   forgetPending()
   stream?.abort()
   studio.reset()
@@ -203,6 +212,7 @@ const editor = canvasEditor($('#canvas'), {
   mutate,
   previewDraft,
   openStudio: (role) => studio.open(true,role),
+  showParticipant: (role)=>studio.showRole(role),
   pick: (id,role) => {
     if(id!==s.run?.id)return
     rememberRole(role)
@@ -246,7 +256,7 @@ const studio = createStudio({
       editor.follow(s.run,role)
     }
   },
-  events: data => editor.events(data),
+  events: data => {editor.events(data);desk.sync()},
   dock: on => {
     if(!on) dockDetails(false)
     editor.dock(on)
@@ -265,6 +275,119 @@ const studio = createStudio({
     if(s.run?.input?.graph)return editor.follow(s.run,editor.runId()===s.run.id ? editor.selection()||s.role : s.role)
     return !s.run && hasDraft()?editor.importDraft(s.d):editor.open()
   },
+})
+const visibleRun=()=>editor.isOpen()&&!editor.runId()?null:s.run
+const visibleRole=()=>{
+  const run=visibleRun(),role=editor.isOpen()?editor.selection():s.role
+  return run&&role&&Object.hasOwn(tasks(run),role)?role:''
+}
+const activeDir=()=>(editor.workspace()??s.run?.input?.dir??s.d.dir??'').trim()
+async function jump(id,role){
+  const run=s.runs.find(r=>r.id===id)
+  if(!run||run.sessionState==='deleted'||run.collected)throw Error('실행 기록을 열 수 없습니다.')
+  if(run.id!==s.run?.id)select(id)
+  if(role&&Object.hasOwn(tasks(run),role))chooseRole(role,1)
+  if(run.input.graph){
+    await editor.open(run)
+    editor.follow(run,role||s.role)
+  }else {
+    editor.hide()
+    sessionStorage.acCanvas='focus'
+  }
+  paint()
+  if(run.team)studio.showRole(role||s.role)
+  else studio.hide()
+  desk.sync()
+  if(innerWidth<1250)desk.close()
+}
+function showDetails(tab=1){
+  if(!s.run)return
+  if(document.body.classList.contains('dd-split'))dockDetails(true,tab)
+  else {
+    studio.hide()
+    editor.hide()
+    sessionStorage.acCanvas='focus'
+    chooseRole(s.role,tab)
+    paint()
+  }
+}
+const desk=workbench($('#workbench'),{
+  get,post,toast,jump,reveal:()=>editor.center(),
+  current:visibleRun,dir:activeDir,runs:()=>s.runs,role:visibleRole,
+  available:()=>!!token&&!modal.open&&!busy,
+  live:()=>studio.live(),
+  pick:id=>{
+    if(!visibleRun())return
+    rememberRole(id)
+    editor.follow(s.run,id)
+    studio.follow(s.run.id,id)
+  },
+  async draft(data){
+    if(!features.has('canvas'))throw Error('캔버스가 필요합니다.')
+    if(editor.projectDraft(data)){
+      studio.hide()
+      desk.close()
+      return true
+    }
+    return false
+  },
+  async memory(text){
+    const dir=activeDir()
+    if(!dir)throw Error('작업 폴더를 선택하세요.')
+    dialog('결정을 프로젝트 기억으로 고정',memoryNew(),'고정하기',async()=>{
+      if(dir!==activeDir())throw Error('프로젝트가 바뀌었습니다.')
+      const field=id=>modal.querySelector('#cv-memo-'+id).value.trim()
+      const path=field('file'),session=field('session')
+      const roles=[...modal.querySelectorAll('[name="memo-role"]:checked')].map(el=>el.value)
+      const until=new Date(field('until'))
+      if(!roles.length||!(until.getTime()>Date.now())||!field('source')||!field('text')||(!path&&session))throw Error('내용·근거·허용 역할·기한과 선택한 세션의 근거 파일을 확인하세요.')
+      await post('/flows/memory/pin',{dir,text:field('text'),source:field('source'),roles,expiresAt:until.toISOString(),
+        link:path?{path,from:Number(field('from')),to:Number(field('to')),session:session||undefined}:undefined})
+      modal.close()
+      toast('기억을 고정했습니다. 캔버스의 설정 노드에서 연결하세요.')
+    })
+    $('#cv-memo-text').value=text
+    $('#cv-memo-source').value='프로젝트 결정 보드'
+  },
+  async rerun(id,role){
+    await jump(id,role)
+    const r=s.run
+    if(!r?.input.graph||!mayRerun(r)){
+      if(r?.state==='unknown'&&r.input.graph&&!r.input.automation&&!r.input.localInference&&!r.collected&&!r.receiptId){
+        if(window.confirm('원래 요청의 접수 여부를 확인할 수 없습니다. 원본과 기록을 먼저 확인하세요. 새 초안을 열고 다시 실행하면 추가 사용량이 발생할 수 있습니다.')){
+          studio.hide()
+          editor.replan(r)
+          desk.close()
+        }
+        return
+      }
+      showDetails()
+      return toast('이 실행은 부분 재실행을 지원하지 않습니다. 실행 상세에서 허용된 작업을 확인하세요.')
+    }
+    await editor.action({dataset:{cv:'rerun',id:role}})
+  },
+  exchange:()=>{studio.showExchange();if(innerWidth<1250)desk.close()},
+  details:showDetails,
+  focus:()=>{studio.hide();editor.hide();sessionStorage.acCanvas='focus';paint()},
+  canvas:()=>editor.summary(),
+  selectNode:id=>editor.chooseNode(id),
+  launch:()=>s.d,
+  hasCanvas:()=>features.has('canvas'),
+  step:async(act,id)=>{
+    if(act==='split')return studio.showRole(id||s.role)
+    if(act==='result'){
+      if(!s.run)return
+      studio.hide();editor.hide();sessionStorage.acCanvas='focus';s.mode=2;paint()
+      $('#decision-card')?.scrollIntoView({block:'start'})
+      return
+    }
+    if(act==='canvas'||act==='new'||act==='connections'||act==='skills')return dispatch({dataset:{act}})
+    return editor.action({dataset:{cv:act,id}})
+  },
+})
+const usage=usageDashboard($('#usage-dashboard'),{
+  get,post,jump,toast,current:visibleRun,role:visibleRole,dir:activeDir,runs:()=>s.runs,
+  available:()=>!!token&&!modal.open&&!busy,
 })
 function hasDraft(){
   return [s.d.dir,s.d.goal,s.d.files,s.d.tests].some(v=>v?.trim())
@@ -349,6 +472,12 @@ function theme() {
   document.documentElement.classList.toggle('light', s.light)
   document.documentElement.classList.toggle('gray', s.gray)
 }
+const paintSwarm=swarmPanel(id=>{
+  if(!s.run||!Object.hasOwn(s.run.team?.roles??{},id))return
+  chooseRole(id,1)
+  paint()
+  studio.showRole(id)
+})
 function paint() {
   theme()
   normalize(s.d)
@@ -358,6 +487,7 @@ function paint() {
   render($('#rail'), rail(s))
   render($('#side'), aside(s))
   render($('#main'), s.run ? focus(s) : compose(s.d))
+  if(s.run?.team)paintSwarm($('#focus-swarm'),{run:s.run,selected:s.role,compact:true})
   render($('#pane'), s.run ? inspector(s) : launchPane(s.d, s.mobile))
   if (s.run) {
     const { role, tab, mode, diffMode } = s
@@ -367,6 +497,7 @@ function paint() {
   updateTime()
   editor.sync(s.run)
   studio.sync()
+  desk.sync()
   if (s.run && !(s.mobile ? s.section !== 'pane' : s.hidden)) void detail()
 }
 async function detail() {
@@ -520,6 +651,7 @@ async function refresh(force = false) {
       }
     }
     studio.sync()
+    desk.sync()
     offline()
     if (sessionStorage.canvasPending && !modal.open) {
       const { key } = JSON.parse(sessionStorage.canvasPending)
@@ -1099,6 +1231,7 @@ modal.addEventListener('close', () => {
 })
 document.addEventListener('input', (ev) => {
   const el = ev.target
+  if(el.closest('#workbench'))return
   if (el.id === 'search') {
     s.query = el.value
     if (!ev.isComposing) render($('#side'), aside(s))
@@ -1168,6 +1301,8 @@ document.addEventListener('change', (ev) => {
   }
 })
 document.addEventListener('keydown', (ev) => {
+  if(usage.isOpen())return
+  if(ev.target.closest?.('#workbench'))return
   if (!$('#studio').hidden) return
   if (ev.isComposing || modal.open || busy) return
   const tab = ev.target.closest('[role=tab]')
@@ -1208,6 +1343,7 @@ async function boot() {
     }
     if (!token) return signedOut()
     features = new Set((await get('/health')).features)
+    installUsageReminders(toast)
     for (const id of ['canvas', 'personal_bots', 'mobile_remote', 'skill_management'])
       document.documentElement.classList.toggle('without-' + id, !features.has(id))
     Object.assign(s, await readDashboard())
@@ -1221,6 +1357,10 @@ async function boot() {
     setInterval(refresh, 2200)
     setInterval(updateTime, 250)
     const page = sessionStorage.acCanvas
+    if(initialView==='swarm'&&features.has('canvas')&&!page){
+      await editor.previewSwarm()
+      return
+    }
     if (features.has('canvas') && (page === 'edit' || (page === 'run' && s.run?.input?.graph)))
       await editor.open(page === 'run' ? s.run : null).catch((err) => toast(errorText(err.message)))
     if(page==='run' && editor.runId()===s.run?.id && s.run?.input?.graph) {
@@ -1228,6 +1368,7 @@ async function boot() {
       editor.follow(s.run,selected)
       if(sessionStorage.ddDock===s.run.id) studio.open(true,selected)
     }
+    if(initialView==='usage'&&features.has('focus'))document.querySelector('[data-usage-dashboard]')?.click()
   } catch (err) {
     if (!token) return signedOut()
     $('#auth-text').textContent =

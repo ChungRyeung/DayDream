@@ -8,6 +8,7 @@ import { policy } from './review.ts'
 import { assertCanvas } from './flow-guard.ts'
 import { ensure } from './team-plan.ts'
 import { sealRole, sealCheck } from './team-evidence.ts'
+import { swarmTargets } from './swarm.ts'
 
 type Resolved = { id: string; provider: Provider; identity?: string; hooks: string[]; reason?: string }
 export function reusePlan(store: Store, input: RunInput, repository: string, roles: Resolved[]) {
@@ -84,6 +85,8 @@ export function reusePlan(store: Store, input: RunInput, repository: string, rol
       node,
       (g.fragments ?? []).filter((p) => Object.values(p.members).includes(id)),
       dependencies,
+      // Only a delegating planner consumes metadata from outgoing edges.
+      ...(node.config.orchestrator ? [swarmTargets(g, id)] : []),
       role,
       input.answers?.[id],
       contracts.get(id) ?? null,

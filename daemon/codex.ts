@@ -184,6 +184,7 @@ export async function inspectCodex(
   cwd: string,
   source: NodeJS.ProcessEnv,
   signal?: AbortSignal,
+  listModels = true,
 ): Promise<Diagnosis> {
   const result: Diagnosis = {
     available: false,
@@ -246,7 +247,7 @@ export async function inspectCodex(
     if (result.auth !== 'chatgpt') result.reasons.push('CODEX_CHATGPT_LOGIN_REQUIRED')
     // Let the signed-in CLI refresh its own catalog. Never read credentials or
     // treat a hidden model as a selectable entry. A listing is not an entitlement.
-    if (!result.reasons.length && help.stdout.includes('--model')) {
+    if (listModels && !result.reasons.length && help.stdout.includes('--model')) {
       for (const bundled of source.AC_CODEX_CATALOG === 'bundled' ? [true] : [false, true]) {
         try {
           const catalog = await run(
@@ -312,6 +313,10 @@ export async function inspectCodex(
   }
   result.available = result.reasons.length === 0
   return result
+}
+
+export async function diagnoseCodexAccount(cwd: string, signal: AbortSignal): Promise<Diagnosis> {
+  return inspectCodex(runManaged, await locate(process.env, cwd, signal), cwd, process.env, signal, false)
 }
 
 export async function doctorCodex(): Promise<Diagnosis> {
@@ -400,7 +405,7 @@ function parseUsage(raw: unknown) {
 
 // Accept a single completed turn. Reject tool activity, failed or truncated turns,
 // unexpected sessions and duplicate responses even if a plausible edit exists.
-export function parseTurn(stdout: string, { onSession, ...scope }: Scope & Pick<Request, 'onSession'>) {
+export function parseTurn(stdout: string, { onSession, onMeter, ...scope }: Scope & Pick<Request, 'onSession' | 'onMeter'>) {
   let state: 'new' | 'thread' | 'turn' | 'done' = 'new'
   let response: string | undefined
   let usage: ReturnType<typeof parseUsage> | undefined
@@ -432,8 +437,19 @@ export function parseTurn(stdout: string, { onSession, ...scope }: Scope & Pick<
       throw failure('CODEX_UNEXPECTED_EVENT')
     }
   }
-  if (state !== 'done' || !response || !usage) throw failure('CODEX_INCOMPLETE_TURN')
-  return { ...(scope.task ? parseRole(response, scope) : parseProposal(response, scope)), usage }
+  if (state !== 'done' || !usage) throw failure('CODEX_INCOMPLETE_TURN')
+  // Codex reports the cached subset of input. Never add it to the token count.
+  if (usage.cached_input_tokens != null && usage.cached_input_tokens <= usage.input_tokens)
+    onMeter?.({ cacheBasis: 'input-detail' })
+  try {
+    if (!response) throw failure('CODEX_INCOMPLETE_TURN')
+    return { ...(scope.task ? parseRole(response, scope) : parseProposal(response, scope)), usage }
+  } catch (error) {
+    // A verified completed turn can still fail DayDream's output checks.
+    // Report only its counters, without marking the proposal as delivered.
+    onMeter?.({ failedUsage: usage })
+    throw error
+  }
 }
 
 function execFailure(output: string) {
@@ -525,6 +541,7 @@ export async function requestCodex(request: Request) {
         effort: request.effort,
         beforeSteer: request.beforeSteer,
         progress: text => request.onProgress?.({ kind: 'status',text }),
+        onMeter:request.onMeter,
         model: request.model,
         input,
         signal,

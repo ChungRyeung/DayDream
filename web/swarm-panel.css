@@ -1,0 +1,19 @@
+.cv-field{display:flex;flex-direction:column}
+.cv-graph-area{flex:1;min-height:0;position:relative}
+#cv-swarm,#studio-swarm,#focus-swarm{min-width:0;flex:none}
+#cv-swarm:not(:empty){border-bottom:1px solid var(--line);background:var(--panel)}
+#studio-swarm:not(:empty){margin-bottom:7px}
+#focus-swarm:not(:empty){margin:10px 0}
+.dd-swarm-row{display:flex;align-items:center;gap:6px;min-width:0;max-height:28dvh;padding:4px 7px;overflow:auto}
+.dd-swarm-row.full{max-height:40dvh}
+.dd-swarm-row .swarm-strip{flex:1;min-width:0}
+.dd-swarm-row [data-swarm-toggle]{align-self:flex-start;display:flex;align-items:center;gap:4px;min-height:28px;font-size:11px;color:var(--secondary);padding:3px 7px;background:transparent;border:1px solid var(--line)}
+.dd-swarm-row [data-swarm-toggle][aria-expanded="true"]{align-self:center;flex-direction:column;border-color:transparent}
+.dd-swarm-row [data-swarm-toggle]:hover{background:var(--raised);color:var(--text)}
+.dd-swarm-edit{padding:12px;margin-block:10px;border:1px solid var(--line);border-radius:10px;background:var(--raised);display:grid;gap:9px;min-width:0}
+.dd-swarm-edit label,.dd-swarm-edit p{margin:0}
+.dd-swarm-edit .row{flex-wrap:wrap}
+.dd-swarm-edit .tiny{max-width:100%;white-space:normal}
+.dd-swarm-edit select{width:100%;min-width:0}
+.dd-swarm-edit small{font-size:11px;color:var(--meta)}
+@media(max-height:630px){.dd-swarm-row{max-height:21dvh}}

@@ -1,6 +1,7 @@
 import { badge, button, clock, compact, count, e, errorText, fold, isPaid, kv, label, providerName, size, stamp } from './ui.js'
 import { find, kindsKO, nodeId, rolesKO, title } from './canvas-model.js'
 import { mayAnswer, mayRerun } from './canvas-advanced.js'
+import { patchScope } from './patch-routing.js'
 
 const oneLine = (value, max = 160) => {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim()
@@ -106,6 +107,7 @@ export function nodeContext(r, id, ctx) {
   return `<h3>노드 체크포인트</h3>
     <div class="actions">${open('전체 실행 기록', 'checkpoints', id)}${find(g,id) ? open('노드 보기', 'checkpoint-node', id) : ''}</div>
     ${x?.sourceAttempt ? kv('재사용한 시도', x.sourceAttempt, true) : ''}
+    ${patchScope(g, id, r)}
     ${from.length ? kv('선행 연결', from.map(title).join(', ')) : ''}
     ${x?.context ? fold('공유된 맥락', '<p class="dd-context-text">' + e(x.context) + '</p>') : ''}
     ${memories.length ? fold('연결된 기억 ' + memories.length + '개', memories.map(m => '<p class="dd-context-text">' + e(m.text) + '</p>' + kv('근거',m.source) + kv('기한',clock(m.expiresAt))).join('')) : ''}

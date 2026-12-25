@@ -71,7 +71,7 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
     const team=engine.slots.get(run.id)!.team!
     const {fresh}=store.claim(key(req),'owner-native-advice',run.id,b,()=>({id:run.id}))
     if(!fresh)throw new Problem(409,'STALE_DECISION')
-    team.ownerAdvice()(undefined)
+    team.ownerAdvice(b.advisor,undefined,b.node)(undefined)
     return {ok:true}
   })
   const tickets=new Map<string,{pin:string;expires:number}>()
@@ -108,7 +108,7 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
     const save=()=>store.save('canvas-advice',run.id,[...history,record])
     const {fresh}=store.claim(key(req),'advice-send',run.id,{pin,token},()=>{save();return {id:run.id}})
     if(!fresh)throw new Problem(409,'DIRECT_RESULT_UNKNOWN')
-    const settle=engine.slots.get(run.id)!.team!.ownerAdvice()
+    const settle=engine.slots.get(run.id)!.team!.ownerAdvice(b.provider,b.model,b.node)
     busy.add(run.id)
     try{
       const signal=AbortSignal.any([stop,AbortSignal.timeout(Math.max(1,expires-Date.now()))])

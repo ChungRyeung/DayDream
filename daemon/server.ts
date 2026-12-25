@@ -40,6 +40,10 @@ import { z as leaseSchema } from 'zod'
 import { registerPc, publicPcRequest } from './pc-controls.ts'
 import { registerLiveControl } from './live-control.ts'
 import { registerStudio } from './studio.ts'
+import { registerProjectBoard } from './project-board.ts'
+import { registerUsageReport } from './usage-report.ts'
+import { registerUsageConnections } from './usage-connections.ts'
+import { registerReviewSeries } from './review-series.ts'
 import { registerWorkflowTTY } from './workflow-tty.ts'
 import { steerNative } from './native-session.ts'
 import { choice, ensure } from './team-plan.ts'
@@ -287,6 +291,12 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
   if (features.pc && features.teams) registerWorkflowTTY(app, engine)
   if (features.pc) registerStudio(app, tmpdir(), undefined, features.teams ? engine : undefined)
   if (features.pc && features.teams) registerLiveControl(app, engine, key)
+  if (features.pc && features.teams) {
+    registerProjectBoard(app,engine)
+    registerUsageReport(app,engine)
+    registerUsageConnections(app)
+    registerReviewSeries(app,engine)
+  }
   if (features.bots) {
     const { bot, itemKind, itemState } = optionalModule('./bot-state.ts') as typeof import('./bot-state.ts')
     app.get('/api/ui/questions', async () =>
