@@ -1,16 +1,29 @@
 # DayDream 변경 기록
 
-## 0.16.0 · 캔버스와 참여 CLI의 프로젝트 패널
+## 0.16.0 · 에이전트 스웜, 사용량 대시보드와 프로젝트 패널
+
+[English release notes](#english) · [English setup guide](README.en.md)
 
 0.12.0부터 0.16.0까지의 개발 항목을 하나의 버전에 통합했습니다. [사용 순서와 제한](docs/workbench.md)을 확인하세요.
 
-**사용량 대시보드**를 추가했습니다. 전체 프로젝트와 현재 실행의 모델별 사용량, 한도 추이, 타임라인, 시간대별 매트릭스, 35일 히트맵, 텔레메트리를 확인하고 해당 호출의 워크플로우로 돌아갈 수 있습니다.
+**에이전트 스웜**은 계획 담당 한 명이 미리 연결한 하위 역할 1~8명에게 각각 다른 일을 맡깁니다. 하위 계획 담당을 연결해 여러 층으로 구성하고, 전체 캔버스를 펼치지 않고도 위임 구조와 진행 상태를 볼 수 있습니다. `.\daydream.cmd ui --swarm`으로 예시 초안을 엽니다.
+
+**사용량 대시보드**에서 Codex와 Claude Code가 보고하는 계정 한도와 이 PC에서 DayDream이 기록한 호출을 구분합니다. Ollama는 로컬 사용량을 표시합니다. 타임라인, 토큰 매트릭스, 35일 히트맵, 텔레메트리에서 호출을 찾아 해당 워크플로우로 돌아갈 수 있습니다. `.\daydream.cmd ui --usage`로 엽니다.
 
 - **0.12.0**　분할한 구현 역할별로 참고 변경안을 보낼 대상을 고릅니다. 역할별로 실제 준비한 변경안의 출처를 표시합니다. 결정과 연결된 질문을 관리하고 캐시 미보고를 0과 구분합니다.
 - **0.13.0**　작업 카드의 선행 조건을 판정하고 실행 전에 다시 확인합니다. 원래 실행과 부분 재실행을 따라가며 재사용한 역할의 출처를 엽니다.
 - **0.14.0**　노드와 참여 CLI에서 역할별 사용량을 열 수 있습니다. 문맥 추정, 기간별 호출과 비용, 캐시, 제공자가 보고한 한도와 알림을 구분합니다.
 - **0.15.0**　PC에서 로컬 동료에게 읽기 전용 조사를 나눠 맡기고 누락된 응답을 확인합니다. 여러 실행의 변경을 비교하고 터미널의 입력·제출·채택·보관 상태를 확인합니다.
 - **0.16.0**　폴더, 역할과 진행 상황에 맞춰 다음 조작을 안내합니다. 프로젝트 패널을 분할 화면 옆에 고정하거나 크기를 바꿀 수 있습니다.
+
+### English
+
+DayDream v0.16.0 brings together the work since v0.11.0. [Installation and first workflow](README.en.md#installation)
+
+- **Delegate across agents.** A planner assigns a separate task to each of 1–8 connected roles. Nest planners, separate the files assigned to parallel writers, and follow progress in the compact swarm view. Open a draft with `.\daydream.cmd ui --swarm`. Automated Gemini CLI roles require an eligible organizational connection. Personal accounts can import assignments manually.
+- **Track usage.** Open `.\daydream.cmd ui --usage` to see Codex and Claude Code limits when reported. Explore DayDream activity on this PC, including Ollama, in a timeline, token matrix, 35-day heatmap, and detailed breakdown. Return to the workflow behind a call. Missing data stays unknown and estimated costs may differ from your bill.
+- **Coordinate work.** Link questions to decisions, check task dependencies before starting, and choose which roles receive reference changes. Pin or resize the project panel next to the canvas and participating terminals.
+- **Inspect results.** Follow reused results back to their original run, compare changes across runs, and see which local teammates have responded to read-only research requests. Track terminal input, submission, acceptance, and archiving separately.
 
 ## 0.11.0 · 캔버스와 참여 CLI
 

@@ -3,6 +3,8 @@
 </p>
 
 <h1 align="center">DayDream</h1>
+<p align="center"><strong>한국어</strong> · <a href="README.en.md">English</a> · <a href="CHANGELOG.md#english">What's new in v0.16.0</a></p>
+<p align="center">Plan, code, test, and review with multiple AI agents in one Windows workspace.</p>
 <p align="center"><a href="docs/workflow-continuity.md">v2.4 후속 개발 · 복구부터 역할 대화와 유료 API까지</a> · <a href="docs/implementation-16.md">이전 16개 항목</a> · <a href="docs/canvas-files.md">캔버스 파일 작업</a> · <a href="docs/review-routing.md">후보와 리뷰</a> · <a href="docs/managed-tools.md">격리 에이전트</a></p>
 <p align="center"><a href="docs/owner-controls.md">PC 협업 제어와 격리 실행</a> · <a href="docs/project-recovery.md">프로젝트 정책과 복구</a> · <a href="docs/local-turns.md">로컬 모델의 도구 사용</a> · <a href="docs/collaboration-controls.md">공통 지시와 위임</a></p>
 <p align="center"><a href="docs/workflow-operations.md">프로젝트 등록 · 로컬 편집 · 실행 중 질문 · 실패 분석과 재설계</a></p>
