@@ -34,6 +34,7 @@ type Entry = MeterSample & Usage & {
   provider:string
   model?:string
   kind:'role'|'consult'
+  outcome?:'completed'|'failed'
   at:number
   endedAt?:number
   observed?:number
@@ -190,6 +191,19 @@ function historical(r:Run):Entry[] {
 function readRunUsage(store:Store,r:Run) {
     const costs=r.team?.costLedger??r.costLedger
     const entries=store.find<Entry[]>(key,r.id)??historical(r)
+    // An attempt can contain several model calls and independent consultations.
+    // Count its terminal result once, on the last sent role call only.
+    const completed=new Map<string,'completed'|'failed'>()
+    for(const slot of [...(r.team?.attempts??[]),...Object.values(r.team?.roles??{})]){
+      if(slot.sourceAttempt||!slot.attemptId)continue
+      if(slot.state==='completed')completed.set(slot.attemptId,'completed')
+      else if(slot.state==='failed'||slot.state==='timed_out')completed.set(slot.attemptId,'failed')
+    }
+    const lastRoleCall=new Map<string,number>()
+    for(const e of entries){
+      if(e.kind==='role'&&e.state!=='unsent'&&!costs?.entries.some(p=>p.number===e.number&&p.state==='unsent'))
+        lastRoleCall.set(e.attempt,Math.max(e.number,lastRoleCall.get(e.attempt)??0))
+    }
     const seen=new Set<number>()
     const rows=entries.flatMap(e=>{
       if(e.state==='unsent'||seen.has(e.number))return []
@@ -197,6 +211,7 @@ function readRunUsage(store:Store,r:Run) {
       const price=costs?.entries.find(p=>p.number===e.number&&p.role===e.role&&p.attempt===e.attempt)
       if(price?.state==='unsent')return []
       return [{...e,
+        outcome:e.kind==='role'&&lastRoleCall.get(e.attempt)===e.number?completed.get(e.attempt):undefined,
         state:e.state==='pending'&&!active.includes(r.state)?'unknown':e.state,
         estimate:price?.state==='reported'?price.actual:undefined,
         held:price?.state==='unknown'||price?.state==='reserved'?price.reservation:undefined,
@@ -244,6 +259,7 @@ function dashboardRow(e:Entry):Entry[] {
   return [{
     at,number:e.number,role:identifier(e.role),attempt:identifier(e.attempt),provider:identifier(e.provider),
     model:safe(e.model),kind:e.kind==='consult'?'consult':'role',
+    outcome:e.outcome==='completed'||e.outcome==='failed'?e.outcome:undefined,
     state:e.state==='pending'||e.state==='reported'?e.state:'unknown',
     endedAt:ended!==undefined&&ended>=at&&e.state!=='pending'?ended:undefined,
     old:e.old===true||undefined,limited:e.limited===true,observed,

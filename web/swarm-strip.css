@@ -275,7 +275,7 @@
 }
 .swarm-expanded .swarm-branch { padding-inline: 14px }
 .swarm-expanded .swarm-member {
-  width: 180px;
+  width: 204px;
   padding: 8px 9px;
   border: 1px solid var(--line);
   background: var(--field);
@@ -302,6 +302,11 @@
   color: var(--secondary);
 }
 .swarm-caption small:last-child:not(:nth-child(3)) { color: var(--violet) }
+.swarm-strip progress { width:100%;height:5px;accent-color:var(--ok) }
+.swarm-strip .swarm-tools progress {width:40px}
+.swarm-strip .swarm-tools .swarm-overlap, .swarm-strip .swarm-caption .swarm-metric.ask {color:var(--ask)}
+.swarm-strip .swarm-caption .swarm-metric{color:var(--ok);white-space:normal;font:11px/1.3 var(--mono)}
+.swarm-strip .swarm-tools .swarm-total {color:var(--ok)}
 @media (pointer: coarse) {
   .swarm-strip .swarm-fold { min-width: 27px; min-height: 23px; right: -20px }
 }

@@ -40,6 +40,7 @@ const assets = [
   'boot.js',
   'app.js',
   'view.js',
+  'language.js',
   'state.js',
   'style.css',
   'sw.js',

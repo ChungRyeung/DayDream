@@ -103,7 +103,7 @@ async function gitNames(cwd: string, root: string, scope: string) {
   return allowed
 }
 
-async function indexProject(home: string, body: unknown) {
+export async function indexProject(home: string, body: unknown) {
   const request = directorySchema.parse(body)
   const scope = request.scope.replaceAll('\\','/').replace(/\/+$/,'')
   if (request.scope && !scope) throw new Problem(400,'UNSAFE_PATH')

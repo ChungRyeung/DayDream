@@ -57,6 +57,8 @@ const changes = (patch) => {
 export function rail(s) {
   const item = (act, title, glyph, on) => ib(act, title, glyph, `aria-pressed="${!!on}"`, on ? 'chosen' : '')
   return `<div class="logo" aria-label="DayDream">${logo}</div>
+ <button type="button" class="icon" data-daydream-menu title="명령 팔레트 · Ctrl+K" aria-label="명령 팔레트 · Ctrl+K">${icon('search')}</button>
+ <button type="button" class="icon" data-desk="workspace" title="작업 공간" aria-label="작업 공간">${icon('file')}</button>
  ${item('canvas', '워크플로우 캔버스', 'flow', false)}
  ${item('studio', '라이브 스튜디오', 'terminal', false)}
  <button type="button" class="icon" data-usage-dashboard title="사용량 대시보드" aria-label="사용량 대시보드">${icon('usage')}</button>
@@ -73,7 +75,8 @@ export function rail(s) {
   ${ib('remote', '휴대폰 연결', 'phone')}
  ${ib('connections', '모든 연결 상태', 'link')}
  ${ib('theme', s.light ? '어두운 테마' : '밝은 테마', s.light ? 'moon' : 'sun')}
- <div class="pc" title="이 PC와 연결됨">${icon('monitor', 16)}</div>`
+  <button type="button" class="icon" data-dd-language title="English / 한국어" aria-label="English / 한국어">KO</button>
+  <div class="pc" title="이 PC와 연결됨">${icon('monitor', 16)}</div>`
 }
 function runItem(r, selected) {
   return `<button type="button" class="run-link ${r.id === selected ? 'current' : ''}" data-act="open" data-id="${r.id}" aria-current="${r.id === selected}" title="${e(r.input.goal)}">

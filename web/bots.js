@@ -1,5 +1,6 @@
 import { e, clock, errorText, opt, providers } from './ui.js'
 import * as view from './bot-views.js'
+import {roadmap,goalForm} from './bot-roadmap.js'
 import { rules, ruleForm, ruleInput, reviewRule } from './bot-rules.js'
 
 const safeId = encodeURIComponent
@@ -124,6 +125,7 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
   function show(next) {
     if (!bot && !['new', 'import'].includes(next)) next = 'new'
     if (next === 'home') display(next, view.home(bot, filter))
+    if (next === 'goals') display(next,roadmap(bot,filter))
     if (next === 'rules') display(next, rules(bot))
     if (next === 'files') display(next, view.files(bot))
     if (next === 'settings' || next === 'new' || next === 'import')
@@ -147,7 +149,7 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
       document.hidden ||
       document.body.hasAttribute('aria-busy') ||
       !bot ||
-      !['home', 'rules'].includes(page) ||
+      !['home', 'rules','goals'].includes(page) ||
       find('[name="answer"]:focus') ||
       [...root.querySelectorAll('[name="answer"]')].some((t) => t.value.trim())
     )
@@ -433,17 +435,63 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
       case 'pick':
         return load('home', key)
       case 'refresh':
-        return load(['home', 'files', 'rules', 'settings'].includes(page) ? page : 'home')
+        return load(['home', 'files', 'rules', 'settings','goals'].includes(page) ? page : 'home')
       case 'new':
       case 'import':
       case 'settings':
       case 'home':
+      case 'goals':
       case 'rules':
       case 'files':
       case 'chat':
       case 'task':
         filter = ''
         return show(action)
+      case 'goal-filter':
+        filter=key
+        return show('goals')
+      case 'goal-new':
+      case 'goal-add':
+      case 'goal-assign': {
+        const goal=bot.roadmap.goals.find(g=>g.id===key)
+        return display('goal-edit',goalForm(bot,goal,goal?.steps.find(s=>s.id===el.dataset.step)))
+      }
+      case 'goal-save': {
+        const data=validated()
+        if(!data)return
+        const goal=read(data,'goal')||undefined,ruleId=read(data,'ruleId')||undefined
+        const step=read(data,'step')||undefined
+        if(step&&!data.has('ruleId'))return status('담당을 선택하세요.')
+        return save(path()+'/roadmap',{revision:bot.roadmap.revision,generation:bot.generation,action:step?'assign':goal?'add':'new',
+          title:read(data,'title')||undefined,goal,step,criteria:read(data,'criteria')||undefined,due:read(data,'due')||undefined,
+          ruleId,ruleVersion:bot.rules.find(r=>r.id===ruleId)?.version},'goals')
+      }
+      case 'goal-up':
+      case 'goal-down':
+      case 'goal-remove':
+      case 'goal-archive':
+      case 'goal-restore':
+      case 'goal-retry':
+      case 'goal-reconfirm':
+      case 'goal-dispatch': {
+        const goal=bot.roadmap.goals.find(g=>g.id===key)
+        const step=goal.steps.find(v=>v.id===el.dataset.step)
+        const data={revision:bot.roadmap.revision,generation:bot.generation,action:action.slice(5),goal:key,step:step?.id,ruleVersion:step?.ruleVersion}
+        const commit=()=>save(path()+'/roadmap',data,'goals')
+        if(action==='goal-reconfirm')
+          return review('현재 설정으로 이어가기',view.note(goal.title+' · '+goal.criteria)+
+            view.note(bot.name+' · '+bot.provider+' · '+bot.model)+view.note(bot.dir)+
+            view.note('기존 이력은 유지됩니다. 버전이 바뀐 규칙은 담당 변경에서 직접 다시 지정하세요.','ask'),commit,'goals')
+        if(action==='goal-dispatch'){
+          const r=bot.rules.find(r=>r.id===step.ruleId)
+          return review('다음 작업 배정',view.note(goal.title+' · '+goal.criteria)+'<b>'+e(step.title)+'</b>'+
+            view.note(r?r.name+' · v'+r.version+' · 승인한 흐름과 사전 검사를 실행합니다.':'로컬 봇에 목표와 완료 조건을 전달합니다.')+
+            view.note('배정된 업무는 봇의 기존 공유 및 기억 정책을 따릅니다. 새 호출이 발생할 수 있습니다.','ask'),commit,'goals')
+        }
+        if(action==='goal-remove'||action==='goal-retry')
+          return review(action==='goal-remove'?'대기 작업 삭제':'보류한 작업 다시 준비',view.note(step.title),commit,'goals')
+        return commit()
+      }
       case 'filter':
         filter = filter === key ? '' : key
         return show('home')

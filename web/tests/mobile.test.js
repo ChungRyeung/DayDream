@@ -286,7 +286,7 @@ test('service worker precaches a fixed credential-free shell and leaves all API 
     assert.equal(req.redirect, 'error')
     assert.match(
       req.path,
-      /^\/(?:(boot|app|state|view)\.js|style\.css|manifest\.webmanifest|icon-(192|512)\.png)?$/,
+      /^\/(?:(boot|app|state|view|language)\.js|style\.css|manifest\.webmanifest|icon-(192|512)\.png)?$/,
     )
     asset(req.path.slice(1) || 'index.html')
   }

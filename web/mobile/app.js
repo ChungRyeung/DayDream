@@ -1,4 +1,5 @@
 import * as ui from './view.js'
+import { t, locale, selectLanguage } from './language.js'
 import {
   pairingToken,
   matches,
@@ -179,7 +180,7 @@ async function changePush(action) {
 }
 
 function notice(message) {
-  status.textContent = message
+  status.textContent = t(message)
   clearTimeout(noticeTimer)
   noticeTimer = setTimeout(() => (status.textContent = ''), 2700)
 }
@@ -368,6 +369,7 @@ function notify(snapshot) {
 
 function render() {
   if (!s.online) return
+  const meterOpen = page.querySelector('.meter')?.open
   topbar.innerHTML = ui.header(s.page === 'detail')
   if (s.page === 'detail') {
     page.innerHTML = s.detail
@@ -391,6 +393,8 @@ function render() {
             : ui.home(s.snapshot)
     dock.innerHTML = ui.nav(s.page)
   }
+  const meter = page.querySelector('.meter')
+  if (meter && meterOpen) meter.open = true
   for (const btn of document.querySelectorAll('[data-act]')) btn.disabled = !!s.pending
 }
 function navigate(view, id) {
@@ -594,7 +598,7 @@ async function submit(form) {
   try {
     body = payload(action, s.detail, new FormData(form), ref)
   } catch (error) {
-    form.querySelector('#error').textContent = error.message
+    form.querySelector('#error').textContent = t(error.message)
     return
   }
   const key = crypto.randomUUID()
@@ -667,6 +671,28 @@ document.addEventListener('change', (event) => {
 document.addEventListener('click', (event) => {
   const button = event.target.closest('button')
   if (!button || button.disabled) return
+  if (button.hasAttribute('data-language')) {
+    if (s.pending || modal.open || (pairBusy && !claim)) return
+    selectLanguage(locale() === 'ko' ? 'en' : 'ko')
+    if (s.online) return render()
+    const form = page.querySelector('#pair')
+    if (form || claim) {
+      const data = form ? new FormData(form) : undefined
+      const message = page.querySelector('[role="alert"]')?.textContent
+      page.innerHTML = ui.welcome(message, !!invitation, claim)
+      const fresh = page.querySelector('#pair')
+      if (fresh && data) for (const field of ['link','name']) {
+        if (fresh.elements[field] && data.has(field)) fresh.elements[field].value = data.get(field)
+      }
+    } else page.innerHTML = ui.offline(s.last)
+    return
+  }
+  if (button.dataset.jump) {
+    const target = document.getElementById(button.dataset.jump)
+    target?.focus({preventScroll:true})
+    target?.scrollIntoView({block:'start'})
+    return
+  }
   const { nav, run, act } = button.dataset
   if (nav === 'close') return closeSheet()
   if (nav === 'reload') return connect()

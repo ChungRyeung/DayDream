@@ -1,5 +1,30 @@
 # DayDream 변경 기록
 
+## 0.24.0 · 통합 작업 화면과 프로젝트 관리
+
+[English overview](#english-overview) · [PC 작업 순서](docs/desktop-24.md)
+
+이번 소스에는 0.17부터 0.24까지의 개발 범위가 함께 들어 있습니다.
+
+| 단계 | 사용 방법 |
+|---|---|
+| 0.17 | [참여 CLI](docs/live-17.md)에서 창을 고정하거나 분리하고, 개입 요청과 최근 전달 내역을 따라갑니다. 결과 채택 시 터미널 화면의 변경안 후보를 확인합니다. |
+| 0.18 | 스웜의 하위 팀별 진행과 토큰, 파일 중복과 대체 모델을 확인하고 역할별 모델 구성을 저장합니다. |
+| 0.19 | [프로젝트 작업 공간](docs/project-workspace.md)에 팀과 실행 위치를 기억하고 파일 편집을 승인·백업·Undo 절차로 보냅니다. 브랜치와 작업 트리, 결정과 기억, 요약 전후를 비교합니다. |
+| 0.20 | [사용량 분석](docs/usage-planning.md)에서 역할별 성과와 소진 전망, 프로젝트별 일·주·월간 기록과 실행 전 예상치를 확인하고 직접 모델을 선택합니다. |
+| 0.21 | 개인 봇에 목표와 완료 조건을 기록하고 작업 순서, 배정, 보류와 반복 이력을 관리합니다. |
+| 0.22 | 명령 팔레트와 단축키로 이동합니다. 경계를 끌어 배치를 조절하고 이름을 붙여 저장합니다. |
+| 0.23 | [Windows 사용자별 설치](docs/windows-install.md)와 준비물 진단을 제공합니다. GitHub 버전 조회는 PC에서 사용자가 요청할 때만 진행합니다. |
+| 0.24 | PC와 [모바일](docs/mobile-24.md)의 주요 메뉴를 한국어·영어로 전환하고, 휴대폰에서 공유된 역할과 토큰, 최종 변경 요약을 확인합니다. |
+
+### English overview
+
+This source version brings the 0.17–0.24 roadmap together. Use **Ctrl+K** for commands, saved layouts and language selection. Select a node or participating terminal to follow the same role, inspect handoffs, and review a detected response before adopting it. The swarm shows subgroup progress, reported tokens and overlapping file assignments.
+
+The project workspace connects file edits to review, backup and Undo. It also tracks team versions, Git branches, worktrees, memory and run selection. The usage dashboard compares outcomes, forecasts and model alternatives. Personal bots now have goal queues and recurring task history. A per-user Windows installer, explicit update checks and a bilingual mobile view for shared runs round out the changes.
+
+The installer relies on existing runtimes. Some advanced messages are still in Korean. Providers, account access and mobile visibility remain subject to the existing permissions.
+
 ## 0.16.0 · 에이전트 스웜, 사용량 대시보드와 프로젝트 패널
 
 [English release notes](#english) · [English setup guide](README.en.md)

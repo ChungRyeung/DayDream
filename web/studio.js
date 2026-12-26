@@ -86,6 +86,7 @@ function layout() {
  <section class="st-left"><div class="st-tabs">
  <div>${btn('participate', '참여 CLI', 'terminal')}${btn('workflow', '실행 입출력', 'layers')}${btn('cli', '독립 CLI', 'grid')}</div>
  <span class="st-count"></span>
+ <button type="button" data-daydream-menu class="tiny" title="명령 팔레트 · Ctrl+K" aria-label="명령 팔레트">⌘</button>
  <button type="button" class="tiny" data-usage-dashboard title="사용량 대시보드">${icon('usage',15)} 사용량</button>
  <button type="button" class="tiny" data-desk="board">결정·업무</button>
  <button type="button" class="tiny" data-desk="history">흐름·복구</button>
@@ -150,7 +151,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     const host=$('#studio-swarm')
     if(!host)return
     host.hidden=docked||mode==='cli'||!run?.team
-    if(!host.hidden)paintSwarm(host,{run,selected:selectedRole,compact:true})
+    if(!host.hidden)paintSwarm(host,{run,live,selected:selectedRole,compact:true})
   }
   function sync() {
     if (root.hidden || !orch) return
@@ -805,6 +806,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         live = data
         onEvents(data)
         participants?.sync(run, live)
+        syncSwarm()
         if (mode === 'workflow') paintIO()
       },
       pick:pickRole,
@@ -980,14 +982,24 @@ function setupGrip(el){
     localStorage.ddCanvasWidth=value
   }
   size(value)
+  el.addEventListener('layout-ratio',event=>{
+    const ratio=event.detail
+    if(Number.isFinite(ratio)&&ratio>=30&&ratio<=70)size(ratio)
+  })
   el.addEventListener('pointerdown',e=>el.setPointerCapture(e.pointerId))
   el.addEventListener('pointermove',e=>{
     const width=document.body.classList.contains('dd-pinned')?document.querySelector('#workbench').getBoundingClientRect().left:innerWidth
-    if(el.hasPointerCapture(e.pointerId))size(100*(narrow.matches?e.clientY/innerHeight:e.clientX/width))
+    if(el.hasPointerCapture(e.pointerId)){
+      const fraction=narrow.matches?e.clientY/innerHeight:e.clientX/width
+      size(100*(document.body.classList.contains('dd-reversed')?1-fraction:fraction))
+    }
   })
   el.addEventListener('dblclick',()=>size(48))
   el.addEventListener('keydown',e=>{
     const step={ArrowLeft:-2,ArrowUp:-2,ArrowRight:2,ArrowDown:2}[e.key]
-    if(step){e.preventDefault();size(value+step)}
+    if(step){e.preventDefault();size(value+(document.body.classList.contains('dd-reversed')?-step:step))}
   })
 }
+if(typeof window!=='undefined')window.addEventListener('daydream:live-layout',event=>{
+  document.querySelector('#studio .dd-grip')?.dispatchEvent(new CustomEvent('layout-ratio',{detail:event.detail?.ratio}))
+})

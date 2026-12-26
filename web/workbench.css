@@ -8,12 +8,31 @@
 .desk-head>div {flex:1;min-width:0}
 .desk-head span {font-size:11px;color:var(--meta)}
 .desk-head strong {display:block;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.desk-tabs {display:flex;gap:3px;overflow:auto;padding:4px 10px 10px;border-bottom:1px solid var(--line);scrollbar-width:thin}
+.desk-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;overflow:auto;padding:4px 10px 10px;border-bottom:1px solid var(--line);scrollbar-width:thin}
 .desk-tabs button {flex:1 0 auto;padding:6px;font-size:12px;border:1px solid transparent;border-radius:7px;color:var(--secondary);background:transparent}
 .desk-contents {min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 .desk-page {padding:14px 12px 36px 16px;overflow-wrap:anywhere;container-type:inline-size}
 .desk-page h3 {margin:16px 0 9px;font-size:14px}
 .desk-page h3:first-child {margin-top:0}
+.ws-tools,.ws-actions {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ws-tools {position:sticky;z-index:2;top:0;background:var(--panel);padding:6px 0 10px}
+.ws-tools button {flex:1 1 0;font-size:12px;padding:6px 4px}
+.ws-actions {margin:8px 0}
+.ws-actions:empty,.ws-message:empty {display:none}
+.ws-message:not(:empty){padding:10px;border:1px solid var(--line);border-radius:8px;margin:0 0 12px;line-height:1.6}
+.ws-body label {display:block;margin:8px 0}
+.ws-body small,.ws-body .note {display:block;color:var(--secondary);line-height:1.6}
+.ws-body input:not([type=checkbox]),.ws-body textarea,.ws-body select {width:100%;min-width:0;margin:5px 0}
+.ws-file {display:flex;gap:10px;align-items:center}
+.ws-link,.ws-box {text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:1.6;border:1px solid var(--line);padding:10px 12px;margin:6px 0;border-radius:9px}
+.ws-link {display:block;width:100%}
+.ws-file .ws-link {flex:1;min-width:0;margin:3px 0;padding:7px 10px}
+.ws-body details {margin:12px 0}
+.ws-body .ws-editor {min-height:32vh;font:13px/1.6 Consolas,monospace;tab-size:2;resize:vertical}
+.ws-body pre {margin:8px 0;border-left:3px solid currentColor;padding:8px}
+.ws-body .ws-minus {border-color:var(--danger,#e07770)}
+.ws-body .ws-plus {border-color:var(--primary)}
+.ws-body [data-ws-dirty] {border-color:var(--primary)}
 .desk-page p {line-height:1.6;margin:6px 0}
 .desk-page pre {white-space:pre-wrap;word-break:break-word;max-height:25rem;overflow:auto}
 .desk-blank {padding:28px 10px;text-align:center;color:var(--secondary)}

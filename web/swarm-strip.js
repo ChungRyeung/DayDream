@@ -1,6 +1,7 @@
 import { maybeSecret } from './graph.js'
 import { e, icon, label, providers, roleName } from './ui.js'
 import { rolesKO } from './canvas-model.js'
+import {swarmConflicts,swarmCost,swarmFallback,swarmSummary} from './swarm-health.js'
 
 const monograms = {
   codex: 'Co', claude: 'Cl', gemini: 'Ge', ollama: 'Ol', lmstudio: 'LM', antigravity: 'Ag',
@@ -137,15 +138,25 @@ export function swarmStrip({ graph, run, live, selected = '', expanded = false, 
   const map = members(graph, run, live)
   if (!map.size) return ''
   const roots = connect(map, graph)
+  const overlaps=swarmConflicts(graph)
   const folded = collapsed instanceof Set ? collapsed : new Set(list(collapsed))
   const counts = { running: 0, done: 0, error: 0, wait: 0, skipped: 0, draft: 0 }
   function count(row) {
     counts[row.state]++
     row.size = 1
+    row.complete=Number(row.state==='done')
+    const measured=swarmCost(row.id,run,live)
+    row.reported=Number(measured!==undefined)
+    row.tokens=measured??0
+    row.overlap=overlaps.get(row.id)??0
+    row.fallback=swarmFallback(row,run,live)
     row.chosen = selected === row.id
     for (const child of row.children) {
       count(child)
       row.size += child.size
+      row.complete+=child.complete
+      row.reported+=child.reported
+      row.tokens+=child.tokens
       row.chosen ||= child.chosen
     }
   }
@@ -157,8 +168,9 @@ export function swarmStrip({ graph, run, live, selected = '', expanded = false, 
     const more = !expanded && depth >= 1 && !folded.has(id)
     const open = !more && !folded.has(id)
     const hiddenPick = !open && row.chosen && !selectedHere
+    const note=swarmSummary(row,run)
     const hint = [name, '#' + id, name !== job && job, row.lead && '오케스트레이터', row.provider,
-      row.model || '기본 모델', stateName, relations, hiddenPick && '선택한 역할 포함'].filter(Boolean).join(' · ')
+      row.model || '기본 모델', stateName, relations, note, hiddenPick && '선택한 역할 포함'].filter(Boolean).join(' · ')
     const desc = children.length ? row.size - 1 : 0
     const foldLabel = e(name + ' 하위 연결 ' + desc + '개 ' + (open ? '접기' : more ? '전체 보기' : '펼치기'))
     const fold = desc ? `<button type="button" class="swarm-fold" ${more ? 'data-swarm-expand' : 'data-swarm-fold'}="${id}"
@@ -168,7 +180,9 @@ export function swarmStrip({ graph, run, live, selected = '', expanded = false, 
     const incoming = row.links.size > (row.parent ? 1 : 0)
     const caption = expanded ? `<span class="swarm-caption"><b>${e(name)}</b>
       <small>#${id} · ${e(job)} · ${stateName}</small>
-      <small>${e(row.model || row.provider)}</small>${relations ? `<small>${e(relations)}</small>` : ''}</span>` : ''
+      <small>${e(row.model || row.provider)}</small>${relations ? `<small>${e(relations)}</small>` : ''}
+      ${note?`<small class="swarm-metric${row.overlap||row.fallback?' ask':''}">${e(note)}</small>`:''}
+      ${run&&desc?`<progress value="${row.complete}" max="${row.size}" aria-label="하위 팀 완료 역할"></progress>`:''}</span>` : ''
     return `<li class="swarm-branch${line}${desc ? ' swarm-nested' : ''}">
       <div class="swarm-hub">
         <button type="button" data-swarm-select="${id}" class="swarm-member swarm-${state}${hiddenPick ? ' swarm-contains' : ''}"
@@ -202,6 +216,9 @@ export function swarmStrip({ graph, run, live, selected = '', expanded = false, 
       <small>${focus.lead?'왕관 · 오케스트레이터　':''}${run?'선택하면 참여 CLI 열기':'선택하면 노드 설정 열기'}</small>
     </div>
     <div class="swarm-tools">
+      ${run?`<span class="swarm-total" title="완료한 역할 / 전체 역할">${counts.done}/${map.size}</span>
+      <progress value="${counts.done}" max="${map.size}" aria-label="전체 완료 역할"></progress>`:''}
+      ${overlaps.size?`<span class="swarm-overlap" title="담당 파일이 겹치는 역할 · 분리된 작업인지 확인하세요.">${icon('warn',11)}${overlaps.size}</span>`:''}
       <button type="button" class="swarm-expand" data-swarm-expand aria-expanded="${expanded}"
         aria-label="${tally} · ${action}" title="${tally} · ${action}">
         ${icon(expanded ? 'minus' : 'flow', 14)}${map.size}

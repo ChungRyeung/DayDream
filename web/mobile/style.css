@@ -674,3 +674,48 @@ dialog::backdrop {
     max-height: 88dvh;
   }
 }
+.language {
+  padding: 0 10px;
+  min-width: 42px;
+  color: var(--primary);
+  font-size: 13px;
+}
+.intro .language { float: right }
+.meter-run {
+  display:grid;
+  width:100%;
+  grid-template-columns:minmax(0, 1fr) auto;
+  gap:4px 10px;
+  text-align:left;
+  background:var(--field);
+  border:1px solid var(--line);
+  padding:12px;
+  margin-top:8px;
+  font-size:14px;
+  font-weight:400;
+}
+.meter-run > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.meter-run > small:nth-child(4) { text-align:right }
+.team-map progress, .meter-run progress {
+  grid-column:1/-1;
+  width:100%;
+  height:6px;
+  accent-color:var(--primary);
+}
+.meter-run progress { opacity:.7 }
+.review-summary {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+  margin:10px 0;
+  font-variant-numeric:tabular-nums;
+}
+.review-summary b { color:var(--primary) }
+.review-summary b+b { color:var(--error) }
+article[tabindex] { scroll-margin-top:80px }
+article[tabindex]:focus { outline:1px solid var(--primary) }
+@media(max-width:400px) {
+  .bar .status { font-size:0; gap:0 }
+  .bar .status i { display:block }
+}

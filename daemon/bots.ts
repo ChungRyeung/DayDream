@@ -6,6 +6,7 @@ import { z } from '../shared/flow.ts'
 import { ensure, errorCode } from './team-plan.ts'
 import { botMemory, botRole, botSkill } from './bot-files.ts'
 import { BotQueue, queue, suspend } from './bot-queue.ts'
+import {botRoadmap,reviseRoadmap} from './bot-roadmap.ts'
 import { configSchema, inspect, nextAt, day } from './bot-plan.ts'
 import { space } from './flow-memory.ts'
 import { label } from './remote-scope.ts'
@@ -230,6 +231,7 @@ export class BotService extends BotQueue {
       folder: f.folder,
       conflict: !!f.conflicts.length,
       history: f.history,
+      roadmap: botRoadmap(s,b.id),
       items: rows,
       rules: list,
     }
@@ -587,6 +589,7 @@ export class BotService extends BotQueue {
     }
     this.files.appendLog(key, x.title + ' · ' + x.text)
     saveItem(s, i, !i.pending && !x.question)
+    return i
   }
   private previewMemory(key:string,raw:unknown) {
     const x=target.extend({filesVersion:positive,memory:botMemory.optional()}).parse(raw)
@@ -743,7 +746,8 @@ export class BotService extends BotQueue {
     for (const mode of ['pause', 'resume'])
       app.post('/api/bots/:id/' + mode, async (req) => this.state(req, param(req), mode === 'pause'))
     for (const action of ['reply', 'retract'] as const) pc(action, (k, x) => this.answer(k, action, x))
-    pc('items', (k, x) => this.addItem(k, x))
+    pc('items', (k, x) => {this.addItem(k, x)})
+    pc('roadmap', (k, x) => reviseRoadmap(this.store,k,x,data=>this.addItem(k,data)))
     pc('complete', (k, x) => this.finishItem(k, x, false))
     app.post('/api/bots/:id/memory/preview',async req=>this.previewMemory(param(req),req.body))
     pc('memory/accept', (k, x) => this.finishItem(k, x, true))

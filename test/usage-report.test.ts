@@ -166,6 +166,20 @@ test('dashboard restricts callers, filters deleted records and keeps projects pr
   }
 })
 
+test('only the final role call of a terminal attempt contributes a classified result',()=>{
+  const {store,a,slot}=setup()
+  Object.assign(slot,{state:'completed'})
+  for(const n of [1,4])openUsage(store,a,n,slot,'role').finish({input_tokens:3,output_tokens:1})
+  openUsage(store,a,5,slot,'consult').finish(undefined)
+  openUsage(store,a,6,slot,'role').finish(undefined,undefined,undefined,true)
+  const first=()=>dashboardUsage(store).runs[0].rows.map(r=>r.outcome)
+  assert.deepEqual(first(),[undefined,'completed',undefined])
+  Object.assign(slot,{state:'timed_out'})
+  assert.deepEqual(first(),[undefined,'failed',undefined])
+  Object.assign(slot,{state:'running'})
+  assert.deepEqual(first(),[undefined,undefined,undefined])
+})
+
 test('large dashboards stop on a complete run and mark the result as truncated',()=>{
   const {store}=setup()
   store.list=()=>Array.from({length:4100},(_,i)=>({id:'r'+i,input:{dir:'project'}} as Run))

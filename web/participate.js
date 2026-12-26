@@ -1,6 +1,8 @@
 import {conversationPicker} from './cli-history.js'
 import { e, icon, label, providers, errorText, stamp } from './ui.js'
 import { flowModel } from './orchestration.js'
+import { createLiveLayout, floatingHandle, layoutTools } from './live-layout.js'
+import { proposalPreview, visibleProposal } from './live-proposal.js'
 const supported = (provider) => ['codex', 'claude', 'ollama'].includes(provider)
 const reasons = {
   STEER_UNKNOWN: '현재 턴에 지시가 도착했는지 확인할 수 없습니다. 중복 전송을 피하고 실행 상태를 확인하세요.',
@@ -121,15 +123,28 @@ export function createParticipants({
     disposed = false
   const cards = new Map()
   const parked = new Map()
-  root.innerHTML = `<div class="part-grid"></div>
+  root.innerHTML = `${layoutTools}<div class="part-grid"></div>
  <dialog class="part-dialog" aria-labelledby="part-heading"><h2 id="part-heading"></h2><p class="part-scope"></p>
  <textarea autocomplete="off" aria-label="작업 또는 응답" spellcheck="false" rows="9"></textarea>
+ <section class="part-answer" hidden></section>
  <p class="part-hint"></p><p role="alert"></p>
  <footer>${button('cancel', '취소', 'close')}${button('confirm', '확인', 'check', true)}</footer></dialog>`
-  const grid = root.firstElementChild,
+  const grid = root.querySelector('.part-grid'),
     dialog = root.querySelector('dialog'),
     textarea = dialog.querySelector('textarea'),
     confirm = dialog.querySelector('[data-part-action=confirm]')
+  const tiles=createLiveLayout({root,cards,linked,pick,saved,zoomed:()=>!!expanded,relayout(reset){
+    if(reset)expanded=''
+    layout()
+    for(const slot of linked.values())scheduleFit(slot)
+  }})
+  const answer=dialog.querySelector('.part-answer')
+  function preview(){
+    const next=dialogTarget?.proposal ? proposalPreview(textarea.value.trim(),dialogTarget.plan) : ''
+    answer.hidden=!next
+    answer.innerHTML=next
+  }
+  textarea.addEventListener('input',preview)
   function refresh(slot) {
     if (parked.has(slot.target.call) && ['failed', 'exited'].includes(slot.state)) {
       parked.delete(slot.target.call)
@@ -141,6 +156,7 @@ export function createParticipants({
     if (disposed || card?.node !== slot.node || card.model.turn?.call !== slot.target.call) return
     if (slot.state === 'running' && slot.term) slot.model = card.model.turn.model
     draw(card)
+    tiles.update(current?.id,selected,snapshot)
   }
   function saved(call,history=false){
     try{
@@ -189,7 +205,7 @@ export function createParticipants({
             slot.pid +
             ' · ' +
             (slot.submitted
-              ? '응답에서 JSON을 선택하거나 직접 붙여넣으세요.'
+              ? turn.review ? '검토 의견을 선택하세요.' : '결과 채택으로 화면의 응답을 미리 보세요.'
               : slot.placed
                 ? '터미널에서 검토 후 Enter를 누르세요.'
                 : '일반 입력창인지 확인한 뒤 작업을 넣으세요.')
@@ -235,9 +251,11 @@ export function createParticipants({
       if (turn.steerable)
         html += button('steer', '현재 턴에 전달', 'send', true, suspended)
       if (turn.interactive) {
-        if(!running&&!pending&&turn.attached&&saved(turn.call))
+        if(!running&&!pending&&turn.attached&&saved(turn.call)){
+          const expires=saved(turn.call)?.expires
+          if(expires)detail.textContent='CLI · '+new Date(expires).toLocaleTimeString()+'까지 다시 연결'
           html+=button('rejoin','보관한 CLI 다시 연결','history',true)
-        else if (!running && !pending && (!turn.attached || slot)){
+        }else if (!running && !pending && (!turn.attached || slot)){
           html += button('attach', 'CLI 열기', 'terminal', true)
           if(turn.provider==='claude'&&!turn.review){
             html += button('roleNew','대화 기록 시작','chat')
@@ -298,6 +316,7 @@ export function createParticipants({
       node.hidden = !!expanded && role !== expanded
       node.querySelector('.part-zoom').setAttribute('aria-pressed', String(expanded === role))
     }
+    tiles.update(current?.id,selected,snapshot)
   }
   function sync(run, live) {
     if (disposed) return
@@ -335,6 +354,8 @@ export function createParticipants({
     }
     const models = participationModel(run, live)
     if (!models.length) {
+      for (const c of [...cards.values()]) remove(c)
+      tiles.update(current?.id,'')
       if (!grid.querySelector('.part-empty'))
         grid.innerHTML = `<div class="part-empty">${icon('terminal', 36)}<h2>워크플로우에 참여하는 터미널</h2><p>캔버스 또는 팀 실행 검토에서 직접 조작할 역할을 선택하세요.</p>${button('canvas', '캔버스로 이동', 'flow', true)}</div>`
       return
@@ -361,13 +382,16 @@ export function createParticipants({
         node.className = 'part-card'
         node.dataset.partRole = key
         node.tabIndex=0
-        const select=()=>{
+        const select=event=>{
+          // The workbench picks this role on click. A focus change on pointerdown
+          // can move the card's header before pointerup and swallow that click.
+          if (event.target.closest?.('[data-desk]')) return
           if(selected!==key && run.id===current?.id && cards.get(key)?.node===node)pick?.(run.id,key)
         }
         node.addEventListener('focusin',select)
         node.addEventListener('click',select)
         node.innerHTML = `<header><div class="part-heading"></div><button type="button" class="part-meter tiny" title="이 역할의 사용량과 한도" data-desk="usage" data-desk-role="${e(model.role.id)}"></button><button class="part-zoom" type="button" data-part-action="zoom" aria-label="${e(model.role.name)} 창 확대 또는 복원">${icon('fit', 15)}</button></header>
-       <div class="st-tty" hidden></div><div class="part-log"></div>
+       ${floatingHandle}<div class="st-tty" hidden></div><div class="part-log"></div>
        <footer><span class="part-detail"></span><div class="part-actions"></div></footer>`
         cards.set(key, (card = { node, model }))
         grid.append(node)
@@ -377,7 +401,7 @@ export function createParticipants({
     }
     layout()
   }
-  function ask(action, model, slot, value = '') {
+  function ask(action, model, slot, value = '', detected = false) {
     const { turn, role } = model
     const review = action === 'adopt' && turn.review
     const info = {
@@ -410,7 +434,7 @@ export function createParticipants({
         : [
             '응답을 이 역할의 결과로 채택',
             '검증 후 계속',
-            '선택한 응답에서 JSON 객체 하나를 확인하세요. 코드 블록과 주변 설명은 분리할 수 있습니다. 결과는 후속 역할에 전달될 수 있으며 원본 반영에는 별도 승인이 필요합니다.',
+            (detected ? '현재 터미널 화면에서 찾은 후보입니다. 실제 응답과 파일을 대조하세요. ' : '완전한 JSON 응답 하나를 선택하거나 붙여넣으세요. ') + '채택하면 후속 역할에 전달될 수 있습니다. 원본 적용은 별도 승인합니다.',
           ],
       detach: [
         '이 터미널 종료',
@@ -419,12 +443,15 @@ export function createParticipants({
       ],
     }[action]
     dialogTarget = { action, role: role.id, call: turn.call, slot, runId: current.id, attempt: turn.attempt }
+    dialogTarget.proposal = action==='adopt'&&!review
+    dialogTarget.plan = role.role==='plan'
     if (action === 'steer') dialogTarget.submission = crypto.randomUUID()
     dialog.querySelector('h2').textContent = info[0]
     dialog.querySelector('.part-scope').textContent =
       role.name + ' · ' + (providers[role.provider] || role.provider) + ' · ' + (turn.model || '기본 모델') +
       ' · 실행 ' + current.id.slice(0,8) + ' · 시도 '+turn.attempt.slice(0,8)+' · 호출 '+turn.call.slice(0,8)
     textarea.value = value
+    preview()
     textarea.maxLength = (action === 'adopt' && !review) || action === 'place' ? 1024 * 1024 : 2048
     textarea.hidden = action === 'detach'
     textarea.readOnly = action === 'place'
@@ -470,6 +497,7 @@ export function createParticipants({
         if (!textarea.value.trim()) throw Error('선택한 응답을 확인하세요.')
         if(!card.model.turn.review && selectedProposal(textarea.value)!==textarea.value.trim()){
           textarea.value=selectedProposal(textarea.value)
+          preview()
           throw Error('주변 설명을 제외한 JSON을 확인한 후 다시 눌러 채택하세요.')
         }
         await post('/studio/adopt', { owner, id: slot.id, text: textarea.value.trim() })
@@ -555,7 +583,7 @@ export function createParticipants({
         toast(action==='edit'?'기존 호출이 종료되면 편집 폴더가 표시됩니다.':'직접 편집 결과를 제출했습니다.')
         return
       case 'rememberRole': {
-        if(!slot?.id||!slot.submitted||!confirm('공식 Claude Code 대화에 대한 연결을 PC에 7일간 저장합니다. 같은 계정·역할·프로젝트와 같은 파일 범위에서 직접 선택할 수 있습니다. 대화 내용 전체에 다음 작업과 공유할 수 없는 내용이 없는지 확인하세요. 계속할까요?'))return
+        if(!slot?.id||!slot.submitted||!window.confirm('공식 Claude Code 대화에 대한 연결을 PC에 7일간 저장합니다. 같은 계정·역할·프로젝트와 같은 파일 범위에서 직접 선택할 수 있습니다. 대화 내용 전체에 다음 작업과 공유할 수 없는 내용이 없는지 확인하세요. 계속할까요?'))return
         const receipt=await post('/studio/remember-role',{owner,id:slot.id,consent:true})
         toast(new Date(receipt.expires).toLocaleString()+'까지 연결합니다. 직접 CLI 화면에서 연결을 해제할 수 있습니다.')
         return
@@ -624,8 +652,12 @@ export function createParticipants({
         if (linked.get(turn.call) !== slot || !root.isConnected || current?.id!==target.runId || cards.get(role.id)?.model.turn?.call!==turn.call) return
         return ask(action, model, slot, preview.text)
       }
-      case 'adopt':
-        return ask(action, model, slot, turn.review?slot.term.getSelection().trim():selectedProposal(slot.term.getSelection()))
+      case 'adopt': {
+        if (!slot?.submitted || !slot.term || slot.blocked || slot.state!=='running') return
+        const picked=slot.term.getSelection().trim()
+        const detected=!picked&&!turn.review ? visibleProposal(slot.term,role.role==='plan') : ''
+        return ask(action,model,slot,detected||(turn.review?picked:selectedProposal(picked)),!!detected)
+      }
       case 'detach':
       case 'steer':
       case 'takeover':
@@ -636,6 +668,7 @@ export function createParticipants({
   dialog.addEventListener('close', () => {
     dialogTarget = undefined
     textarea.value = ''
+    answer.replaceChildren()
   })
   root.addEventListener('click', (ev) => {
     void click(ev).catch((e) => toast(explain(e.message)))
@@ -653,6 +686,7 @@ export function createParticipants({
     refresh,
     dispose() {
       disposed = true
+      tiles.dispose()
       for (const c of [...cards.values()]) remove(c)
       for (const s of linked.values()) void close(s)
       linked.clear()

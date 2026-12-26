@@ -101,10 +101,11 @@ export function edgeMarkup(s) {
         const near = active || [a.node.id, b.node.id].includes(s.selected)
         const path = wirePath(a, b, g.nodes)
         const turn=activeTurn(s,b.node.id)
-        const received=turn && s.live.events?.some(evt=>evt.kind==='send' &&
+        const received=turn && s.live.events?.findLast(evt=>evt.kind==='send' &&
           evt.to===b.node.id && evt.attempt===turn.attempt && evt.from?.includes(a.node.id))
         const moving = valid && (turn ? received && !turn.changing && !s.live.paused : wireProcessing(s.run, a.node, b.node))
-        return `<g class="cv-wire ${e(line)}${near ? ' near' : ''}${active ? ' picked' : ''}${moving ? ' processing' : ''}" data-edge="${i}"><title>${e((wireKO[line] || '연결 오류') + ' · ' + from + ' → ' + to + (moving ? ' · 입력 처리 중' : ''))}</title><path d="${path}" class="cv-stroke"${line === 'control' ? ' marker-end="url(#cv-arrow)"' : ''}></path>${moving ? `<path d="${path}" class="cv-pulse"></path>` : ''}<path d="${path}" class="cv-hit"></path></g>`
+        const note=received?' · 역할에 전달된 파일 '+(received.files?.length||0)+'개':''
+        return `<g class="cv-wire ${e(line)}${near ? ' near' : ''}${active ? ' picked' : ''}${moving ? ' processing' : ''}" data-edge="${i}"><title>${e((wireKO[line] || '연결 오류') + ' · ' + from + ' → ' + to + (moving ? ' · 입력 처리 중' : '')+note)}</title><path d="${path}" class="cv-stroke"${line === 'control' ? ' marker-end="url(#cv-arrow)"' : ''}></path>${moving ? `<path d="${path}" class="cv-pulse"></path>` : ''}<path d="${path}" class="cv-hit"></path></g>`
       })
       .join('')
   )

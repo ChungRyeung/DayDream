@@ -368,3 +368,8 @@
     display: none;
   }
 }
+.bt-goal-step{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 0;border-block-start:1px solid var(--line);overflow-wrap:anywhere}
+.bt-goal-step>div:first-child{flex:1 1 230px;min-width:0}
+.bt-goal-step small{display:block;color:var(--secondary);margin-top:5px}
+.bt-goal-step .bt-actions:empty{display:none}
+#bot-panel progress{accent-color:var(--primary)}

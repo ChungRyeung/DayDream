@@ -32,6 +32,7 @@ export const form = (content, save, text, back = 'home', glyph = 'save') =>
   ${act(back, '취소', '', 'plain')}${act(save, text, glyph, 'primary')}</div></form>`
 const tabs = [
   ['home', '대화와 업무', 'inbox'],
+  ['goals','목표·큐','list'],
   ['rules', '자동화', 'timer'],
   ['files', '기억과 파일', 'file'],
   ['settings', '봇 설정', 'settings'],

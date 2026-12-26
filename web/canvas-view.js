@@ -78,6 +78,7 @@ import {
 } from './canvas-model.js'
 import { decision, checkInfo } from './views.js'
 import {costPreview} from './budget.js'
+import {usagePreview} from './usage-planning.js'
 import { diff } from './inspector.js'
 import { modelSelection, modelOptions, modelHints, catalogNote, connectionMessage,limitFields } from './launch.js'
 
@@ -182,6 +183,8 @@ export function top(s) {
  <span class="cv-version">${r ? e(r.id?.slice(0,8)) : version ? 'v' + e(version) : '초안'}${s.dirty && !r ? ' · 변경' : ''}</span>
  </div>
  <div class="inline cv-top-actions">
+ <button type="button" class="tiny" data-daydream-menu title="명령 팔레트 · Ctrl+K">${icon('search',15)} <kbd>Ctrl K</kbd></button>
+ <button type="button" class="tiny" data-desk="workspace">${icon('file',15)} 작업 공간</button>
   <button type="button" class="tiny" data-usage-dashboard title="사용량 대시보드">${icon('usage',15)} 사용량</button>
  ${s.docked?button('split-diff','변경','code','tiny')+button('split-log','기록·검사','check','tiny'):''}
  ${
@@ -529,6 +532,19 @@ function configuration(s, n) {
   }
 }
 import {usageBadge} from './usage-report.js'
+import {localCandidate} from './swarm-health.js'
+function fallbackPanel(s,n,x){
+  if(!x||n.kind!=='Agent'||s.run.input.automation||n.config.research||n.config.nativeCodex||
+    s.graph.fragments?.some(f=>Object.values(f.members).includes(n.id))||
+    !['codex','claude','gemini','ollama','lmstudio'].includes(x.provider))return ''
+  const low=s.live?.runId===s.run.id&&s.live?.budget?.meters?.[n.id]?.limited
+  if(!low&&!['failed','timed_out','blocked'].includes(x.state))return ''
+  const candidate=localCandidate(s.run,n.id)
+  return `<section class="card"><b>대체 모델 검토</b>
+    ${candidate?`<p>다른 역할에서 완료한 로컬 모델</p><code>${e(candidate.provider)} · ${e(candidate.model)}</code>`:''}
+    <p class="note">현재 실행을 유지합니다. 사본에서 연결 확인 후 모델 추천으로 성과와 사용량을 비교하세요.</p>
+    ${cb('fork','이 역할을 사본에서 열기','branch','tiny wide',attr('id',n.id)+ ' data-reassign="true"')}</section>`
+}
 function runNode(s, n) {
   const r = s.run,
     x = r.team?.roles[n.id]
@@ -536,6 +552,7 @@ function runNode(s, n) {
   return `<div class="row"><h3>${e(title(n))}</h3>${badge(x?.verdict || x?.state || steps.at(-1)?.state || 'queued')}</div>
  ${x?`<div class="dd-readout"><button data-desk="usage" data-desk-role="${e(n.id)}">${usageBadge(r,n.id,s.live)}</button><button data-desk="history" data-desk-role="${e(n.id)}">시도·복구</button></div>`:''}
  <p class="note">${e(subtitle(n))}</p>
+ ${fallbackPanel(s,n,x)}
  ${
    x?.question
      ? `<section class="card"><b>담당자의 질문</b><p class="ask">${e(x.question)}</p>
@@ -845,7 +862,7 @@ export function library(rows, history = false) {
       .join('') || '<p class="note">저장한 워크플로우가 없습니다.</p>'
   )
 }
-export function preview(g, plan, s, answers) {
+export function preview(g, plan, s, answers, runs) {
   const a = analyze(g),
     routing = branchPreview(g, answers),
     current = plan.rerun?.filter(
@@ -860,6 +877,7 @@ export function preview(g, plan, s, answers) {
  ${ws.config.remove?.length ? kv('삭제할 파일',ws.config.remove.join(' · ')):''}
  ${ws.config.moves?.length ? kv('이동할 파일',ws.config.moves.join(' · ')):''}
  ${costPreview(g,current)}
+ ${usagePreview(g,runs,plan,routing)}
  ${plan.hostPlan ? fold('호스트 기본 계획 v'+plan.hostPlan.version+' · 모델 호출 0회',json(plan.hostPlan)) : ''}
  <p>${counts({ ...plan, plannedCalls: current?.length ?? plan.plannedCalls })} · 동시 호출 최대 ${g.maxParallel}개</p>
  ${g.nodes.some(n=>n.config.orchestrator)?`<h3>스웜 배정</h3>

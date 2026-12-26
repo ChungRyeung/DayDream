@@ -1,13 +1,18 @@
-import { label, name, model, tone } from './state.js'
+import { label as originalLabel, name as originalName, model, tone } from './state.js'
+import { locale, t } from './language.js'
+
+const label = id => originalLabel(id) === id ? id : t(originalLabel(id))
+const name = id => originalName(id) === id ? id : t(originalName(id))
+const language = () => `<button type="button" class="language" data-language lang="${locale() === 'ko' ? 'en' : 'ko'}">${locale() === 'ko' ? 'EN' : '한국어'}</button>`
 
 const e = (value) =>
   String(value ?? '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-const short = (hash) => e(hash?.slice(0, 12) || '없음')
+const short = (hash) => e(hash?.slice(0, 12) || t('없음'))
 const clock = (value) =>
   value
-    ? new Date(value).toLocaleString('ko-KR', {
+    ? new Date(value).toLocaleString(locale(), {
         month: 'numeric',
         day: 'numeric',
         hour: '2-digit',
@@ -15,7 +20,7 @@ const clock = (value) =>
         hour12: false,
       })
     : '—'
-const stamp = (value) => new Date(value).toLocaleTimeString('ko-KR', { hour12: false })
+const stamp = (value) => new Date(value).toLocaleTimeString(locale(), { hour12: false })
 const paths = {
   back: 'M14 5l-7 7 7 7',
   next: 'M10 5l7 7-7 7',
@@ -53,42 +58,42 @@ const caption = (title, count) =>
 
 export function welcome(message = '', invite = false, claim = null) {
   return `<section class="intro">
-    ${mark}<p class="eyebrow">DayDream</p>
-    <h1>${claim ? '두 화면의 숫자를 확인하세요' : invite ? '이 휴대폰을 연결할까요?' : '내 PC와 연결하기'}</h1>
-    ${message ? `<p class="ask" role="alert">${e(message)}</p>` : ''}
+    ${language()}${mark}<p class="eyebrow">DayDream</p>
+    <h1>${claim ? t('두 화면의 숫자를 확인하세요') : invite ? t('이 휴대폰을 연결할까요?') : t('내 PC와 연결하기')}</h1>
+    ${message ? `<p class="ask" role="alert">${e(t(message))}</p>` : ''}
     ${
       claim
         ? `<div class="code">${e(claim.code)}</div>
-        <p>PC에 같은 숫자와 ‘${e(claim.name)}’이 표시되면 PC에서 연결을 허용하세요.</p>
-        <p class="meta">${clock(claim.expiresAt)}까지 기다립니다.</p>`
-        : `<p>${invite ? 'PC에서 확인할 기기 이름을 입력하세요.' : 'PC의 원격 제어 화면이나 daydream.cmd pair에서 연결용 QR을 만든 뒤 휴대폰 카메라로 스캔하세요.'}</p>
+        <p>${locale()==='en' ? 'Allow pairing on the PC only if the code matches and the name is ' + e(claim.name) : 'PC에 같은 숫자와 ‘' + e(claim.name) + '’이 표시되면 PC에서 연결을 허용하세요.'}</p>
+        <p class="meta">${locale()==='en' ? 'Expires ' + clock(claim.expiresAt) : clock(claim.expiresAt)+'까지 기다립니다.'}</p>`
+        : `<p>${invite ? t('PC에서 확인할 기기 이름을 입력하세요.') : t('PC의 원격 제어 화면이나 daydream.cmd pair에서 연결용 QR을 만든 뒤 휴대폰 카메라로 스캔하세요.')}</p>
       <form id="pair" method="post" autocomplete="off">
-        ${invite ? '' : `<label>QR 주소를 복사한 경우<input type="password" name="link" placeholder="연결용 주소 붙여넣기" required autocomplete="off" /></label>`}
-        <label>기기 이름<input name="name" maxlength="60" required value="내 휴대폰" /></label>
-        <button class="primary" type="submit">PC에 연결 요청</button>
+        ${invite ? '' : `<label>${t('QR 주소를 복사한 경우')}<input type="password" name="link" placeholder="${t('연결용 주소 붙여넣기')}" required autocomplete="off" /></label>`}
+        <label>${t('기기 이름')}<input name="name" maxlength="60" required value="${t('내 휴대폰')}" /></label>
+        <button class="primary" type="submit">${t('PC에 연결 요청')}</button>
       </form>
-      <p class="meta">연결 주소는 5분 동안 한 번만 사용할 수 있습니다. 주소나 대조 코드를 공유하지 마세요.</p>`
+      <p class="meta">${t('연결 주소는 5분 동안 한 번만 사용할 수 있습니다. 주소나 대조 코드를 공유하지 마세요.')}</p>`
     }
   </section>`
 }
 
 export function offline(last) {
-  return `<div class="intro">${mark}<h1>연결 확인 중</h1>
-    <p>${last ? '마지막 동기화 ' + stamp(last) + ' · 읽기 전용' : 'PC와 연결할 수 없습니다.'}</p>
-    <p class="meta">다시 연결되면 실행 상태와 권한을 확인합니다. 요청은 자동으로 재전송하지 않습니다.</p>
-    <button data-nav="reload">${icon('reload')} 연결 다시 확인</button>
+  return `<div class="intro">${language()}${mark}<h1>${t('연결 확인 중')}</h1>
+    <p>${last ? t('마지막 동기화 ') + stamp(last) + t(' · 읽기 전용') : t('PC와 연결할 수 없습니다.')}</p>
+    <p class="meta">${t('다시 연결되면 실행 상태와 권한을 확인합니다. 요청은 자동으로 재전송하지 않습니다.')}</p>
+    <button data-nav="reload">${icon('reload')} ${t('연결 다시 확인')}</button>
   </div>`
 }
 export function header(detail) {
-  return `<div class="bar">${detail ? goto('back', '뒤로') + '<b>실행 상세</b>' : mark + '<b>DayDream</b>'}
-   <span class="status"><i></i> PC 연결됨</span>${detail ? goto('reload', '다시 확인') : goto('settings', '알림 설정')}</div>`
+  return `<div class="bar">${detail ? goto('back', t('뒤로')) + '<b>'+t('실행 상세')+'</b>' : mark + '<b>DayDream</b>'}
+   <span class="status"><i></i> ${t('PC 연결됨')}</span>${language()}${detail ? goto('reload', t('다시 확인')) : goto('settings', t('알림 설정'))}</div>`
 }
 export function nav(page) {
   return `<div class="nav">${[
-    ['home', '홈'],
-    ['flows', '워크플로우'],
-    ['bots', '개인 봇'],
-    ['settings', '내 기기'],
+    ['home', t('홈')],
+    ['flows', t('워크플로우')],
+    ['bots', t('개인 봇')],
+    ['settings', t('내 기기')],
   ]
     .map(
       ([id, title]) =>
@@ -97,12 +102,74 @@ export function nav(page) {
     .join('')}</div>`
 }
 
+function countTokens(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString(locale()) : '—'
+}
+function usagePanel(runs) {
+  const visible = runs.filter(r => Number.isSafeInteger(r.usage?.tokens) && r.usage.tokens >= 0)
+  const total = visible.reduce((sum, r) => sum + r.usage.tokens, 0)
+  const partial = visible.length !== runs.length || visible.some(r => r.usage.known < r.usage.count)
+  const peak = Math.max(1, ...visible.map(r => r.usage.tokens))
+  if (!runs.length) return ''
+  return `<details class="meter">
+    <summary>${t('공유 실행 토큰')} · ${countTokens(visible.length ? total : undefined)}
+      <small>${visible.length}/${runs.length} ${partial ? t('일부 보고') : t('보고됨')}</small>
+    </summary>
+    <p class="meta">${t('공유된 실행의 현재 시도만 집계합니다. 재사용과 미보고는 제외합니다. 계정 한도와 다를 수 있습니다.')}</p>
+    ${visible.sort((a,b) => b.usage.tokens-a.usage.tokens).slice(0,5).map(r =>
+      `<button data-run="${e(r.id)}" class="meter-run"><span>${e(r.title)}</span>
+        <strong>${countTokens(r.usage.tokens)}</strong>
+        <progress max="${peak}" value="${r.usage.tokens}"></progress></button>`).join('')}
+    </details>`
+}
+function teamMap(r) {
+  const roles = r.roles ?? []
+  if (!roles.length) return r.usage?.tokens != null ? row(t('보고된 토큰'),countTokens(r.usage.tokens)) : ''
+  const done = roles.filter(role => role.reused || ['completed','succeeded','reused','skipped','done'].includes(role.state)).length
+  const visible = new Set(roles.map(role => role.id))
+  const peak = Math.max(1,...roles.map(role => Number.isSafeInteger(role.tokens) ? role.tokens : 0))
+  return `<article class="team-map">
+    <div class="row"><h2>${t('스웜')} · ${done}/${roles.length} ${t('처리됨')}</h2>
+      <small>${countTokens(r.usage?.tokens)} ${t('보고된 토큰')}</small></div>
+    <progress max="${roles.length}" value="${done}"></progress>
+    ${roles.map((role,i) => {
+      const parents = (role.parents ?? []).filter(p => visible.has(p))
+      const key = name(role.id)
+      const tokens = role.reused ? t('재사용') : countTokens(role.tokens)
+      return `<button class="meter-run" data-jump="member-${i}">
+        <span>${parents.map(p=>e(name(p))).join(' + ')}${parents.length?' → ':''}<b>${e(key)}</b></span>
+        ${pill(role.state)}
+        <small>${e(model(role))}</small><small>${tokens}</small>
+        ${!role.reused && Number.isSafeInteger(role.tokens) && role.tokens >= 0 ? `<progress max="${peak}" value="${role.tokens}"></progress>` : ''}
+        </button>`
+    }).join('')}
+  </article>`
+}
+export function diffStats(patch) {
+  let added = 0, removed = 0, hunk = false
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('@@ ')) hunk = true
+    else if (line.startsWith('diff --git ')) hunk = false
+    else if (hunk && line.startsWith('+')) added++
+    else if (hunk && line.startsWith('-')) removed++
+  }
+  return { added, removed }
+}
+function reviewSummary(r) {
+  const {added, removed} = diffStats(r.patch ?? '')
+  return `<div class="review-summary">
+    <strong>${(r.review?.changed ?? r.changed ?? []).length} ${t('파일')}</strong>
+    ${r.patch ? `<b>+${added}</b><b>−${removed}</b>` : ''}
+    ${pill((r.review?.check ?? r.check)?.status ?? 'unverified')}
+  </div>`
+}
+
 function tile(r) {
   return `<button class="tile" data-run="${e(r.id)}">
     <span class="stack">
       <span class="line">${pill(r.state)}<small>${clock(r.createdAt)}</small></span>
       <strong>${e(r.title)}</strong>
-      ${r.reviewDeadline?'<small>승인 기한 '+clock(r.reviewDeadline)+'</small>':''}
+      ${r.reviewDeadline?'<small>'+(locale()==='en'?'Approval due ':'승인 기한 ')+clock(r.reviewDeadline)+'</small>':''}
       ${(r.deadlines??[]).map((t,i)=>'<small>질문 '+(i+1)+' · '+clock(t)+'까지</small>').join('')}
       ${r.pcQuestions?.length ? `<small class="ask">에이전트 질문 ${e(r.pcQuestions.length)}건 · PC에서 답변 · ${clock(r.pcDeadline)}까지</small>` : ''}
       <span class="meta">${e(r.project)} · ${e(model(r) || name(r.recipe))}</span>
@@ -113,32 +180,33 @@ export function home(s) {
   const waiting = s.bots?.map(b=>({...b,pending:b.inboxPending??b.pending})).filter(b=>b.pending) ?? []
   const needs = s.runs.filter((r) => r.needsResponse)
   const other = s.runs.filter((r) => !r.needsResponse)
-  return `<div class="row"><h1>실행 현황</h1>
-   <button class="primary" data-nav="flows">${icon('run')}새 실행</button></div>
-   ${s.replay?.length ? section('동기화한 실행 기록 · ' + s.replay.length + '건', s.replay.map((t) =>
+  return `<div class="row"><h1>${t('실행 현황')}</h1>
+   <button class="primary" data-nav="flows">${icon('run')}${t('새 실행')}</button></div>
+   ${usagePanel(s.runs)}
+   ${s.replay?.length ? section(t('동기화한 실행 기록 · ') + s.replay.length + t('건'), s.replay.map((t) =>
      row(stamp(t.at), e(short(t.runId)) + ' ' + pill(t.state))).join('')) : ''}
-    <section class="inbox">${caption('내 응답 필요', needs.length+waiting.reduce((n,b)=>n+b.pending,0))}
-   ${needs.map(tile).join('')+waiting.map(botTile).join('') || empty('지금은 응답할 요청이 없습니다.')}</section>
-   <section>${caption('다른 실행', other.length)}
-   ${other.map(tile).join('') || empty('PC에서 공개한 실행이 여기에 표시됩니다.')}</section>`
+    <section class="inbox">${caption(t('내 응답 필요'), needs.length+waiting.reduce((n,b)=>n+b.pending,0))}
+   ${needs.map(tile).join('')+waiting.map(botTile).join('') || empty(t('지금은 응답할 요청이 없습니다.'))}</section>
+   <section>${caption(t('다른 실행'), other.length)}
+   ${other.map(tile).join('') || empty(t('PC에서 공개한 실행이 여기에 표시됩니다.'))}</section>`
 }
 function botTile(b) {
   return `<button class="tile" data-bot="${e(b.id)}">
   ${icon('bots')}<span class="stack">
     <span class="line"><strong>${e(b.name)}</strong>${b.paused ? pill('paused') : ''}</span>
-    <span class="meta">${e(b.pending)}건 응답 필요 · ${e(b.active)}건 진행 중</span>
+    <span class="meta">${e(b.pending)}${locale()==='en'?' awaiting reply':'건 응답 필요'} · ${e(b.active)}${locale()==='en'?' active':'건 진행 중'}</span>
   </span>${icon('next')}</button>`
 }
 export function bots(s) {
-  return `<h1>개인 봇</h1>
- <p class="hint">PC에서 공유한 봇의 질문에 답하고 자동화를 켜거나 끌 수 있습니다. 모델 호출에는 PC에서 검증한 로컬 모델만 사용합니다.</p>
- <section>${s.bots?.map(botTile).join('') || empty('PC에서 개인 봇의 휴대폰 공유를 켜세요.')}</section>`
+  return `<h1>${t('개인 봇')}</h1>
+ <p class="hint">${t('PC에서 공유한 봇의 질문에 답하고 자동화를 켜거나 끌 수 있습니다. 모델 호출에는 PC에서 검증한 로컬 모델만 사용합니다.')}</p>
+ <section>${s.bots?.map(botTile).join('') || empty(t('PC에서 개인 봇의 휴대폰 공유를 켜세요.'))}</section>`
 }
 function guidedQuestion(q, editable=false){
   if(!q?.guidance)return ''
-  return '<p>확인이 필요한 이유 · '+e(q.guidance.blocked)+'</p>'+
+  return '<p>'+(locale()==='en'?'Reason · ':'확인이 필요한 이유 · ')+e(q.guidance.blocked)+'</p>'+
     q.choices.map((value,i)=>{
-      const answer=e((i===0?'추천 · ':'')+value)
+      const answer=e((i===0?t('추천 · '):'')+value)
       const pick=editable?`<button type="button" class="wide" data-choice="${i}">${answer}</button>`:`<b>${answer}</b>`
       return pick+'<p class="meta">'+e(q.guidance.impacts[i])+'</p>'
     }).join('')
@@ -147,7 +215,7 @@ export function bot(b, snapshot) {
   // Compute counts only from the exact items the phone may display.
   const recent = b.items.filter((i) => Date.parse(i.createdAt) >= Date.now() - 7 * 86400000)
   const counts = (items) => items.length + '건 중 현재 완료 ' +
-    items.filter((i) => i.status === 'done').length + '건'
+    items.filter((i) => i.status === 'done').length + t('건')
   const cards = b.items.map((item, i) => {
     const q = item.question
     const canReply = !b.paused && item.status === 'needs_response' && q && !q.pcOnly && !q.decisionId
@@ -164,12 +232,12 @@ export function bot(b, snapshot) {
   ${item.answer ? `<p>내 답변 · ${e(item.answer)}</p>` : ''}
   ${
     q?.decisionId && q.deadline
-      ? btn('bot-retract', '답변 철회 · ' + stamp(q.deadline) + '까지', 'wide', i)
+      ? btn('bot-retract', t('답변 철회 · ') + stamp(q.deadline) + t('까지'), 'wide', i)
       : canReply
-        ? btn('bot-reply', '답변하기', 'primary wide', i)
+        ? btn('bot-reply', t('답변하기'), 'primary wide', i)
         : ''
   }
-  ${item.status === 'needs_response' && !q && !run ? `<p class="meta">PC에서 연결된 실행과 공유 권한을 확인하세요.</p>` : ''}
+  ${item.status === 'needs_response' && !q && !run ? `<p class="meta">${t('PC에서 연결된 실행과 공유 권한을 확인하세요.')}</p>` : ''}
   ${run ? `<button class="wide" data-run="${e(run.id)}">연결된 실행 · ${e(label(run.state))} ${icon('next')}</button>` : ''}
   </article>`
   })
@@ -181,26 +249,26 @@ export function bot(b, snapshot) {
   const done = cards.filter((_, i) => b.items[i].status === 'done' && !b.items[i].question?.decisionId)
   const rules = b.rules.map(
     (rule, i) => `<article>
-   <div class="row"><h3>${e(rule.name)}</h3><span class="pill ${rule.enabled ? 'ok' : 'muted'}">${rule.enabled ? '켜짐' : '꺼짐'}</span></div>
-   ${rule.enabled && rule.nextAt && !b.paused ? row('다음 회차', clock(rule.nextAt)) : ''}
-   ${rule.enabled || !b.paused ? btn('bot-toggle', rule.enabled ? '자동화 끄기' : '자동화 켜기', 'wide', i) : ''}
+   <div class="row"><h3>${e(rule.name)}</h3><span class="pill ${rule.enabled ? 'ok' : 'muted'}">${rule.enabled ? t('켜짐') : t('꺼짐')}</span></div>
+   ${rule.enabled && rule.nextAt && !b.paused ? row(t('다음 회차'), clock(rule.nextAt)) : ''}
+   ${rule.enabled || !b.paused ? btn('bot-toggle', rule.enabled ? t('자동화 끄기') : t('자동화 켜기'), 'wide', i) : ''}
  </article>`,
   )
   return `<button class="icon" data-nav="bots" aria-label="개인 봇 목록">${icon('back')}</button>
  <div class="row"><h1>${e(b.name)}</h1>${b.paused ? pill('paused') : icon('bots')}</div>
- <p class="hint">${e(b.pending)}건 응답 필요 · ${e(b.active)}건 진행 중</p>
- ${b.items.length ? section('공유 업무 통계', row('최근 7일 생성', counts(recent)) +
-   row('전체', counts(b.items)) + row('진행 중', b.active + '건') +
-   row('대기 중', b.items.filter((i) => i.status === 'waiting').length + '건')) : ''}
- ${b.paused ? callout('PC에서 봇을 재개할 때까지 기존 자동화를 끌 수만 있습니다.') : ''}
- <section>${caption('응답함', items.length)}${items.join('') || empty('표시할 항목이 없습니다.')}</section>
- <section>${caption('자동화', rules.length)}${rules.join('') || empty('PC에서 자동화를 설정하세요.')}</section>
- ${done.length ? section('완료된 항목 · ' + done.length, done.join('')) : ''}`
+ <p class="hint">${e(b.pending)}${locale()==='en'?' awaiting reply':'건 응답 필요'} · ${e(b.active)}${locale()==='en'?' active':'건 진행 중'}</p>
+ ${b.items.length ? section(t('공유 업무 통계'), row(t('최근 7일 생성'), counts(recent)) +
+   row(t('전체'), counts(b.items)) + row(t('진행 중'), b.active + t('건')) +
+   row(t('대기 중'), b.items.filter((i) => i.status === 'waiting').length + t('건'))) : ''}
+ ${b.paused ? callout(t('PC에서 봇을 재개할 때까지 기존 자동화를 끌 수만 있습니다.')) : ''}
+ <section>${caption(t('응답함'), items.length)}${items.join('') || empty(t('표시할 항목이 없습니다.'))}</section>
+ <section>${caption(t('자동화'), rules.length)}${rules.join('') || empty(t('PC에서 자동화를 설정하세요.'))}</section>
+ ${done.length ? section(t('완료된 항목 · ') + done.length, done.join('')) : ''}`
 }
 
 export function flows(s) {
-  return `<h1>워크플로우</h1>
-     <p class="hint">PC에서 게시한 워크플로우 중 모든 분기와 하위 흐름에 검증된 로컬 모델을 쓰는 버전만 시작할 수 있습니다. 구독형 CLI 작업은 PC에서 시작하세요.</p>
+  return `<h1>${t('워크플로우')}</h1>
+     <p class="hint">${t('PC에서 게시한 워크플로우 중 모든 분기와 하위 흐름에 검증된 로컬 모델을 쓰는 버전만 시작할 수 있습니다. 구독형 CLI 작업은 PC에서 시작하세요.')}</p>
      ${
        s.flows
          .map(
@@ -208,66 +276,66 @@ export function flows(s) {
        <div class="row"><span class="meta">${e(f.project)}</span><span class="version">v${e(f.version)}</span></div>
        <h2>${e(f.name)}</h2><p>${e(f.goal)}</p>
        <p class="meta">${e(f.models.join(' · '))}</p>
-       ${btn('run', icon('run') + (f.questions.length ? '질문 확인 후 시작' : '실행 검토'), 'wide', i)}
+       ${btn('run', icon('run') + (f.questions.length ? t('질문 확인 후 시작') : t('실행 검토')), 'wide', i)}
      </article>`,
          )
-         .join('') || empty('공개된 워크플로우가 없습니다. PC에서 먼저 게시하세요.')
+         .join('') || empty(t('공개된 워크플로우가 없습니다. PC에서 먼저 게시하세요.'))
      }`
 }
 function webPush(push) {
   if (!push || push.busy)
-    return '<p role="status" class="meta">Web Push 설정을 불러오는 중…</p>'
-  const reload = '<button class="wide" data-push="reload">다시 확인</button>'
+    return `<p role="status" class="meta">${t('Web Push 설정을 불러오는 중…')}</p>`
+  const reload = `<button class="wide" data-push="reload">${t('다시 확인')}</button>`
   if (push.unsupported)
-    return '<p class="meta">이 브라우저에서는 Web Push를 사용할 수 없습니다. 홈 화면에 추가한 앱에서 다시 확인하세요.</p>'
+    return `<p class="meta">${t('이 브라우저에서는 Web Push를 사용할 수 없습니다. 홈 화면에 추가한 앱에서 다시 확인하세요.')}</p>`
   if (push.failed)
-    return '<p class="meta">PC와 기기의 알림 연결을 확인하지 못했습니다.</p>' + reload
-  const disable = '<button class="wide" data-push="disable">Web Push 끄기</button>'
+    return `<p class="meta">${t('PC와 기기의 알림 연결을 확인하지 못했습니다.')}</p>` + reload
+  const disable = `<button class="wide" data-push="disable">${t('Web Push 끄기')}</button>`
   if (!push.available)
-    return '<p class="meta">PC에서 DAYDREAM_WEB_PUSH_CONTACT를 설정하고 데몬을 다시 시작하면 등록할 수 있습니다.</p>' +
+    return `<p class="meta">${t('PC에서 DAYDREAM_WEB_PUSH_CONTACT를 설정하고 데몬을 다시 시작하면 등록할 수 있습니다.')}</p>` +
       (push.existing ? disable : '') + reload
-  return `<p>이 기기에서 ${push.active ? '사용 중' : '꺼짐'}</p>
-    <p class="meta">이 기기에서 Web Push로 받는 종류는 연결 중 알림과 주기 알림에서 제외합니다. 구독 주소가 PC에 전달되고, 알림에는 ‘PC에 새 알림이 있습니다’만 표시합니다.</p>
-    ${Object.entries({waiting:'응답 요청',question:'개인 봇 질문',failed:'실패와 보류',recovery:'복구 필요',complete:'완료'})
+  return `<p>${locale()==='en'?'On this device · ':'이 기기에서 '}${push.active ? t('사용 중') : t('꺼짐')}</p>
+    <p class="meta">${t('이 기기에서 Web Push로 받는 종류는 연결 중 알림과 주기 알림에서 제외합니다. 구독 주소가 PC에 전달되고, 알림에는 ‘PC에 새 알림이 있습니다’만 표시합니다.')}</p>
+    ${Object.entries({waiting:t('응답 요청'),question:t('개인 봇 질문'),failed:t('실패와 보류'),recovery:t('복구 필요'),complete:t('완료')})
       .map(([id,title])=>check('push-'+id,title,'data-push-topic="'+id+'" '+(push.topics?.includes(id)?'checked':''))).join('')}
-    ${push.canRemember?check('persist','PC 재시작 후에도 유지 · Windows 사용자 보호 저장','data-push-persist '+(push.remember?'checked':'')):
-      '<small>PC를 다시 시작하면 재등록이 필요합니다.</small>'}
-    ${push.active ? '<button class="wide primary" data-push="enable">푸시 설정 저장</button>'+disable : push.existing
-      ? '<p class="meta">기존 연결이 만료되었거나 PC와 일치하지 않습니다. 재등록하면 이전 구독이 교체될 수 있습니다.</p><button class="wide primary" data-push="replace">Web Push 재등록</button>' + disable
-      : '<button class="wide primary" data-push="enable">이 기기에 Web Push 등록</button>'}`
+    ${push.canRemember?check('persist',t('PC 재시작 후에도 유지 · Windows 사용자 보호 저장'),'data-push-persist '+(push.remember?'checked':'')):
+      `<small>${t('PC를 다시 시작하면 재등록이 필요합니다.')}</small>`}
+    ${push.active ? `<button class="wide primary" data-push="enable">${t('푸시 설정 저장')}</button>`+disable : push.existing
+      ? `<p class="meta">${t('기존 연결이 만료되었거나 PC와 일치하지 않습니다. 재등록하면 이전 구독이 교체될 수 있습니다.')}</p><button class="wide primary" data-push="replace">${t('Web Push 재등록')}</button>` + disable
+      : `<button class="wide primary" data-push="enable">${t('이 기기에 Web Push 등록')}</button>`}`
 }
 export function settings(device, last, topics, install, reminder = {}, push) {
-  return `<h1>내 기기</h1>
+  return `<h1>${t('내 기기')}</h1>
     <article><div class="row"><h2>${e(device.name)}</h2>${icon('phone')}</div>
-      ${row('인증 만료', clock(device.expiresAt))}${row('마지막 동기화', stamp(last))}
-      ${btn('logout', '이 휴대폰 연결 해제', 'wide danger')}
+      ${row(t('인증 만료'), clock(device.expiresAt))}${row(t('마지막 동기화'), stamp(last))}
+      ${btn('logout', t('이 휴대폰 연결 해제'), 'wide danger')}
     </article>
-    <article><h2>알림 설정</h2><p>PC와 연결 중에 선택한 상태만 알려 드립니다. 코드와 파일명은 표시하지 않습니다.</p>
+    <article><h2>${t('알림 설정')}</h2><p>${t('PC와 연결 중에 선택한 상태만 알려 드립니다. 코드와 파일명은 표시하지 않습니다.')}</p>
     ${Object.entries({
-      waiting: '응답 요청',
-      question: '개인 봇 질문',
-      failed: '실패와 보류',
-      recovery: '복구 필요',
-      complete: '완료',
+      waiting: t('응답 요청'),
+      question: t('개인 봇 질문'),
+      failed: t('실패와 보류'),
+      recovery: t('복구 필요'),
+      complete: t('완료'),
     })
       .map(([id, title]) => check(id, title, 'data-topic ' + (topics.includes(id) ? 'checked' : '')))
       .join('')}
-    <h3>주기적 확인</h3>
+    <h3>${t('주기적 확인')}</h3>
     ${reminder.supported?
-      check('reminder','응답이 필요한 상태를 주기적으로 확인','data-reminder '+(reminder.active?'checked':'')+
+      check('reminder',t('응답이 필요한 상태를 주기적으로 확인'),'data-reminder '+(reminder.active?'checked':'')+
         (!reminder.active&&!reminder.allowed?' disabled':''))+
-      '<p class="meta">응답 요청·봇 질문·실패·복구 중 선택한 항목을 확인합니다. 실행 시각은 브라우저가 정하며 즉시 알림은 보장되지 않습니다.</p>'
-      :'<p class="meta">이 브라우저는 주기적 동기화를 제공하지 않습니다. PC에서 별도 HTTPS 알림을 설정할 수 있습니다.</p>'}
+      `<p class="meta">${t('응답 요청·봇 질문·실패·복구 중 선택한 항목을 확인합니다. 실행 시각은 브라우저가 정하며 즉시 알림은 보장되지 않습니다.')}</p>`
+      :`<p class="meta">${t('이 브라우저는 주기적 동기화를 제공하지 않습니다. PC에서 별도 HTTPS 알림을 설정할 수 있습니다.')}</p>`}
     </article>
-    <article><h2>앱을 닫은 동안 · Web Push</h2>${webPush(push)}</article>
-    <article><h2>홈 화면에 추가</h2>
-    ${install ? '<button class="wide" data-nav="install">앱 설치</button>' : '<p>브라우저의 공유 또는 메뉴에서 ‘홈 화면에 추가’를 선택하세요. 설치한 앱이 별도로 열리면 새 QR 주소로 연결하세요.</p>'}</article>`
+    <article><h2>${t('앱을 닫은 동안 · Web Push')}</h2>${webPush(push)}</article>
+    <article><h2>${t('홈 화면에 추가')}</h2>
+    ${install ? `<button class="wide" data-nav="install">${t('앱 설치')}</button>` : `<p>${t('브라우저의 공유 또는 메뉴에서 ‘홈 화면에 추가’를 선택하세요. 설치한 앱이 별도로 열리면 새 QR 주소로 연결하세요.')}</p>`}</article>`
 }
 
 const section = (title, inside, open = false) =>
   `<details ${open ? 'open' : ''}><summary>${title}</summary>${inside}</details>`
 export function diff(text, roleIndex) {
-  if (!text) return empty('표시할 변경 내용이 없습니다.')
+  if (!text) return empty(t('표시할 변경 내용이 없습니다.'))
   let oldPath, newPath, old, next
   const lines = text.split('\n').map((line) => {
     if (line.startsWith('diff --git ')) oldPath = newPath = old = next = undefined
@@ -295,18 +363,18 @@ export function diff(text, roleIndex) {
 }
 function checks(c) {
   if (!c) return ''
-  const count = (cases) => cases.filter((t) => t.status === 'passed').length + '/' + cases.length + ' 통과'
+  const count = (cases) => cases.filter((t) => t.status === 'passed').length + '/' + cases.length + t(' 통과')
   const cases = (entries) =>
     entries
       ?.map((t) => `<li>${pill(t.status)} ${e(t.id)}${t.cause ? '<p>' + e(t.cause) + '</p>' : ''}</li>`)
       .join('') || ''
   const report = (title, entries) =>
     entries?.length ? section(title + ' · ' + count(entries), `<ol>${cases(entries)}</ol>`) : ''
-  return `<div class="checks">${row('검사 결과', pill(c.status))}
+  return `<div class="checks">${row(t('검사 결과'), pill(c.status))}
     ${c.reason ? `<p class="ask">${e(c.reason)}</p>` : ''}
-    ${report('기준본', c.base)}${report('변경본', c.candidate)}
-    ${c.regressions?.length ? section('새 실패 ' + c.regressions.length, `<ul>${list(c.regressions)}</ul>`, true) : ''}
-    ${c.fixed?.length ? section('해결 ' + c.fixed.length, `<ul>${list(c.fixed)}</ul>`) : ''}
+    ${report(t('기준본'), c.base)}${report(t('변경본'), c.candidate)}
+    ${c.regressions?.length ? section(t('새 실패 ') + c.regressions.length, `<ul>${list(c.regressions)}</ul>`, true) : ''}
+    ${c.fixed?.length ? section(t('해결 ') + c.fixed.length, `<ul>${list(c.fixed)}</ul>`) : ''}
     ${(c.redGreen || []).map((x) => row(e(x.step), pill(x.status) + ' ' + e(x.reason))).join('')}
     </div>`
 }
@@ -314,18 +382,18 @@ const available = (r, id) =>
   (r.state !== 'waiting_hook_approval' || id === 'cancel') && r.allowedActions.includes(id)
 function candidates(r) {
   return r.candidates?.length
-    ? `<section>${caption('후보 비교', r.candidates.length)}
+    ? `<section>${caption(t('후보 비교'), r.candidates.length)}
     ${r.candidates
       .map(
         (c, i) => `<article>
         <div class="row"><h3>${e(name(c.id))}</h3>${pill(c.state)}</div>
         ${c.reason ? `<p>${e(c.reason)}</p>` : ''}
         ${checks(c.check)}
-        ${c.groups?.length ? section('변경 묶음 · 휴대폰에서는 전체 선택', '<ul>'+list(c.groups.map(g=>
-          (g.required?'필수 · ':'선택 · ')+g.paths.join(', ')+(g.requires?.length?' → 함께 필요 · '+
+        ${c.groups?.length ? section(t('변경 묶음 · 휴대폰에서는 전체 선택'), '<ul>'+list(c.groups.map(g=>
+          (g.required?t('필수 · '):t('선택 · '))+g.paths.join(', ')+(g.requires?.length?t(' → 함께 필요 · ')+
             g.requires.map(id=>c.groups.find(item=>item.id===id)?.paths.join(', ')||id).join(' / '):'')))+'</ul>'):''}
-        ${section('변경 파일과 코드', diff(c.patch))}
-        ${available(r, 'prepare') && c.state === 'passed' && (!r.winner || r.winner === c.id) ? btn('prepare', '이 후보 전체 선택', 'wide', i) : ''}
+        ${section(t('변경 파일과 코드'), diff(c.patch))}
+        ${available(r, 'prepare') && c.state === 'passed' && (!r.winner || r.winner === c.id) ? btn('prepare', t('이 후보 전체 선택'), 'wide', i) : ''}
       </article>`,
       )
       .join('')}</section>`
@@ -333,18 +401,18 @@ function candidates(r) {
 }
 function roles(r) {
   return r.roles?.length
-    ? `<section>${caption('역할별 진행', r.roles.length)}
+    ? `<section>${caption(t('역할별 진행'), r.roles.length)}
     ${r.roles
       .map((role, i) => {
         const comments = role.patchHash && available(r, 'comment')
-        return `<article>
+        return `<article tabindex="-1" id="member-${i}">
         <div class="row"><h3>${e(name(role.id))}</h3>${pill(role.state)}</div>
         <p class="meta">${e(model(role))}</p>
-        ${role.question ? callout('질문 · ' + e(role.question)) : ''}
+        ${role.question ? callout(t('질문 · ') + e(role.question)) : ''}
         ${role.reason ? `<p class="ask">${e(label(role.reason))}</p>` : ''}
-        ${role.summary ? section('작업 요약', `<p>${e(role.summary)}</p>`) : ''}
-        ${role.patch ? section('코드 변경' + (comments ? ' · 변경 줄을 눌러 의견 남기기' : ''), diff(role.patch, comments ? i : null)) : ''}
-        ${available(r, 'retry') && role.retryable !== false && r.profiles.length ? btn('retry', role.question ? '답변 후 재실행' : r.recipe === 'canvas' ? '이 노드부터 재실행' : '모델 선택 · 재실행', 'wide', i) : ''}
+        ${role.summary ? section(t('작업 요약'), `<p>${e(role.summary)}</p>`) : ''}
+        ${role.patch ? section(t('코드 변경') + (comments ? t(' · 변경 줄을 눌러 의견 남기기') : ''), diff(role.patch, comments ? i : null)) : ''}
+        ${available(r, 'retry') && role.retryable !== false && r.profiles.length ? btn('retry', role.question ? t('답변 후 재실행') : r.recipe === 'canvas' ? t('이 노드부터 재실행') : t('모델 선택 · 재실행'), 'wide', i) : ''}
       </article>`
       })
       .join('')}</section>`
@@ -355,46 +423,47 @@ function receipt(rec) {
   const conflicts = rec.actual.filter(
     (f) => !f.restorable && !f.restored && !f.matches && f.current !== f.before,
   )
-  return `<h2>적용 영수증</h2>
+  return `<h2>${t('적용 영수증')}</h2>
     <p class="meta">${short(rec.id)} · v${e(rec.version)} · ${e(label(rec.state))}</p>
-    ${row('쓰기 잠금', rec.locked ? '유지 중' : '없음')}
-    ${rec.postTest ? row('적용 후 검사', e(label('post_test_' + rec.postTest))) : ''}
-    ${rec.postInput ? row('검사 당시 원본', rec.postInput === 'changed' ? '변경 감지' : rec.postInput === 'unchanged' ? '검사 사본과 일치' : '일치 여부 미확인') : ''}
-    <p><strong>복원 가능 ${restored.length}개</strong> · 파일 ${rec.actual.length}개</p>
-    ${rec.backupExpiredAt?callout('백업이 만료되어 되돌릴 수 없습니다. '+stamp(rec.backupExpiredAt)):''}
-    ${conflicts.length ? callout('직접 수정한 ' + conflicts.map((f) => e(f.path)).join(', ') + (rec.locked ? ' 파일은 보존하고 잠금을 유지합니다.' : ' 파일은 보존합니다.') + ' PC에서 충돌을 검토하세요.') : ''}
+    ${row(t('쓰기 잠금'), rec.locked ? t('유지 중') : t('없음'))}
+    ${rec.postTest ? row(t('적용 후 검사'), e(label('post_test_' + rec.postTest))) : ''}
+    ${rec.postInput ? row(t('검사 당시 원본'), rec.postInput === 'changed' ? t('변경 감지') : rec.postInput === 'unchanged' ? t('검사 사본과 일치') : t('일치 여부 미확인')) : ''}
+    <p><strong>${locale()==='en'?'Restorable '+restored.length:'복원 가능 '+restored.length+'개'}</strong> · ${locale()==='en'?rec.actual.length+' files':'파일 '+rec.actual.length+'개'}</p>
+    ${rec.backupExpiredAt?callout(t('백업이 만료되어 되돌릴 수 없습니다. ')+stamp(rec.backupExpiredAt)):''}
+    ${conflicts.length ? callout(t('직접 수정한 ') + conflicts.map((f) => e(f.path)).join(', ') + (rec.locked ? t(' 파일은 보존하고 잠금을 유지합니다.') : t(' 파일은 보존합니다.')) + t(' PC에서 충돌을 검토하세요.')) : ''}
     ${rec.actual
       .map((f) =>
         section(
           e(f.path) +
             ' · ' +
-            (f.restored ? '복원됨' : f.restorable ? '복원 대상' :
-              ({expired:'백업 만료',conflict:'직접 변경 또는 확인 필요',group:'같은 묶음의 충돌로 보류',
-                outside:'이번 복구 범위 밖',unavailable:'현재 상태에서 복원 불가',unwritten:'교체 전'})[f.blockedBy]||'유지'),
-          row('이전', short(f.before)) + row('계획', short(f.planned)) + row('현재', e(f.current)),
+            (f.restored ? t('복원됨') : f.restorable ? t('복원 대상') :
+              ({expired:t('백업 만료'),conflict:t('직접 변경 또는 확인 필요'),group:t('같은 묶음의 충돌로 보류'),
+                outside:t('이번 복구 범위 밖'),unavailable:t('현재 상태에서 복원 불가'),unwritten:t('교체 전')})[f.blockedBy]||t('유지')),
+          row(t('이전'), short(f.before)) + row(t('계획'), short(f.planned)) + row(t('현재'), e(f.current)),
         ),
       )
       .join('')}`
 }
 function review(r) {
   const rev = r.review
-  return `<h2>${rev ? '최종 변경 검토' : '변경과 검사 근거'}</h2>
+  return `<h2>${rev ? t('최종 변경 검토') : t('변경과 검사 근거')}</h2>
     ${
       rev
-        ? `<p class="meta">승인 세대 ${e(rev.generation)} · ${short(rev.reviewHash)}<br/>${clock(rev.expiresAt)}까지 유효</p>
-      ${rev.oursDiffersFromBase ? callout('작업 폴더의 기존 변경을 포함한 최종본입니다.') : ''}`
+        ? `<p class="meta">${t('승인 세대')} ${e(rev.generation)} · ${short(rev.reviewHash)}<br/>${locale()==='en'?'Expires '+clock(rev.expiresAt):clock(rev.expiresAt)+'까지 유효'}</p>
+      ${rev.oursDiffersFromBase ? callout(t('작업 폴더의 기존 변경을 포함한 최종본입니다.')) : ''}`
         : ''
     }
-    ${rev?.isolatedPcCheck ? callout('PC 격리 검사 통과 · ' + e(rev.isolatedPcCheck) + ' · 적용 후 추가 검사는 PC에서만 실행할 수 있습니다.') : ''}
+    ${rev?.isolatedPcCheck ? callout(t('PC 격리 검사 통과 · ') + e(rev.isolatedPcCheck) + t(' · 적용 후 추가 검사는 PC에서만 실행할 수 있습니다.')) : ''}
+    ${reviewSummary(r)}
     ${checks(rev?.check || r.check)}
-    ${(rev?.changed || r.changed)?.length ? section('변경 파일 ' + (rev?.changed || r.changed).length, `<ul>${list(rev?.changed || r.changed)}</ul>`) : ''}
-    ${r.patch ? section(rev ? '원본과 최종본 비교' : '코드 변경', diff(r.patch), !!rev) : ''}`
+    ${(rev?.changed || r.changed)?.length ? section(t('변경 파일 ') + (rev?.changed || r.changed).length, `<ul>${list(rev?.changed || r.changed)}</ul>`) : ''}
+    ${r.patch ? section(rev ? t('원본과 최종본 비교') : t('코드 변경'), diff(r.patch), !!rev) : ''}`
 }
-function toolInfo(t) {
-  return `<h2>${t.stage === 'review' ? '최종본 전달 요청' : '검사 실행 요청'}</h2>
-    <pre>${e(JSON.stringify(t.command))}</pre>
-    <p class="meta">${clock(t.expiresAt)}까지 유효 · ${short(t.fingerprint)}</p>
-    ${callout(t.stage === 'review' ? '작업 폴더의 기존 변경까지 리뷰 담당에게 전달될 수 있습니다.' : '이 PC에서 테스트 코드가 실행됩니다. 신뢰하는 프로젝트만 허용하세요.')}`
+function toolInfo(tool) {
+  return `<h2>${tool.stage === 'review' ? t('최종본 전달 요청') : t('검사 실행 요청')}</h2>
+    <pre>${e(JSON.stringify(tool.command))}</pre>
+    <p class="meta">${locale()==='en'?'Expires '+clock(tool.expiresAt):clock(tool.expiresAt)+'까지 유효'} · ${short(tool.fingerprint)}</p>
+    ${callout(tool.stage === 'review' ? t('작업 폴더의 기존 변경까지 리뷰 담당에게 전달될 수 있습니다.') : t('이 PC에서 테스트 코드가 실행됩니다. 신뢰하는 프로젝트만 허용하세요.'))}`
 }
 export function detail(r) {
   return `<p class="eyebrow">${e(r.project)} · ${e(name(r.recipe))}</p>
@@ -402,56 +471,58 @@ export function detail(r) {
     <div class="line">${pill(r.state)}<span class="meta">${clock(r.createdAt)} · ${short(r.id)}</span></div>
     ${r.phase && label(r.state) !== label(r.phase) ? `<p>${e(label(r.phase))}</p>` : ''}
     ${r.reason ? `<p class="ask">${e(label(r.reason))}</p>` : ''}
-    ${r.pcOnly?.length ? callout('<strong>PC에서 확인하세요</strong><ul>' + list(r.pcOnly) + '</ul>') : ''}
-    ${r.state==='waiting_hook_approval' ? callout('훅 권한은 PC에서만 결정할 수 있습니다. 필수 훅을 실행하지 않으려면 작업을 취소하세요.') : ''}
+    ${r.review ? '<button class="wide" data-jump="review">'+t('최종 변경 검토')+'</button>' : ''}
+    ${teamMap(r)}
+    ${r.pcOnly?.length ? callout('<strong>'+t('PC에서 확인하세요')+'</strong><ul>' + list(r.pcOnly.map(t)) + '</ul>') : ''}
+    ${r.state==='waiting_hook_approval' ? callout(t('훅 권한은 PC에서만 결정할 수 있습니다. 필수 훅을 실행하지 않으려면 작업을 취소하세요.')) : ''}
     ${r.pcQuestions?.length ? `<p class="meta">PC 답변 대기 ${e(r.pcQuestions.length)}건 · 가장 이른 마감 ${clock(r.pcDeadline)}</p>` : ''}
     ${r.rejection ? callout(stamp(r.rejection.deadline) + '까지 반려를 철회할 수 있습니다.') : ''}
-    ${r.question ? `<article><h2>답변 요청</h2><p>${e(r.question)}</p><p class="meta">${clock(r.questionExpiresAt)}까지</p></article>` : ''}
+    ${r.question ? `<article><h2>${t('답변 요청')}</h2><p>${e(r.question)}</p><p class="meta">${clock(r.questionExpiresAt)}까지</p></article>` : ''}
     ${available(r,'human') ? r.human?.map((q,i)=>`<article><h2>실행 중 질문 · ${e(q.node)}</h2>
       <p>${e(q.question)}</p><p class="meta">${clock(q.expiresAt)}까지 · ${e(q.recipients.join(', '))}</p>
-      ${btn('human','답변하고 계속','wide primary',i)}</article>`).join('') : ''}
+      ${btn('human',t('답변하고 계속'),'wide primary',i)}</article>`).join('') : ''}
     ${r.tool && r.state!=='waiting_hook_approval' ? `<article>${toolInfo(r.tool)}</article>` : ''}
-    ${r.summary && !(r.scope === 'read_only' && r.reviews?.length) ? `<article><h2>작업 요약</h2><p>${e(r.summary)}</p></article>` : ''}
+    ${r.summary && !(r.scope === 'read_only' && r.reviews?.length) ? `<article><h2>${t('작업 요약')}</h2><p>${e(r.summary)}</p></article>` : ''}
     ${r.receipt ? `<article>${receipt(r.receipt)}</article>` : ''}
     ${
       r.trace?.length
         ? `<article>${section(
-            '노드 진행 기록 · ' + r.trace.length,
+            t('노드 진행 기록 · ') + r.trace.length,
             r.trace.map((t) => row(stamp(t.at), e(name(t.id)) + ' ' + pill(t.state))).join(''),
             r.state === 'running',
           )}</article>`
         : ''
     }
     ${candidates(r)}
-    ${r.reviews?.length && r.scope === 'read_only' ? callout('모델의 검토 의견입니다. 실제 검사 결과와 구분해 확인하세요.') : ''}
+    ${r.reviews?.length && r.scope === 'read_only' ? callout(t('모델의 검토 의견입니다. 실제 검사 결과와 구분해 확인하세요.')) : ''}
     ${r.reviews?.map((v) => `<article><div class="row"><h3>${e(name(v.roleId))}</h3>${pill(v.verdict)}</div><p>${e(v.summary)}</p></article>`).join('') || ''}
-    ${r.patch || r.review || r.check?.status !== 'unverified' ? `<article>${review(r)}</article>` : ''}
+    ${r.patch || r.review || r.check?.status !== 'unverified' ? `<article tabindex="-1" id="review">${review(r)}</article>` : ''}
     ${roles(r)}
-    <p class="meta">실행 ID · ${e(r.id)}</p>`
+    <p class="meta">${locale()==='en'?'Run':'실행'} ID · ${e(r.id)}</p>`
 }
 export function actions(r) {
   const buttons = []
   const add = (act, title, style, index) => {
     if (available(r, act)) buttons.push(btn(act, title, style, index))
   }
-  add('cancel', '취소', 'danger')
-  add('reject', '반려', 'danger')
-  add('withdraw', '반려 철회', 'primary')
-  add('proceed', '계속 진행', 'primary')
-  add('answer', '질문에 답하기', 'primary')
-  if(r.human?.length) add('human','실행 중 질문 · '+r.human.length+'건','primary',0)
+  add('cancel', t('취소'), 'danger')
+  add('reject', t('반려'), 'danger')
+  add('withdraw', t('반려 철회'), 'primary')
+  add('proceed', t('계속 진행'), 'primary')
+  add('answer', t('질문에 답하기'), 'primary')
+  if(r.human?.length) add('human',t('실행 중 질문 · ')+r.human.length+t('건'),'primary',0)
   const question = r.roles?.findIndex((role) => role.questionId && role.retryable !== false)
   if (question >= 0 && r.profiles?.length && !buttons.length)
-    add('retry', '답변 후 재실행', 'primary', question)
+    add('retry', t('답변 후 재실행'), 'primary', question)
   if (r.tool) {
-    add('decide', '거부', 'danger', 'deny')
-    if (!r.tool.sensitive) add('decide', '한 번 허용', 'primary', 'allow_once')
+    add('decide', t('거부'), 'danger', 'deny')
+    if (!r.tool.sensitive) add('decide', t('한 번 허용'), 'primary', 'allow_once')
   }
-  if (!r.candidates?.length) add('prepare', '최종본 준비', 'primary')
-  if (r.review && r.patch && r.review.generation === r.generation) add('approve', '승인 검토', 'primary')
+  if (!r.candidates?.length) add('prepare', t('최종본 준비'), 'primary')
+  if (r.review && r.patch && r.review.generation === r.generation) add('approve', t('승인 검토'), 'primary')
   if (r.receipt?.actual.some((f) => f.restorable && !f.restored)) {
-    add('undo', '되돌리기', 'primary')
-    add('recover', '복구 검토', 'primary')
+    add('undo', t('되돌리기'), 'primary')
+    add('recover', t('복구 검토'), 'primary')
   }
   return buttons.length ? `<div class="actions">${buttons.join('')}</div>` : ''
 }
@@ -459,16 +530,16 @@ export function actions(r) {
 function flowQuestions(f) {
   return `<h3>${e(f.name)} · v${e(f.version)}</h3>
     <p>${e(f.goal)}</p>
-    ${row('프로젝트', e(f.project))}${row('모델', e(f.models.join(', ')))}
-    ${f.scope ? row('실행 범위', f.scope === 'applicable' ? '승인 후 적용' : f.scope === 'read_only' ? '읽기 전용' : '제안만') : ''}
-    ${f.files?.length ? section('전송할 파일과 테스트', '<ul>' + list([...f.files, ...(f.tests ?? [])]) + '</ul>') : ''}
-    ${f.duringRun?.length ? section('실행 중 질문 · '+f.duringRun.length+'건', '<p>해당 경로에 도달하면 PC 또는 휴대폰에서 15분 안에 답하세요.</p><ul>'+list(f.duringRun.map(q=>q.question))+'</ul>', true):''}
+    ${row(t('프로젝트'), e(f.project))}${row(t('모델'), e(f.models.join(', ')))}
+    ${f.scope ? row(t('실행 범위'), f.scope === 'applicable' ? t('승인 후 적용') : f.scope === 'read_only' ? t('읽기 전용') : t('제안만')) : ''}
+    ${f.files?.length ? section(t('전송할 파일과 테스트'), '<ul>' + list([...f.files, ...(f.tests ?? [])]) + '</ul>') : ''}
+    ${f.duringRun?.length ? section(t('실행 중 질문 · ')+f.duringRun.length+t('건'), `<p>${t('해당 경로에 도달하면 PC 또는 휴대폰에서 15분 안에 답하세요.')}</p><ul>`+list(f.duringRun.map(q=>q.question))+'</ul>', true):''}
     ${f.questions
       .map(
         (q, i) => `<label>${e(q.question)}
       ${
         q.choices?.length
-          ? `<select name="q${i}" required><option value="">답변 선택</option>${q.choices
+          ? `<select name="q${i}" required><option value="">${t('답변 선택')}</option>${q.choices
               .map((choice) => `<option value="${e(choice)}">${e(choice)}</option>`)
               .join('')}</select>`
           : textEntry('q' + i, 2048, true)
@@ -476,78 +547,78 @@ function flowQuestions(f) {
     </label>`,
       )
       .join('')}
-    ${confirm('게시한 워크플로우의 입력과 답변을 지정한 모델에 전달합니다.')}`
+    ${confirm(t('게시한 워크플로우의 입력과 답변을 지정한 모델에 전달합니다.'))}`
 }
 function describe(action, r, ref) {
   switch (action) {
     case 'bot-reply':
       return [
-        '봇 질문에 답하기',
+        t('봇 질문에 답하기'),
         `<h3>${e(ref.title)}</h3><p>${e(ref.question.text)}</p>
        ${
          ref.question.choiceOnly
-           ? `<label>내 답변<select name="answer" required><option value="">답변을 선택하세요</option>${ref.question.choices.map((value) => `<option value="${e(value)}">${e(value)}</option>`).join('')}</select></label>`
+           ? `<label>${t('내 답변')}<select name="answer" required><option value="">${t('답변을 선택하세요')}</option>${ref.question.choices.map((value) => `<option value="${e(value)}">${e(value)}</option>`).join('')}</select></label>`
             : `${ref.question.guidance ? guidedQuestion(ref.question,true) : '<div class="line">'+(ref.question.choices?.map((value, i) => `<button type="button" data-choice="${i}">${e(value)}</button>`).join('') || '')+'</div>'}
-       <label>내 답변${textEntry('answer', 2048, true)}</label>`
+       <label>${t('내 답변')}${textEntry('answer', 2048, true)}</label>`
        }
-       <p>10초 안에 철회할 수 있습니다. 이후 답변이 모델에 전달되거나 연결된 워크플로우가 실행될 수 있습니다.</p>`,
-        '답변 전송',
+       <p>${t('10초 안에 철회할 수 있습니다. 이후 답변이 모델에 전달되거나 연결된 워크플로우가 실행될 수 있습니다.')}</p>`,
+        t('답변 전송'),
       ]
     case 'bot-retract':
-      return ['답변 철회', `<p>${e(ref.title)}</p>답변을 철회하고 질문을 다시 엽니다.`, '철회']
+      return [t('답변 철회'), `<p>${e(ref.title)}</p>답변을 철회하고 질문을 다시 엽니다.`, t('철회')]
     case 'bot-toggle':
       return [
-        ref.enabled ? '자동화 끄기' : '자동화 켜기',
+        ref.enabled ? t('자동화 끄기') : t('자동화 켜기'),
         `<h3>${e(ref.name)}</h3>
-      ${ref.enabled ? '이 규칙의 다음 회차부터 실행을 중지합니다.' : confirm('PC에서 승인한 범위로 이후 회차부터 자동 실행을 허용합니다.')}`,
-        ref.enabled ? '끄기' : '켜기',
+      ${ref.enabled ? t('이 규칙의 다음 회차부터 실행을 중지합니다.') : confirm(t('PC에서 승인한 범위로 이후 회차부터 자동 실행을 허용합니다.'))}`,
+        ref.enabled ? t('끄기') : t('켜기'),
       ]
     case 'run':
-      return ['워크플로우 실행', flowQuestions(ref), '실행 시작']
+      return [t('워크플로우 실행'), flowQuestions(ref), t('실행 시작')]
     case 'logout':
-      return ['연결 해제', '다시 연결하려면 PC에서 새 QR을 만들어야 합니다.', '연결 해제']
+      return [t('연결 해제'), t('다시 연결하려면 PC에서 새 QR을 만들어야 합니다.'), t('연결 해제')]
     case 'proceed':
-      return ['계속 진행', '현재까지 완료된 결과로 다음 단계를 진행합니다.', '진행']
+      return [t('계속 진행'), t('현재까지 완료된 결과로 다음 단계를 진행합니다.'), t('진행')]
     case 'cancel':
-      return ['실행 취소', '진행 중인 작업을 중단합니다.', '실행 취소']
+      return [t('실행 취소'), t('진행 중인 작업을 중단합니다.'), t('실행 취소')]
     case 'reject':
-      return ['최종본 반려', '원본에 적용하지 않습니다. 10초 안에 철회할 수 있습니다.', '반려']
+      return [t('최종본 반려'), t('원본에 적용하지 않습니다. 10초 안에 철회할 수 있습니다.'), t('반려')]
     case 'withdraw':
-      return ['반려 철회', '반려를 철회하고 다시 검토합니다.', '철회']
+      return [t('반려 철회'), t('반려를 철회하고 다시 검토합니다.'), t('철회')]
     case 'decide':
       return ref === 'deny'
-        ? ['요청 거부', toolInfo(r.tool), '거부']
+        ? [t('요청 거부'), toolInfo(r.tool), t('거부')]
         : [
-            '한 번 허용',
+            t('한 번 허용'),
             toolInfo(r.tool) +
-              (r.patch ? section('전달할 코드', diff(r.patch), true) : '') +
-              confirm('위 내용을 확인하고 이번 요청을 허용합니다.'),
-            '한 번 허용',
+              (r.patch ? section(t('전달할 코드'), diff(r.patch), true) : '') +
+              confirm(t('위 내용을 확인하고 이번 요청을 허용합니다.')),
+            t('한 번 허용'),
           ]
     case 'answer':
       return [
-        '질문에 답하기',
+        t('질문에 답하기'),
         `<label>${e(r.question)}${textEntry('answer', 8192, true)}</label>
-         ${confirm('답변을 전달하고 작업을 이어갑니다.')}`,
-        '답변 전송',
+         ${confirm(t('답변을 전달하고 작업을 이어갑니다.'))}`,
+        t('답변 전송'),
       ]
     case 'human':
       return [
-        '실행 중 질문 · '+e(ref.node),
+        t('실행 중 질문 · ')+e(ref.node),
         `<p>${clock(ref.expiresAt)}까지 · ${e(ref.recipients.join(', '))}</p>
          <label>${e(ref.question)}
-         ${ref.choices.length?`<select name="answer" required><option value="">답변 선택</option>${ref.choices.map(v=>`<option value="${e(v)}">${e(v)}</option>`).join('')}</select>`
+         ${ref.choices.length?`<select name="answer" required><option value="">${t('답변 선택')}</option>${ref.choices.map(v=>`<option value="${e(v)}">${e(v)}</option>`).join('')}</select>`
            : '<input name="answer" maxlength="1024" required autocomplete="off" placeholder="한 줄로 답변하세요">'}
          </label>
-         <p>처음 접수된 답변만 기록됩니다. 인증 정보나 비밀을 입력하지 마세요.</p>
-         ${confirm('답변을 전달하고 게시한 로컬 모델의 연결된 경로를 계속 진행합니다.')}`,
-        '답변하고 계속',
+         <p>${t('처음 접수된 답변만 기록됩니다. 인증 정보나 비밀을 입력하지 마세요.')}</p>
+         ${confirm(t('답변을 전달하고 게시한 로컬 모델의 연결된 경로를 계속 진행합니다.'))}`,
+        t('답변하고 계속'),
       ]
     case 'retry':
       return [
-        e(name(ref.id)) + ' 재실행',
+        e(name(ref.id)) + t(' 재실행'),
         `
-       <label>모델<select name="profile" required><option value="">모델을 선택하세요</option>${r.profiles
+       <label>${t('모델')}<select name="profile" required><option value="">${t('모델을 선택하세요')}</option>${r.profiles
          .filter((p) => r.recipe !== 'canvas' || (p.provider === ref.provider && p.model === ref.model))
          .map(
            (p) =>
@@ -555,41 +626,41 @@ function describe(action, r, ref) {
          )
          .join('')}
        </select></label>
-       <label>${e(ref.question || '추가 지시 (선택)')}${textEntry('memo', 4096, !!ref.questionId)}</label>
-       <p>이전 결과는 보존됩니다. 리뷰와 관련 후속 작업도 다시 실행될 수 있습니다. 검증된 로컬 모델만 사용합니다. ${r.recipe === 'canvas' ? '게시한 버전의 모델과 설정으로 실행합니다.' : ''}</p>
-       ${confirm('입력 자료와 줄 의견, 답변을 선택한 모델에 전달합니다.')}`,
-        '재실행',
+       <label>${e(ref.question || t('추가 지시 (선택)'))}${textEntry('memo', 4096, !!ref.questionId)}</label>
+       <p>${locale()==='en'?'Previous results are retained. Reviews and dependent tasks may run again. Only verified local models are used. ':'이전 결과는 보존됩니다. 리뷰와 관련 후속 작업도 다시 실행될 수 있습니다. 검증된 로컬 모델만 사용합니다. '}${r.recipe === 'canvas' ? t('게시한 버전의 모델과 설정으로 실행합니다.') : ''}</p>
+       ${confirm(t('입력 자료와 줄 의견, 답변을 선택한 모델에 전달합니다.'))}`,
+        t('재실행'),
       ]
     case 'comment':
       return [
-        '줄 의견',
+        t('줄 의견'),
         `<h3>${e(ref.path)}</h3>
-       <label>${ref.side === 'old' ? '이전' : '변경'} ${e(ref.line)}번 줄${textEntry('text', 2048, true)}</label>
-       <p>이 역할을 다시 실행할 때 전달합니다.</p>`,
-        '의견 저장',
+       <label>${ref.side === 'old' ? t('이전') : t('변경')} ${e(ref.line)}번 줄${textEntry('text', 2048, true)}</label>
+       <p>${t('이 역할을 다시 실행할 때 전달합니다.')}</p>`,
+        t('의견 저장'),
       ]
     case 'prepare':
       return [
-        '최종본 준비',
+        t('최종본 준비'),
         ref
-          ? `<p>${e(name(ref.id))} 전체를 선택해 현재 작업 폴더와 비교합니다.</p>${checks(ref.check)}${diff(ref.patch)}`
-          : '<p>제안을 현재 작업 폴더와 비교하고 최종본을 준비합니다.</p>',
-        '최종본 준비',
+          ? `<p>${e(name(ref.id))} ${locale()==='en'?'· Compare this entire candidate against the workspace.':'전체를 선택해 현재 작업 폴더와 비교합니다.'}</p>${checks(ref.check)}${diff(ref.patch)}`
+          : `<p>${t('제안을 현재 작업 폴더와 비교하고 최종본을 준비합니다.')}</p>`,
+        t('최종본 준비'),
       ]
     case 'approve':
       return [
-        '원본에 적용',
+        t('원본에 적용'),
         review(r) +
-          (r.review?.isolatedPcCheck ? '' : check('postTest', '적용 후 테스트 다시 실행', 'checked')) +
-          confirm('최종 변경을 확인했고 PC의 원본 파일에 적용합니다.'),
-        '백업 후 적용',
+          (r.review?.isolatedPcCheck ? '' : check('postTest', t('적용 후 테스트 다시 실행'), 'checked')) +
+          confirm(t('최종 변경을 확인했고 PC의 원본 파일에 적용합니다.')),
+        t('백업 후 적용'),
       ]
     case 'undo':
     case 'recover':
       return [
-        action === 'undo' ? '되돌리기' : '복구',
-        receipt(r.receipt) + confirm('현재 상태가 확인된 복원 대상만 되돌립니다.'),
-        '확인한 파일 복원',
+        action === 'undo' ? t('되돌리기') : t('복구'),
+        receipt(r.receipt) + confirm(t('현재 상태가 확인된 복원 대상만 되돌립니다.')),
+        t('확인한 파일 복원'),
       ]
   }
 }
@@ -599,7 +670,7 @@ export function sheet(action, r, ref) {
   const danger = ['cancel', 'logout', 'reject'].includes(action) || ref === 'deny'
   return `<form method="dialog" id="decision" autocomplete="off">
    <div class="row"><h2 id="sheet-title">${title}</h2>
-     <button type="button" class="icon" data-nav="close" aria-label="닫기">${icon('close')}</button>
+     <button type="button" class="icon" data-nav="close" aria-label="${t('닫기')}">${icon('close')}</button>
    </div>
    <div class="scroll">${body}</div>
    <p id="error" role="alert"></p>

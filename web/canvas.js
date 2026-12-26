@@ -1,5 +1,6 @@
 import { draftGraph } from './draft-graph.js'
 import {swarmPanel} from './swarm-panel.js'
+import {rosterDialog} from './swarm-health.js'
 import {swarmTemplate,attachChild,reparent} from './swarm-builder.js'
 import {childEditor,manualBrief,applyBrief} from './swarm-controls.js'
 import {settingVersions,takeDefault} from './setting-versions.js'
@@ -561,7 +562,7 @@ export function canvasEditor(root, app) {
       '<p class="note">선행 노드에서 새로 시작합니다. 원래 초안과 이전 실행은 유지됩니다.</p>':''
     dialog(
       target ? '선택한 출력까지 실행 검토' : handoff ? '휴대폰 공유 실행 최종 검토' : '워크플로우 실행 검토',
-      (s.workTicket?'<p class="note">프로젝트 업무에 이 실행을 연결합니다. 전송 범위와 비용을 확인하세요.</p>':'') + focus + transfer + picker.html + preview(graph, plan, target?{graph}:s, answers),
+      (s.workTicket?'<p class="note">프로젝트 업무에 이 실행을 연결합니다. 전송 범위와 비용을 확인하세요.</p>':'') + focus + transfer + picker.html + preview(graph, plan, target?{graph}:s, answers, app.usageRuns?.()),
       handoff ? '공개하고 PC에서 실행' : '확인하고 실행',
       async () => {
         if(s.graph!==draft)throw Error('PLAN_CHANGED')
@@ -647,6 +648,13 @@ export function canvasEditor(root, app) {
     if (el.dataset.revision && el.dataset.revision !== String(app.current()?.stateVersion))
       throw Error('실행 상태가 바뀌었습니다. 최신 기록을 열고 다시 선택하세요.')
     switch (cv) {
+      case 'swarm-roster': {
+        if(!editable())return
+        const initial=s.graph
+        return rosterDialog({initial,modal,dialog,commit,toast,verify:()=>{
+          if(!editable()||initial!==s.graph)throw Error('초안이 변경됐습니다. 다시 확인하세요.')
+        }})
+      }
       case 'swarm-add':
       case 'swarm-manual': {
         if(!editable())return
@@ -763,7 +771,7 @@ export function canvasEditor(root, app) {
               ? await get('/flows/' + source.flowId + '/versions/' + source.flowVersion)
               : null
           load(source.graph, v)
-          if (el.dataset.checkpoint && id) choose(id)
+          if ((el.dataset.checkpoint||el.dataset.reassign) && id) choose(id)
         }
         return replace(restore)
       }
@@ -847,7 +855,7 @@ export function canvasEditor(root, app) {
             dialog(
               '답변과 후속 실행 검토',
               kv('답변', body.reply.memo) +
-                preview(body.graph, plan, { graph: body.graph, rerun: body.rerun }, body.answers),
+                preview(body.graph, plan, { graph: body.graph, rerun: body.rerun }, body.answers, app.usageRuns?.()),
               '답변하고 실행',
               async () => {
                 const run = await mutate(
@@ -998,12 +1006,12 @@ export function canvasEditor(root, app) {
           goal:[ofKind(draft,'Input')?.config.goal,current.instruction].filter(Boolean).join('\n'),
           fileCount:(ws?.files?.length||0)+(ws?.tests?.length||0),
           calls:s.analysis.calls,maxCalls:draft.maxCalls,dir:ws?.dir,runs:app.usageRuns?.(),
-          costPlan:draft.costPlan,nodeId:n.id,
+          costPlan:draft.costPlan,nodeId:n.id,signals:el.quotaSignals,
         },replacement=>{
           if(!editable()||draft!==s.graph||active()!==n||profiles!==s.profiles)throw Error('PLAN_CHANGED')
           commit(g=>{
             const c=find(g,n.id).config
-            for(const key of ['effort','localSteps','localCheck','localDetail'])delete c[key]
+            for(const key of ['localSteps','localCheck','localDetail'])delete c[key]
             Object.assign(c,replacement,{modelMode:'replace'})
           },n.id,true)
           toast('에이전트 모델을 변경했습니다. 전송 범위를 다시 확인하세요.')
@@ -1315,10 +1323,16 @@ export function canvasEditor(root, app) {
     previewSwarm:()=>useTemplate('swarm-nested'),
     projectDraft(data) {
       if((previousDraft?.dirty || (!s.run && s.dirty))&&!window.confirm('저장하지 않은 캔버스 초안을 닫고 업무 초안을 여시겠어요?'))return false
+      if(data.workspaceFlow){
+        const version=data.workspaceFlow
+        if(ofKind(version.graph,'Workspace')?.config?.dir!==data.dir)throw Error('작업 폴더가 달라졌습니다.')
+        load(version.graph,version)
+        return true
+      }
       const reuse=s.graph&&ofKind(s.graph,'Workspace')?.config
       const prior=reuse?.dir===data.dir?reuse:undefined
       const graph=template(data.localOnly?'gemma-team':defaultTemplate,{
-        dir:data.dir,goal:data.goal||data.text||'',files:prior?.files||[],tests:prior?.tests||[],
+        dir:data.dir,goal:data.goal||data.text||'',files:data.files??prior?.files??[],tests:data.tests??prior?.tests??[],
       })
       graph.localOnly=!!data.localOnly
       graph.name=(data.goal||'프로젝트 업무').split('\n')[0].slice(0,48)

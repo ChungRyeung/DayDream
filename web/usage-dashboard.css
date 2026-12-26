@@ -103,6 +103,13 @@
 .ud-share>span{align-items:center}
 .ud-share>span>span,.ud-gantt-row small,.ud-providers button>small,.ud-call span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .ud-scroll{overflow:auto;max-height:58dvh;overscroll-behavior-inline:contain}
+.ud-predictions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:10px}
+.ud-predictions article{display:grid;gap:5px;background:var(--ud-inset);border-radius:9px;padding:11px 13px}
+.ud-predictions strong{font-size:16px;color:var(--ud-accent)}
+.ud-predictions strong.ask{color:var(--ask)}
+#usage-dashboard .ud-plan-table button{color:var(--ud-accent);white-space:normal;max-width:255px;text-align:left;overflow-wrap:anywhere}
+#usage-dashboard .ud-plan-table th{max-width:275px;white-space:normal;overflow-wrap:anywhere}
+#usage-dashboard [data-ud-advice]{background:var(--ud-active);padding:4px 10px}
 .ud-box>.ud-pair:first-child{margin-bottom:10px}
 .ud-heat{display:grid;grid-template-columns:46px repeat(35,minmax(0,1fr));min-width:705px;gap:3px}
 .ud-column,.ud-axis{display:grid;grid-template-rows:22px repeat(24,clamp(9px,1.32vh,18px));gap:2px;align-items:stretch;min-width:0}

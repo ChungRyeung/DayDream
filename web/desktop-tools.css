@@ -1,0 +1,217 @@
+#dd-commands {
+  width: min(610px, 96vw);
+  max-height: min(740px, 88dvh);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 17px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 24px 95px #0006;
+}
+#dd-commands[open] {
+  display: flex;
+  flex-direction: column;
+}
+#dd-commands::backdrop {
+  background: #080b1077;
+  backdrop-filter: blur(3px);
+}
+#dd-commands header,
+.dd-search,
+.dd-layouts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  flex: none;
+}
+#dd-commands header {
+  justify-content: space-between;
+  padding-bottom: 0;
+}
+#dd-commands h2 {
+  font-weight: 650;
+  font-size: 16px;
+  margin: 0;
+}
+#dd-commands header button,
+#dd-commands kbd,
+[data-daydream-menu] kbd {
+  font: 12px var(--mono);
+  color: var(--secondary);
+}
+.dd-search {
+  padding-bottom: 4px;
+  color: var(--primary);
+}
+.dd-search input {
+  flex: 1;
+  min-width: 0;
+}
+.dd-layouts {
+  gap: 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.dd-layouts button {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.dd-layouts button:last-child {
+  margin-left: auto;
+}
+.dd-mini {
+  width: 24px;
+  height: 16px;
+  display: block;
+  border: 1px solid var(--outline);
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--primary) var(--part, 50%), transparent 0);
+}
+.dd-mini.canvas {
+  --part: 66%;
+}
+.dd-mini.team {
+  --part: 33%;
+}
+#dd-choices {
+  padding: 8px;
+  overflow: auto;
+  scroll-padding: 8px;
+}
+#dd-choices button {
+  border: 0;
+  background: transparent;
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#dd-choices button:hover {
+  background: var(--raised);
+}
+#dd-choices button[aria-selected='true'] {
+  background: color-mix(in srgb, var(--primary) 13%, transparent);
+  color: var(--primary);
+}
+#dd-choices kbd {
+  margin-left: auto;
+}
+#dd-choices p {
+  padding: 10px;
+}
+.dd-handle {
+  display: none;
+  position: fixed;
+  touch-action: none;
+  z-index: 8;
+  background: transparent;
+}
+.dd-handle:hover,
+.dd-handle:focus-visible {
+  background: color-mix(in srgb, var(--primary) 55%, transparent);
+}
+.dd-dense #side .run-link,
+.dd-dense .st-tabs button,
+.dd-dense .desk-tabs button,
+.dd-dense .cv-top-actions button,
+.dd-dense button.tiny {
+  padding: 4px 6px;
+  min-height: 25px;
+}
+.dd-dense #rail button {
+  min-height: 30px;
+  height: 33px;
+}
+.dd-dense .desk-page,
+.dd-dense .bt-body {
+  padding: 10px;
+}
+.dd-dense .part-card > header {
+  padding-block: 4px;
+}
+.dd-split #cv-head [data-daydream-menu] {
+  order: -4;
+}
+.dd-split #cv-head [data-daydream-menu] kbd {
+  display: none;
+}
+@media (min-width: 1024px) {
+  body:not(.dd-pinned) #shell {
+    --list-w: min(var(--dd-board, 256px), 26vw);
+    --pane-w: min(var(--dd-detail, 440px), 38vw);
+  }
+  body:not(.dd-pinned, .cv-open):has(#shell:not([hidden])):has(#studio[hidden]) .dd-board-handle,
+  body:not(.dd-pinned, .cv-open):has(#shell:not([hidden], .no-pane)):has(#studio[hidden]) .dd-detail-handle {
+    display: block;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: col-resize;
+  }
+  .dd-board-handle {
+    left: calc(var(--nav-w) + min(var(--dd-board, 256px), 26vw) - 3px);
+  }
+  .dd-detail-handle {
+    right: calc(min(var(--dd-detail, 440px), 38vw) - 3px);
+  }
+}
+@media (min-width: 841px) {
+  .dd-reversed.dd-split {
+    --dd-other: 0px;
+    --dd-area: calc((100vw - var(--dd-other)) * var(--desk-split, 0.48));
+  }
+  .dd-reversed.dd-split.dd-pinned {
+    --dd-other: var(--desk-width);
+  }
+  .dd-reversed.dd-split #canvas,
+  .dd-reversed.dd-split.dd-details .dd-inspector-handle {
+    left: auto;
+    right: var(--dd-other);
+  }
+  .dd-reversed.dd-split #studio:not([hidden]) {
+    left: 0;
+    right: calc(var(--dd-other) + var(--dd-area));
+    padding-left: 0;
+    padding-right: 8px;
+  }
+  .dd-reversed.dd-split .dd-grip {
+    left: auto;
+    right: 0;
+  }
+  .dd-split.dd-details #canvas > #pane {
+    height: var(--dd-inspector, 39dvh);
+  }
+  .dd-split.dd-details .dd-inspector-handle {
+    display: block;
+    left: 0;
+    bottom: calc(var(--dd-inspector, 39dvh) - 3px);
+    width: var(--dd-canvas, 48%);
+    height: 6px;
+    cursor: row-resize;
+  }
+  .dd-pinned.dd-split.dd-details .dd-inspector-handle {
+    width: calc((100vw - var(--desk-width)) * var(--desk-split, 0.48));
+  }
+}
+@media (max-width: 840px) {
+  .dd-reversed.dd-split #canvas {
+    top: auto;
+    bottom: 0;
+  }
+  .dd-reversed.dd-split #studio:not([hidden]) {
+    top: 0;
+    bottom: var(--dd-canvas, 48%);
+    padding: 0 0 8px;
+  }
+  .dd-reversed.dd-split .dd-grip {
+    top: auto;
+    bottom: 0;
+  }
+}

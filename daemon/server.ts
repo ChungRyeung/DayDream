@@ -41,8 +41,10 @@ import { registerPc, publicPcRequest } from './pc-controls.ts'
 import { registerLiveControl } from './live-control.ts'
 import { registerStudio } from './studio.ts'
 import { registerProjectBoard } from './project-board.ts'
+import { registerProjectWorkspace } from './project-workspace.ts'
 import { registerUsageReport } from './usage-report.ts'
 import { registerUsageConnections } from './usage-connections.ts'
+import { registerUpdates } from './updates.ts'
 import { registerReviewSeries } from './review-series.ts'
 import { registerWorkflowTTY } from './workflow-tty.ts'
 import { steerNative } from './native-session.ts'
@@ -198,7 +200,10 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
     if (req.method !== 'GET' && (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)))
       throw new Problem(403, 'JSON_OBJECT_REQUIRED')
   })
-  if (features.pc) registerOutbox(app, store)
+  if (features.pc) {
+    registerOutbox(app, store)
+    registerUpdates(app)
+  }
   if (features.pc) {
     registerFileOperations(app, engine, key)
     const ownerOnly=(req:FastifyRequest)=>{
@@ -293,6 +298,7 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
   if (features.pc && features.teams) registerLiveControl(app, engine, key)
   if (features.pc && features.teams) {
     registerProjectBoard(app,engine)
+    registerProjectWorkspace(app,engine)
     registerUsageReport(app,engine)
     registerUsageConnections(app)
     registerReviewSeries(app,engine)

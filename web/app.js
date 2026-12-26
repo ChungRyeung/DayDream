@@ -34,8 +34,12 @@ import { mayRerun } from './canvas-reply.js'
 import { installUsageReminders } from './usage-report.js'
 import { usageDashboard } from './usage-dashboard.js'
 import { swarmPanel } from './swarm-panel.js'
+import { desktopTools } from './desktop-tools.js'
+import { showUpdates } from './updates.js'
+import { installLocale } from './locale.js'
 
 const $ = (q) => document.querySelector(q)
+const language=installLocale(document)
 const ticket = location.hash.slice(1)
 const initialView=new URLSearchParams(location.search).get('view')
 if (location.hash || location.search) history.replaceState(null, '', location.pathname)
@@ -86,6 +90,7 @@ const toast = (msg) => {
   timer = setTimeout(() => (notice.textContent = ''), 4000)
 }
 function signedOut() {
+  $('#dd-commands').close()
   usage.close()
   desk.close()
   forgetPending()
@@ -298,7 +303,7 @@ async function jump(id,role){
   if(run.team)studio.showRole(role||s.role)
   else studio.hide()
   desk.sync()
-  if(innerWidth<1250)desk.close()
+  if(innerWidth<1250)desk.closeIfClean()
 }
 function showDetails(tab=1){
   if(!s.run)return
@@ -312,6 +317,8 @@ function showDetails(tab=1){
   }
 }
 const desk=workbench($('#workbench'),{
+  manualStart:body=>request('/runs',body,true),
+  refreshRuns:()=>refresh(true),
   get,post,toast,jump,reveal:()=>editor.center(),
   current:visibleRun,dir:activeDir,runs:()=>s.runs,role:visibleRole,
   available:()=>!!token&&!modal.open&&!busy,
@@ -366,7 +373,7 @@ const desk=workbench($('#workbench'),{
     }
     await editor.action({dataset:{cv:'rerun',id:role}})
   },
-  exchange:()=>{studio.showExchange();if(innerWidth<1250)desk.close()},
+  exchange:()=>{studio.showExchange();if(innerWidth<1250)desk.closeIfClean()},
   details:showDetails,
   focus:()=>{studio.hide();editor.hide();sessionStorage.acCanvas='focus';paint()},
   canvas:()=>editor.summary(),
@@ -387,6 +394,14 @@ const desk=workbench($('#workbench'),{
 })
 const usage=usageDashboard($('#usage-dashboard'),{
   get,post,jump,toast,current:visibleRun,role:visibleRole,dir:activeDir,runs:()=>s.runs,
+  canvas:()=>editor.summary(),
+  async advise(id,signals){
+    const before=editor.summary()
+    if(!before?.graph||before.runId||!before.graph.nodes.some(n=>n.id===id&&n.kind==='Agent'))return
+    editor.chooseNode(id)
+    if(editor.summary()?.graph!==before.graph||editor.selection()!==id)return
+    await editor.action({dataset:{cv:'model-advice'},quotaSignals:signals})
+  },
   available:()=>!!token&&!modal.open&&!busy,
 })
 function hasDraft(){
@@ -1269,6 +1284,7 @@ document.addEventListener('input', (ev) => {
     d.profiles = []
   }
   if (field === 'dir') {
+    desk.guardDraft()
     d.resources = null
     d.project = null
     const previousCheckpoint = d.checkpoint
@@ -1301,6 +1317,7 @@ document.addEventListener('change', (ev) => {
   }
 })
 document.addEventListener('keydown', (ev) => {
+  if($('#dd-commands').open)return
   if(usage.isOpen())return
   if(ev.target.closest?.('#workbench'))return
   if (!$('#studio').hidden) return
@@ -1343,6 +1360,18 @@ async function boot() {
     }
     if (!token) return signedOut()
     features = new Set((await get('/health')).features)
+    desktopTools($('#dd-commands'),{
+      toast,desk,editor,studio,visibleRun,visibleRole,showDetails,features,
+      language,
+      planning:()=>usage.planning(),
+      updates:()=>showUpdates({get,post,dialog,modal,toast,localOnly:()=>!!(
+        editor.summary()?.graph?.localOnly || visibleRun()?.input?.localOnly || (!editor.isOpen()&&!s.run&&s.d.localOnly)
+      )}),
+      available:()=>!!token&&!busy&&!document.querySelector('dialog[open]:not(#dd-commands)'),
+      go:act=>dispatch({dataset:{act}}),
+      focus:()=>{studio.hide();editor.hide();sessionStorage.acCanvas='focus';paint()},
+      get,post,
+    })
     installUsageReminders(toast)
     for (const id of ['canvas', 'personal_bots', 'mobile_remote', 'skill_management'])
       document.documentElement.classList.toggle('without-' + id, !features.has(id))

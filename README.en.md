@@ -4,7 +4,7 @@
 
 <h1 align="center">DayDream</h1>
 
-<p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="CHANGELOG.md#english">What's new in v0.16.0</a></p>
+<p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="CHANGELOG.md#english-overview">What's new in v0.24.0</a></p>
 <p align="center">A Windows workspace for coding with multiple AI agents, from the first plan to the final review.</p>
 <p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/latest">Windows x64 download</a> · <a href="#installation">Installation</a> · <a href="#your-first-workflow">First workflow</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">License</a></p>
 
@@ -14,7 +14,18 @@
 
 Select a node to find its terminal, or select a terminal to jump back to the node. The project panel keeps the team’s decision in view — charge shipping once per order. [Open the full-size screenshot](docs/screenshots/live-split.png)
 
-> **Windows x64 · Personal, non-commercial use only.** Redistribution, hosting for others, organizational use, and commercial use require prior written permission. The app and detailed guides are in Korean. This walkthrough includes the Korean labels. Screenshots use a sample project, simulated terminal responses, and illustrative usage figures.
+> **Windows x64 · Personal, non-commercial use only.** Redistribution, hosting for others, organizational use, and commercial use require prior written permission. The screenshots show v0.16.0 with simulated responses and usage. The download link opens the latest published release, which may differ from this source version.
+
+### Getting started with v0.24.0
+
+Run `.\install-daydream.cmd --check` in the extracted folder for a dependency report. Run `.\install-daydream.cmd` for a per-user installation with Start menu shortcuts or use the existing `.\setup.cmd` in place. The installer needs the prerequisites listed below.
+
+1. Press **Ctrl+K** and search for **English**. Primary controls and common errors are available in English. Some advanced messages and the linked guides remain in Korean. The examples below include Korean labels.
+2. Open **Workspace** with **Alt+1**, select a project, and pin its workflow version. Review role assignments and forecasts with **Alt+6**. Changes to a model assignment apply to the draft.
+3. Open **Team** from the command palette to see the canvas and participating terminals together. Follow handoffs, pin a role or float a terminal inside the app. When adopting a response, inspect the detected JSON candidate before accepting it. Applying changes still requires a separate review.
+4. Save the panel layout in the command palette. Remember the run and role separately in the workspace. Use **Bots** to queue work under a goal and review recurring jobs. On mobile, select **EN** to follow shared roles, reported tokens, checks and approvals.
+
+See the [desktop guide](docs/desktop-24.md), [usage notes](docs/usage-planning.md) and [Windows setup guide](docs/windows-install.md).
 
 | I want to… | Start here |
 |---|---|

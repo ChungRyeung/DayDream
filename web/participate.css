@@ -6,6 +6,8 @@
 }
 .st-participants:not([hidden]) {
   display: flex;
+  position: relative;
+  flex-direction: column;
 }
 .part-grid {
   display: grid;
@@ -195,6 +197,45 @@
 .part-dialog footer {
   justify-content: flex-end;
 }
+.part-layout {
+  display: flex; align-items: center; gap: 5px; min-height: 34px;
+  flex: none; margin-bottom: 4px; padding: 1px 0 4px;
+  overflow-x: auto; overscroll-behavior: contain;
+}
+.part-layout :is(button,select) { flex: none; min-height: 26px; white-space: nowrap; font-size: 11px; padding: 3px 7px; }
+.part-layout select { width: auto; max-width: 110px; }
+.part-layout .part-active {
+  margin-left: auto; color: var(--secondary); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.part-layout [aria-pressed=true] {color:var(--ok); border-color:currentColor}
+.part-layout .part-attention:enabled { color: var(--ask); }
+.part-handoff {flex:none;margin:0 0 6px;padding:5px 8px;border-left:2px solid var(--ok);background:var(--panel);font-size:12px}
+.part-handoff summary {color:var(--secondary);cursor:pointer;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.part-handoff>div {max-height:min(19dvh,140px);overflow:auto}
+.part-handoff article {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:7px 0}
+.part-handoff article code {overflow-wrap:anywhere;color:var(--meta);font-size:11px}
+.part-card.part-pinned {order:-1}
+.part-card.part-pinned .part-heading b::before {content:'◆ '; color:var(--ok);font-size:9px}
+.part-alert .part-heading small {color:var(--ask)}
+.part-grid[data-direction=rows] {grid-template-columns:minmax(0,1fr)}
+.part-grid[data-direction=columns]:not(.part-focus) {
+  grid-template-columns:none;grid-template-rows:minmax(0,1fr);grid-auto-columns:minmax(min(315px,100%),1fr);
+  grid-auto-flow:column;
+}
+.part-card.part-float {
+  position:absolute;z-index:7;min-width:min(280px,100%); width:min(510px,100%); max-width:100%;
+  min-height:min(255px,100% - 45px);height:min(410px,100% - 45px);max-height:calc(100% - 45px);
+  box-shadow:0 12px 30px #0006; border-color:var(--ok);resize:both;
+}
+.part-handle {display:flex;align-items:center; gap:8px; padding:3px 7px; background:var(--panel)}
+.part-handle [data-live-drag] {flex:1; color:var(--secondary); font-size:11px;cursor:move;touch-action:none;user-select:none}
+.part-card .part-actions {max-height:107px;overflow:auto}
+#studio .part-dialog {max-height:92dvh;overflow:auto}
+.part-answer {outline:1px solid var(--line);border-radius:8px;padding:10px;margin:4px 1px 12px;font-size:13px}
+.part-answer p,.part-answer summary,.part-answer pre {overflow-wrap:anywhere; white-space:pre-wrap}
+.part-answer summary {cursor:pointer;color:var(--primary)}
+.part-answer pre {font:12px/1.55 var(--mono);padding:8px;background:var(--field);max-height:220px;overflow:auto}
 @container studio (max-width:740px) {
   .part-grid {
     grid-template-columns: minmax(0, 1fr);

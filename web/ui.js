@@ -313,8 +313,7 @@ export const subflowErrors = {
   INVALID_INPUT:
     '노드·이름·업무 ID 또는 파일 형식을 확인하세요. 업무 ID에는 문자와 숫자, 점, 밑줄, 붙임표를 씁니다.',
 }
-export const errorText = (key) => {
-  const msg = {
+const errorMessages = {
     ...subflowErrors,
     CLAUDE_MODEL_CONFIG_INVALID: 'AC_CLAUDE_MODELS에 Opus·Sonnet·Haiku 전체 모델 ID를 쉼표로 구분해 등록하세요.',
     DIRECT_API_DISABLED: 'PC에서 별도 API 프로필을 먼저 활성화하세요.',
@@ -586,8 +585,78 @@ export const errorText = (key) => {
     FLOW_VERSION_NOT_FOUND: '해당 버전을 찾을 수 없습니다.',
     STALE_FLOW_PLAN: '작업 폴더 또는 실행 설정이 바뀌었습니다. 실행 계획을 다시 검토하세요.',
     OFFLINE: '데몬과 연결되지 않았습니다. PC 연결을 확인하세요.',
-  }[key]
-  return typeof msg === 'string' ? msg + '  ·  ' + key : String(key || '처리 실패')
+}
+const englishErrors = {
+  OFFLINE: 'Daemon disconnected. Check the connection on this PC.',
+  INVALID_INPUT: 'Check the request and required fields.',
+  INVALID_SELECTION: 'Check your selection and try again.',
+  NOT_FOUND: 'The requested item could not be found.',
+  ENOENT: 'File or folder not found.',
+  UNSAFE_PATH: 'Choose an allowed path within this workspace.',
+  SECRET_DETECTED: 'Remove possible credentials and review the content again.',
+  STALE_APPROVAL: 'The final version changed or approval expired. Prepare it again.',
+  STALE_RUN: 'Run status changed. Refresh before continuing.',
+  BASE_CHANGED: 'The original files changed. Review the new baseline.',
+  PLAN_CHANGED: 'The plan changed. Review the latest version.',
+  STALE_FLOW_PLAN: 'The workspace or run settings changed. Review the run plan again.',
+  FLOW_NOT_FOUND: 'Saved workflow not found.',
+  FLOW_VERSION_NOT_FOUND: 'Saved workflow version not found.',
+  GIT_REQUIRED: 'Choose a workspace inside a Git repository.',
+  ORIGIN_REVIEW_REQUIRED: 'Pending Git changes require review in the desktop workspace panel.',
+  APPLY_POLICY_INVALID: 'Unable to read the PC policy. Original files were left unchanged.',
+  APPLY_POLICY_LIMIT: 'Too many paths for this PC policy. Reduce the change set and prepare again.',
+  APPLY_POLICY_SUFFIX: 'Exclude protected files and prepare the changes again.',
+  BUDGET_EXHAUSTED: 'Call limit reached or remaining calls reserved for required reviews.',
+  COST_PLAN_CHANGED: 'A model or role changed. Review the cost plan.',
+  COST_PLAN_EXHAUSTED: 'The estimated remaining budget cannot cover this call. Check the cost plan.',
+  MODEL_REQUIRED: 'Select a model for this role.',
+  UNSUPPORTED_MODEL: 'Choose a model supported by this connection.',
+  UNSUPPORTED_EFFORT: 'Check the reasoning levels supported by this model.',
+  UNSUPPORTED_OUTPUT_LIMIT: 'Local model output must be between 256 and 4,096 tokens.',
+  LOCAL_ONLY: 'Check local-only settings. Local-only workflows cannot use external events.',
+  LOCAL_INFERENCE_REQUIRED: 'Bots, automation and remote runs require local models for every role.',
+  LOCAL_ONLY_REQUIRED: 'Choose a verified local model for this task.',
+  LOCAL_SERVER_OFFLINE: 'Check that the local model server is running.',
+  LOCAL_NO_MODELS: 'No local models were found.',
+  LOCAL_CONTEXT_LIMIT: 'The input exceeds the local context limit.',
+  DIRECT_API_DISABLED: 'Enable a separate API profile on the PC first.',
+  DIRECT_KEY_REQUIRED: 'Set up credentials for the separate API profile.',
+  DIRECT_KEY_REFERENCE_REQUIRED: 'Select a key alias in Connections.',
+  DIRECT_MODEL_MISMATCH: 'The returned model did not match. Check provider usage before retrying.',
+  DIRECT_RESULT_UNKNOWN: 'Result unknown. Check provider usage before retrying.',
+  CODEX_CHATGPT_LOGIN_REQUIRED: 'Sign in to Codex using ChatGPT on this PC.',
+  CODEX_NOT_FOUND: 'Codex CLI was not found on this PC.',
+  CLAUDE_NOT_FOUND: 'Claude Code was not found on this PC.',
+  CLAUDE_LOGIN_REQUIRED: 'Sign in to Claude Code on this PC.',
+  CLAUDE_PRODUCT_SCOPE: 'Subscription Claude Code cannot work on DayDream itself. Choose a local model.',
+  CLAUDE_AUTH_CONFLICT: 'Check for conflicting Claude Code account and environment credentials.',
+  CLAUDE_SUBSCRIPTION_UNCONFIRMED: 'Check the sign-in method and subscription access in Claude Code.',
+  CLAUDE_BILLING_RESTRICTED: 'Check Claude Code usage and billing. Payment methods will not change automatically.',
+  CLAUDE_RATE_LIMIT: 'Claude Code usage limit reached. Check the next reset time.',
+  GEMINI_NOT_FOUND: 'Gemini CLI was not found on this PC.',
+  GEMINI_LOGIN_REQUIRED: 'Check access to an existing organization Code Assist account.',
+  GEMINI_CONSUMER_SUNSET: 'Personal Google accounts are unsupported. Use the three-provider workflow.',
+  GEMINI_INELIGIBLE: 'Check the organization Code Assist license and Google Cloud project permissions.',
+  GEMINI_PROJECT_REQUIRED: 'Check Google Cloud project settings and permissions for Code Assist.',
+  STALE_TURN: 'The active turn changed. Check the current role before sending instructions.',
+  STEER_UNKNOWN: 'Delivery is uncertain. Check the current turn before resending.',
+  CONTEXT_LIMIT: 'Reduce the context size and try again.',
+  MEMORY_CHANGED: 'Project memory changed. Review the latest contents.',
+  REVIEW_CHANGES_REQUESTED: 'The reviewer requested changes. Review the feedback before continuing.',
+  TEST_REQUIRED: 'Select tests before continuing.',
+  PRECHECK_FAILED: 'Preflight checks failed. Review the test results.',
+  PAIR_EXPIRED: 'Pairing request expired. Start again on the PC.',
+}
+
+export const errorText = (key, language = globalThis.document?.documentElement?.lang) => {
+  const en = language === 'en'
+  if (typeof key !== 'string' || !Object.hasOwn(errorMessages, key)) {
+    return String(key || (en ? 'Request failed' : '처리 실패'))
+  }
+  const message = en
+    ? englishErrors[key] ?? 'Request failed. ' + key.replaceAll('_', ' ').toLowerCase()
+    : errorMessages[key]
+  return message + '  ·  ' + key
 }
 
 // Static notices: model IDs and provider messages are never interpolated into HTML.

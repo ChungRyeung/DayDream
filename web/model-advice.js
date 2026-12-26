@@ -52,7 +52,7 @@ function compareMetric(a,b){
 // Pure ranking over the last explicit connection inventory. A recommendation
 // never probes a provider, retries a request or grants permission to send.
 export function rankModels({profiles,role,current,others,allowed,localOnly,resourceBound,fileCount,goal,
-  runs,dir,costPlan,nodeId,priority='balanced'}){
+  runs,dir,costPlan,nodeId,signals=[],priority='balanced'}){
   const rows=[]
   const usage=recentStats(runs,dir,role)
   const own=costPlan?.rates.find(r=>r.id===nodeId&&r.provider===current.provider&&r.model===current.model)
@@ -62,10 +62,16 @@ export function rankModels({profiles,role,current,others,allowed,localOnly,resou
   const competing=role==='A'||role==='B'
   const inputFloor=new TextEncoder().encode(goal||'').length+512
   const heavy=fileCount>5||inputFloor>2048
+  const now=Date.now()
+  const valid=signals.filter(s=>s.pressure&&s.reset>now&&s.observed<=now&&now-s.observed<=3600000)
+  const reroute=valid.some(s=>s.provider===current.provider)
+  const alerts=new Set(valid.map(s=>s.provider))
   for (const p of profiles) {
     const provider=p.provider
     const onPC=local(provider)
     if(!candidates.has(provider)||!allowed.includes(provider)||!p.available)continue
+    if(valid.some(s=>s.provider===provider&&s.reached))continue
+    if(priority==='local'&&!onPC)continue
     if(resourceBound&&provider!==current.provider)continue
     if(localOnly&&(!onPC||!p.localOnlyVerified))continue
     if(current.outputTokens&&!onPC)continue
@@ -83,6 +89,13 @@ export function rankModels({profiles,role,current,others,allowed,localOnly,resou
       const replied=history?.model===model && history.version===p.version && history.auth===p.auth
       let score=0
       const reasons=[]
+      if(alerts.has(provider)){
+        score-=30
+        reasons.push('같은 계정 한도 소진 주의 · 진행률에서 확인')
+      }else if(reroute){
+        score+=onPC?12:4
+        reasons.push(onPC?'한도가 부족한 연결 대신 PC 실행':'다른 제공자의 한도와 권한을 확인하세요')
+      }
       if(replied){
         score+=6
         reasons.push('이 설치 버전에서 응답 기록 있음 · '+clock(history.at))
@@ -138,7 +151,10 @@ export function rankModels({profiles,role,current,others,allowed,localOnly,resou
       }
       const configured=costPlan?.rates.filter(r=>r.provider===provider&&r.model===model)
       let estimate
-      if(own&&configured?.length&&configured.every(r=>r.inputRate===configured[0].inputRate&&r.outputRate===configured[0].outputRate)){
+      if(own&&onPC){
+        estimate=0
+        reasons.push('같은 토큰 기준 외부 호출 비용 차이 최대 $'+(forecast(own)/1e9).toFixed(6)+' · PC 운영비 제외')
+      }else if(own&&configured?.length&&configured.every(r=>r.inputRate===configured[0].inputRate&&r.outputRate===configured[0].outputRate)){
         estimate=forecast({...configured[0],input:own.input,output:own.output})
         const original=forecast(own)
         reasons.push('같은 토큰 예상액 $'+(estimate/1e9).toFixed(6)+' · 현재 $'+(original/1e9).toFixed(6))
@@ -155,7 +171,7 @@ export function rankModels({profiles,role,current,others,allowed,localOnly,resou
   return rows.sort((a,b)=>compareMetric(a.metric,b.metric)||b.score-a.score).filter(r=>{
     const count=counts.get(r.provider)||0
     counts.set(r.provider,count+1)
-    return count<2
+    return priority==='local'||count<2
   })
 }
 
@@ -169,6 +185,8 @@ export function adviseModel({dialog,modal},options,apply){
     ? `<p class="${calls>maxCalls?'ask':'note'}">예정 ${calls}회 · 한도 ${maxCalls}회 · ${calls>maxCalls?'호출 수를 줄이거나 한도를 조정하세요.':'추천을 반영해도 호출 횟수는 유지됩니다.'}</p>`
     :''
   const intro=`<p>현재 ${e(providers[current.provider])} · ${e(current.model||'기본값')}</p>
+  ${options.signals?.some(q=>q.pressure&&q.provider===current.provider&&q.reset>Date.now())?
+    '<p class="ask">사용량이 90% 이상이거나 현재 속도에서 초기화 전 소진이 예상됩니다. 대체 배정은 이 초안에만 반영합니다. 현재 실행을 중단하거나 재시도하지 않습니다.</p>':''}
   <p class="note">최근 연결 목록과 PC에 표시된 최근 실행 최대 100건에서 같은 프로젝트·역할의 완료 건수, 소요 시간과 보고된 사용량을 비교합니다. 대기 시간도 소요 시간에 포함될 수 있습니다. 완료 비율은 코드 품질을 평가하지 않습니다. 별도 과금 API는 추천에서 제외됩니다.</p>
   ${usage}
   ${localOnly?'<p class="note">로컬 전용으로 확인된 모델만 표시합니다.</p>':''}
@@ -182,6 +200,7 @@ export function adviseModel({dialog,modal},options,apply){
     <option value="completion">기록된 완료 비율 높은 순</option>
     <option value="time">기록된 평균 소요 시간 짧은 순</option>
     <option value="load">진행 중인 제공자 작업 적은 순</option>
+    <option value="local">로컬 대안만 비교</option>
     <option value="usage">기록된 누적 토큰 적은 순</option>
     ${options.costPlan?'<option value="cost">직접 입력한 요율로 예상액 낮은 순</option>':''}
     </select></label>
@@ -196,6 +215,6 @@ export function adviseModel({dialog,modal},options,apply){
   })
   modal.querySelector('#advice-priority').onchange=event=>{
     rows=rankModels({...options,priority:event.target.value})
-    modal.querySelector('#advice-results').innerHTML=choices()+providerNotices(rows)
+    modal.querySelector('#advice-results').innerHTML=rows.length?choices()+providerNotices(rows):'<p>요구 조건을 유지할 로컬 대안이 없습니다.</p>'
   }
 }

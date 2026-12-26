@@ -2,8 +2,9 @@ import {e,icon,roleName,opt,clock} from './ui.js'
 import {flatten,modelId,keyOf,scoped,providerName,metrics,range,within,dayKey,daysEnding,groupBy,HOUR} from './usage-math.js'
 import {accountCards,section,summary} from './usage-views.js'
 import {bindPace} from './usage-pace.js'
+import {planningView,quotaSignals} from './usage-planning.js'
 
-const tabs={pace:'진행률 %',timeline:'타임라인 · 간트',matrix:'토큰 매트릭스',heat:'35일 히트맵',telemetry:'텔레메트리'}
+const tabs={pace:'진행률 %',timeline:'타임라인 · 간트',matrix:'토큰 매트릭스',heat:'35일 히트맵',telemetry:'텔레메트리',planning:'분석 · 배정'}
 const periods={3:'3시간',24:'24시간',168:'7일',840:'35일',custom:'직접 지정'}
 const readers=['codex','claude','ollama']
 const single=(k,v,id)=>opt(k,v,id)
@@ -62,6 +63,7 @@ export function usageDashboard(root,ctx){
   function close(){
     request++;clearInterval(timer);unmount?.();unmount=null
     loading=false;rows=[];report=undefined
+    if(s){s.observations=[];s.connections=undefined}
     if(root.open)root.close()
     root.replaceChildren()
     if(opener?.isConnected)opener.focus({preventScroll:true})
@@ -82,11 +84,12 @@ export function usageDashboard(root,ctx){
   function open(button){
     if(root.open||!ctx.available())return
     opener=button
-    s={asOf:Date.now(),tab:'pace',sort:'tokens',up:false,unused:false,expand:true,fold:new Set()}
+    s={asOf:Date.now(),tab:'pace',sort:'tokens',up:false,unused:false,expand:true,fold:new Set(),observations:[]}
     reset()
     if(button.dataset.usageDashboard==='role'&&ctx.current()){
       s.scope='project';s.role=ctx.role()||'';s.tab='telemetry'
     }
+    if(button.dataset.usageDashboard==='planning')s.tab='planning'
     error=''
     shell()
     root.showModal()
@@ -111,7 +114,14 @@ export function usageDashboard(root,ctx){
       catch{entry={status:'unavailable',at:Date.now()}}
       if(!root.open||s!==session)return
       s.connections[provider]={provider,...entry}
-      if(report&&s.tab==='pace')draw()
+      // Keep only numeric windows for this dialog, never provider identities,
+      // tokens or account metadata. Closing the dashboard erases the samples.
+      if(entry.status==='connected'&&entry.limits?.length&&
+        !s.observations.some(r=>r.provider===provider&&r.at===entry.at)){
+        s.observations.push({provider,at:entry.at,limits:entry.limits})
+        if(s.observations.length>128)s.observations.shift()
+      }
+      if(report&&['pace','planning'].includes(s.tab))draw()
     }))
     if(root.open&&s===session){s.checking=false;status()}
   }
@@ -163,7 +173,9 @@ export function usageDashboard(root,ctx){
     const empty=`<div class="ud-empty">${icon('usage',25)}<b>${blank||(!rows.length?'이 PC에 기록된 호출이 없습니다.':'선택한 범위에 호출이 없습니다.')}</b>
       ${blank?'':rows.length?'<button data-ud-reset>필터 초기화</button>':'캔버스에서 워크플로우를 실행하면 보고된 사용량이 이곳에 모입니다.'}</div>`
     const topCards=s.tab==='pace'?accountCards(rows,s):''
-    body.innerHTML=blank?empty:topCards+summary(summaryRows)+(noData&&s.tab!=='pace'?empty:'')+
+    body.innerHTML=blank?empty:s.tab==='planning'?
+      summary(summaryRows)+planningView(filtered,selected,s,ctx,quotaSignals([...rows,...s.observations],s.connections,s.asOf)):
+      topCards+summary(summaryRows)+(noData&&s.tab!=='pace'?empty:'')+
       (noData&&!['pace','heat'].includes(s.tab)?'':section(selected,s,span))
     if(s.tab==='pace')unmount=bindPace(body)
     if(!top)root.querySelectorAll('.ud-scroll').forEach((el,i)=>{if(index[i])el.scrollTo(index[i][1],index[i][0])})
@@ -238,7 +250,14 @@ export function usageDashboard(root,ctx){
       return
     }
     if(!report||!root.open)return
-    if(d.udTab){
+    if(d.udAdvice){
+      const snapshot=ctx.canvas?.()
+      if(!snapshot?.graph||snapshot.runId||!ctx.advise)return
+      const signals=quotaSignals([...rows,...s.observations],s.connections,s.asOf)
+      close()
+      void ctx.advise(d.udAdvice,signals).catch(e=>ctx.toast(e?.message||'모델 추천을 열 수 없습니다.'))
+      return
+    }else if(d.udTab){
       if(s.tab===d.udTab)return
       s.tab=d.udTab;s.slice=null
       if(s.tab==='pace'&&!s.connections)void accounts()
@@ -289,5 +308,5 @@ export function usageDashboard(root,ctx){
     }else return
     filterChange()
   })
-  return {close,isOpen:()=>root.open}
+  return {close,isOpen:()=>root.open,planning:()=>open({dataset:{usageDashboard:'planning'},focus:()=>document.querySelector('[data-daydream-menu]')?.focus()})}
 }

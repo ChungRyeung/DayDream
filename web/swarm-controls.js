@@ -1,6 +1,7 @@
 import {analyze,maybeSecret,workspaceCode,workspaceTests} from './graph.js'
 import {rolesKO,find,isLocal,ofKind} from './canvas-model.js'
 import {e,providers,opt} from './ui.js'
+import {swarmConflicts} from './swarm-health.js'
 
 export function children(g,id){
   return g.edges.filter(x=>x.from===id+'.plan'&&x.to.endsWith('.plan'))
@@ -16,9 +17,12 @@ export function swarmControls(g,n){
   const source=g.edges.find(x=>x.to===n.id+'.plan')?.from.split('.')[0]
   const plans=g.nodes.filter(a=>a.id!==n.id&&a.kind==='Agent'&&a.config.role==='plan'&&!a.config.research)
   const lead=c.role==='plan'
+  const overlap=swarmConflicts(g).get(n.id)
   if(!lead&&!plans.length)return ''
   return `<section class="dd-swarm-edit">
     <b>${lead?'오케스트레이션':'스웜 배정'}</b>
+    ${overlap?`<small class="ask">같은 파일 ${overlap}개를 여러 역할에 지정했습니다. 병렬 변경이 겹치는지 확인하세요.</small>`:''}
+    ${lead?action('roster','팀 구성 저장 · 불러오기'):''}
     ${plans.length?`<label>상위 계획<select data-cvf="swarmParent">
       ${opt('','작업 요청에서 직접 시작',source||'')}${plans.map(p=>opt(p.id,name(p),source)).join('')}</select></label>
       <small>상위 계획을 선택하면 해당 역할이 개별 업무를 배정합니다.</small>`:''}

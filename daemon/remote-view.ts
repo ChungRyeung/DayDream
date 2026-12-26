@@ -188,6 +188,36 @@ function waitingForHuman(r: Run) {
   )
 }
 import {quietReport} from './bot-state.ts'
+// Only expose counts attached to this shared run. Never query the account,
+// terminal, global usage ledger or prior runs, even when an attempt is reused.
+function roleTokens(role: { usage?: unknown; provider?: string; sourceAttempt?: string }) {
+  if (role.sourceAttempt || !role.usage || typeof role.usage !== 'object') return
+  const u = role.usage as Record<string, unknown>
+  const counts = [u.input_tokens, u.output_tokens]
+  if ((role.provider === 'claude' || role.provider === 'anthropic-api') && u.cacheBasis !== 'input-detail')
+    counts.push(u.cached_input_tokens ?? 0, u.cache_write_tokens ?? 0)
+  let sum = 0
+  for (const value of counts) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return
+    sum += value
+  }
+  if (Number.isSafeInteger(sum)) return sum
+}
+export function sharedUsage(r: Run) {
+  const roles = Object.values(r.team?.roles ?? {})
+  const active = roles.length ? roles.filter(t => !t.sourceAttempt && t.state !== 'skipped')
+    : [{ usage: r.usage, provider: r.route?.provider }]
+  const known = active.map(roleTokens).filter((n): n is number => n !== undefined)
+  const sum = known.reduce((a, b) => a + b, 0)
+  return { count: active.length, known: known.length,
+    tokens: known.length && Number.isSafeInteger(sum) ? sum : undefined }
+}
+function teamParents(r: Run, id: string) {
+  const visible = new Set(Object.values(r.team?.roles ?? {}).map(t => t.id))
+  return [...new Set((r.input.graph?.edges ?? []).filter(edge =>
+    edge.to === id + '.plan' && edge.from.endsWith('.plan'))
+    .map(edge => edge.from.slice(0, -5)).filter(from => visible.has(from) && from !== id))]
+}
 export function summary(scope: RemoteScope, device: string, epoch: string, r: Run) {
   const { allowedActions } = controls(scope, r)
   const generation = r.review?.generation ?? r.generation ?? 0
@@ -210,6 +240,7 @@ export function summary(scope: RemoteScope, device: string, epoch: string, r: Ru
     id: r.id,
     cursor,
     title: label(r.input.goal).slice(0, 160),
+    usage: sharedUsage(r),
     quiet:quietReport(r),
     project: label(basename(r.input.dir)),
     createdAt: r.createdAt,
@@ -350,6 +381,9 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
     winner: r.team?.winner,
     roles: Object.values(r.team?.roles ?? {}).map((t) => ({
       id: t.id,
+      parents: teamParents(r, t.id),
+      reused: !!t.sourceAttempt,
+      tokens: roleTokens(t),
       retryable: base.allowedActions.includes('retry') && retryable(r, t.id),
       attemptId: t.attemptId,
       state: t.state,
