@@ -1,6 +1,6 @@
 # DayDream 변경 기록
 
-## 배포 전 · v1.0.0 안정화 작업
+## 1.0.0 · 캔버스와 참여 CLI, 변경 검토와 복구
 
 [한영 변경 안내와 알려진 제약](docs/release-candidate.md) · [출시 준비표](docs/v1-readiness.md)
 
@@ -22,21 +22,28 @@
 - 승인 대기 중 다른 기기의 처리, 공유 철회 후 재공개, 스킬·자료 회수 뒤 이전 분기와 예약 지시를 구분합니다.
 - 파일 교체와 복원 근거를 보완하고 PC·TUI·휴대폰에 변경 묶음 선택과 부분 Undo를 연결했습니다.
 - 응답함에서 연결된 질문을 열고 담당자별 변경·시간·사용량을 볼 수 있습니다. 캔버스에서 영역 선택, 내부 배선 복제, 묶음 이동과 키보드 메뉴를 지원합니다.
-- [우선순위별 근거와 제한](docs/design-gap-review.md)에 아직 실기 판정이 필요한 범위를 구분했습니다. 현재 변경은 실행 전입니다.
+- [우선순위별 근거와 제한](docs/design-gap-review.md)에 아직 실기 판정이 필요한 범위를 구분했습니다. 실기 인수 시험은 별도로 기록합니다.
 
-### 이전 출시 준비 작업
+### 설치와 작업 환경
 
 - 실행 직전에 제공자별 참여 역할과 연결 입력을 선택·확인할 수 있습니다. 대괄호 키로 역할을 탐색하고 F6으로 노드와 CLI 카드를 오갑니다.
 - 설치본 선택·직전 버전 바로 가기 복귀, 드라이브별 필요 공간 확인, 휴대폰의 미확인 접수 내역, 터미널별 출력 처리 제한을 추가했습니다.
 - 사용량 출처와 관측 시점, 개별 한도 조회, 검사기 설정, 자동화 일괄 중지와 재개 범위를 표시합니다.
-- 기존 결함 보고서 4개를 동등한 조건으로 비교하는 도구와 파일 목록을 포함한 후보 패키지 생성 옵션을 추가했습니다. 이번 변경은 실기·회귀 시험 전입니다.
+- 기존 결함 보고서 4개를 동등한 조건으로 비교하는 도구와 파일 목록을 포함한 후보 패키지 생성 옵션을 추가했습니다.
 
 - 적용·복구·Undo 중 백업이 바뀌면 쓰기를 멈추고, 중단 전후의 요청 결과를 각각 보존합니다.
 - 자동 실행에서 인계한 CLI의 화면 복원과 입력 순서를 맞추고 여러 터미널의 갱신 지연을 줄였습니다.
 - PC 실행 기록은 변경분을 받아 갱신하고 연결 복구 시 목록을 동기화합니다. PC와 모바일에서 결정 기한을 확인하고, 휴대폰으로 복귀할 때 기기 권한을 다시 확인합니다.
 - Windows에서 설치 구성 파일 누락을 검사하고 사용자가 변경했거나 추가한 파일이 있는 버전의 자동 제거를 중단합니다.
 
-**Unreleased** · Safer backup checks and per-request recovery results, CLI replay before response adoption, incremental PC history, expiring decisions, fresh mobile device checks and Windows installation safeguards. See [release readiness](docs/v1-readiness.md#english-summary).
+### v1.0.0 in English
+
+- Compare selected nodes and follow a single attempt across the canvas, participating CLI and usage history. Inspect earlier attempts in read-only mode.
+- Keep the original approval open for comparison or replace it with a partial rerun. Local retries retain tool limits. Shared instructions require matching recipients and permissions.
+- Review and undo selected groups of changes from the desktop, terminal or phone. Preview the roles and data before retrying on mobile. Other devices see expired or completed decisions.
+- Separate calls by purpose, retry and follow-up. Check available storage before writes and recover interrupted work. Switch between compatible Windows installations.
+
+Read the [English release notes](docs/release-candidate.md#english) and [outstanding acceptance checks](docs/v1-readiness.md#english-summary).
 
 ## 0.24.0 · 통합 작업 화면과 프로젝트 관리
 

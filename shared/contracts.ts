@@ -2,7 +2,7 @@ import type { Graph, AgentKind } from '../web/graph.js'
 import { z } from 'zod'
 import {validCostPlan,type CostPlan} from '../web/cost-policy.js'
 
-export const version = '0.24.0'
+export const version = '1.0.0'
 export const host = '127.0.0.1'
 // A separate PC-only preview can coexist with a working older daemon.
 export const port = process.env.AC_HOME && process.env.AC_STUDIO_PREVIEW === '1' ? 8768 : 8765

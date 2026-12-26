@@ -1,10 +1,10 @@
-# DayDream · v1.0.0 출시 설명 초안
+# DayDream · v1.0.0 릴리스 노트 · Release notes
 
-**개발본 · 정식 출시 보류**　기준 배포본은 v0.24.0입니다. 아래는 개발한 기능과 사용 범위입니다. 이 문서로 후보 빌드의 인수 시험을 대신할 수 없습니다.
+[Windows x64 다운로드](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0) · [English](#english) · [v0.24.0 → v1.0.0](https://github.com/ChungRyeung/DayDream/compare/v0.24.0...v1.0.0)
 
 ## 한국어
 
-[설계서 대조와 지원 범위](design-gap-review.md)에서 이번 개발본의 우선순위와 단축키를 확인할 수 있습니다. PC와 터미널, 휴대폰에서 팀 후보의 변경 묶음을 검토하고 복원 범위를 선택할 수 있습니다. 다른 기기가 처리한 요청은 다시 열어야 합니다. 자료 회수는 관련 분기와 예약 지시에도 적용됩니다.
+[설계서 대조와 지원 범위](design-gap-review.md)에서 v1.0.0의 주요 변경 사항과 단축키를 확인할 수 있습니다. PC와 터미널, 휴대폰에서 팀 후보의 변경 묶음을 검토하고 복원 범위를 선택할 수 있습니다. 다른 기기가 처리한 요청은 다시 열어야 합니다. 자료 회수는 관련 분기와 예약 지시에도 적용됩니다.
 
 검사와 자료 전달을 허용하기 전에 수신 역할과 회차를 확인하세요. 워크플로우의 유료 API 노드는 PC 앱에서만 승인합니다. 파일 쓰기 중단을 요청하면 진행 중인 작업의 결과를 확인하고 필요할 때 복구를 안내합니다. 이전이 중단된 경우에는 개별 파일과 묶음을 순서대로 복구합니다.
 
@@ -41,7 +41,7 @@
 
 ## English
 
-**Draft for the next Windows release.** The current baseline is v0.24.0. The changes described here are pending acceptance. No stable v1.0.0 build is announced by this document.
+**DayDream v1.0.0 for Windows x64** builds on v0.24.0. The ZIP contains source files and setup scripts. Extract it to a new NTFS folder, run `.\install-daydream.cmd --check`, then run `.\install-daydream.cmd`. Real-device, provider and recovery acceptance checks remain open.
 
 Review the recipients and their attempts before authorizing a check or transfer. Only the desktop app can approve a paid API node in a workflow. A safe stop waits for the current file operation to settle. Interrupted migrations can resume recovery with individual files first, followed by their groups.
 
@@ -65,6 +65,6 @@ Inspect an attempt across all six tabs or compare multiple nodes in a draft. Usa
 
 ### Installation and limitations
 
-Use the [Windows guide](windows-install.md) for prerequisites and per-user installation. The version switcher and rollback command change the Start menu selection. They do not downgrade the database or restore project files. Keep the previous installation and profile until recovery is complete. Candidate ZIPs have separate filenames but retain the source package version.
+Use the [Windows guide](windows-install.md) for prerequisites and per-user installation. The version switcher and rollback command change the Start menu selection. They do not downgrade the database or restore project files. Keep the previous installation and profile until recovery is complete. The v0.24.0 installer did not record file hashes. If an existing profile cannot be read safely, the version switcher keeps the current selection.
 
 Use your own supported CLI logins and locally installed models. Scheduled jobs, personal bots and new phone requests remain subject to local inference restrictions. Optional paid APIs require separate setup and consent. Availability depends on provider access, model support and local configuration. See [release readiness](v1-readiness.md#english-summary) and the [personal, non-commercial license](../LICENSE).

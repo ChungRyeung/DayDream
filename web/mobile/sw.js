@@ -1,7 +1,7 @@
 // No application data, device tokens or pending actions live in the service worker.
 const prefix = 'daydream-mobile-'
 const legacyPrefix = 'agent-canvas-mobile-'
-const cacheName = prefix + '0.24.0-mobile-6'
+const cacheName = prefix + '1.0.0-mobile-6'
 const shell = [
   '/',
   '/boot.js',

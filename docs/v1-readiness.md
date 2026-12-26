@@ -1,18 +1,18 @@
-# DayDream v1.0.0 출시 준비
+# DayDream v1.0.0 지원 범위와 인수 현황
 
-기준은 [v0.24.0](https://github.com/ChungRyeung/DayDream/releases/tag/v0.24.0)과 개인용 통합 설계서 v2.4 11~12절입니다. 아래 수정은 **출시 전 개발본**에 있습니다. 기존 ZIP에는 적용되지 않습니다. 현재 판정은 **정식 출시 보류**입니다.
+기준은 [v0.24.0](https://github.com/ChungRyeung/DayDream/releases/tag/v0.24.0)과 개인용 통합 설계서 v2.4 11~12절입니다. 아래 변경은 [v1.0.0 정식 배포본](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0)에 포함됩니다. Windows ZIP 발행과 실기 인수 판정을 별도로 기록합니다.
 
 [배포 안내](release.md) · [기능별 제약](v2.4-gaps.md) · [검사와 비교](validation.md) · [English summary](#english-summary)
 
 ## v2.4 재대조 결과
 
-[설계 대조와 남은 범위](design-gap-review.md)에 이번 수정의 근거, 개발 우선순위와 사용 순서를 정리했습니다. 승인·복원, 자료와 원격 권한 회수, 변경 묶음, 응답함, 캔버스와 터미널 연결을 보완했습니다. 이번 소스에는 새 시험 결과가 없습니다. 아래 1~9번은 이전 작업 기록입니다.
+[설계 대조와 남은 범위](design-gap-review.md)에 이번 수정의 근거, 개발 우선순위와 사용 순서를 정리했습니다. 승인·복원, 자료와 원격 권한 회수, 변경 묶음, 응답함, 캔버스와 터미널 연결을 보완했습니다. 이번 소스에는 새 실기 인수 결과가 없습니다. 아래 1~9번은 이전 작업 기록입니다.
 
 ## 1~9번 후속 개발 현황
 
-**이번 변경은 실행·검증 전입니다.** 아래 표는 구현 범위와 이후 필요한 근거를 구분합니다. 이 문서 아래의 수치와 과거 시험 결과는 이전 작업 시점의 기록입니다. [한영 출시 설명 초안](release-candidate.md)에서 실제 사용 순서와 지원 제약을 볼 수 있습니다.
+**실제 기기와 제공자 계정이 필요한 인수 시험은 미판정입니다.** 아래 표는 구현 범위와 이후 필요한 근거를 구분합니다. 이 문서 아래의 수치와 과거 시험 결과는 이전 작업 시점의 기록입니다. [한영 릴리스 노트](release-candidate.md)에서 실제 사용 순서와 지원 제약을 볼 수 있습니다.
 
-| 순서 | 이번 개발본에 반영한 내용 | 실기 또는 최종 판정에 필요한 것 |
+| 순서 | v1.0.0에 반영한 내용 | 실기 또는 최종 판정에 필요한 것 |
 |---|---|---|
 | 1 · 혼합 협업 | [실행 전 역할 선택](live-17.md)에서 제공자별 일괄 선택, 연결된 입력 포트, 직접 참여·턴 개입·대화 저장 충돌 표시를 추가했습니다. PC 직접 참여를 선택한 채 휴대폰 공유로 넘어가지 않습니다. | 본인 계정에서 허용된 Codex·Claude Code와 Ollama로 전환·인계·응답 채택·필수 리뷰·Undo 확인 |
 | 2 · 설치본 전환 | [Windows](windows-install.md)에서 설치 목록, 선택용 바로 가기, 직전 선택 복귀와 선택 해제를 지원합니다. DB 이전은 별개입니다. | 별도 사용자 환경에서 설치·이전·중단·복귀·제거, 복구 권리와 자료 보존 확인 |
@@ -99,9 +99,9 @@ node tools/stability.mjs --runs=1000 --cycles=13091 --interval=2200
 
 ## English summary
 
-The [bilingual release draft](release-candidate.md#english) describes the latest changes, including group selection of CLI roles, Windows version switching, device-specific pending requests, disk-space checks, bounded terminal output, usage reporting, accessible role navigation, offline report comparison and automation controls. **This development pass has not been tested or packaged.** Results below refer to the earlier baseline.
+The [bilingual release notes](release-candidate.md#english) describes the latest changes, including group selection of CLI roles, Windows version switching, device-specific pending requests, disk-space checks, bounded terminal output, usage reporting, accessible role navigation, offline report comparison and automation controls. The Windows package is available. The measurements below refer to an earlier build.
 
-The working tree after v0.24.0 includes backup integrity checks, durable recovery outcomes, safer terminal handoffs, incremental history updates, expiring PC and phone actions, and Windows removal safeguards. The published ZIP is unchanged. **v1.0.0 is pending.**
+DayDream v1.0.0 includes backup integrity checks, durable recovery outcomes, safer terminal handoffs, incremental history updates, expiring PC and phone actions, and Windows removal safeguards. Separate acceptance checks are still open for hardware, provider accounts and recovery scenarios.
 
 Local Gemma 4 completed the isolated workflow through approval and Undo. A separate Chrome run switched an automatic step to a live CLI, rejoined after reload and restored both original files. The 10,000-cycle snapshot workload matched all 500 full-list comparisons. It measures the PC history endpoint and client merge in process.
 

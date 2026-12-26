@@ -4,7 +4,7 @@
 
 <h1 align="center">DayDream</h1>
 
-<p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="CHANGELOG.md#english-overview">What's new in v0.24.0</a></p>
+<p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="docs/release-candidate.md#english">What's new in v1.0.0</a></p>
 <p align="center">A Windows workspace for coding with multiple AI agents, from the first plan to the final review.</p>
 <p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/latest">Windows x64 download</a> · <a href="#installation">Installation</a> · <a href="#your-first-workflow">First workflow</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">License</a></p>
 
@@ -16,7 +16,9 @@ Select a node to find its terminal, or select a terminal to jump back to the nod
 
 > **Windows x64 · Personal, non-commercial use only.** Redistribution, hosting for others, organizational use, and commercial use require prior written permission. The screenshots show v0.16.0 with simulated responses and usage. The download link opens the latest published release, which may differ from this source version.
 
-### Getting started with v0.24.0
+### Getting started with v1.0.0
+
+Compare settings across selected nodes and open the matching CLI attempt from a usage record. When rerunning a workflow that is awaiting approval, choose whether to keep the original review open.
 
 Run `.\install-daydream.cmd --check` in the extracted folder for a dependency report. Run `.\install-daydream.cmd` for a per-user installation with Start menu shortcuts or use the existing `.\setup.cmd` in place. The installer needs the prerequisites listed below.
 
@@ -27,7 +29,7 @@ Run `.\install-daydream.cmd --check` in the extracted folder for a dependency re
 
 See the [desktop guide](docs/desktop-24.md), [usage notes](docs/usage-planning.md) and [Windows setup guide](docs/windows-install.md).
 
-The [unreleased feature guide](docs/release-candidate.md#english) covers live CLI selection, canvas group editing, partial Undo, phone receipts and Windows version switching. See [v1.0 release readiness](docs/v1-readiness.md#english-summary) for outstanding hardware and provider checks and the [v2.4 design comparison in Korean](docs/design-gap-review.md) for implementation priorities.
+The [v1.0.0 release notes](docs/release-candidate.md#english) covers live CLI selection, canvas group editing, partial Undo, phone receipts and Windows version switching. See [acceptance status](docs/v1-readiness.md#english-summary) for outstanding hardware and provider checks and the [v2.4 design comparison in Korean](docs/design-gap-review.md) for implementation priorities.
 
 | I want to… | Start here |
 |---|---|

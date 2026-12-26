@@ -15,7 +15,7 @@
 
 개발본은 `node tools/release.mjs --candidate`로 따로 묶을 수 있습니다. 이 명령은 설치, 모델 실행, 정식 버전 변경이나 외부 발행을 하지 않습니다. 허용된 파일의 내용에 따라 `dist/DayDream-<버전>-candidate-<지문>-windows-x64.zip`, `.zip.sha256`, `.zip.manifest.json`을 만듭니다. 마지막 파일에 ZIP 지문, 상대 파일명과 파일별 크기·SHA-256이 들어가며 인수 상태는 항상 `pending`입니다. 개인 인수 기록은 별도로 관리하세요.
 
-후보 이름은 ZIP을 구별하는 표식입니다. 앱 내부 버전이나 설치 디렉터리 이름은 바뀌지 않습니다. 같은 버전을 이미 사용 중이면 별도 Windows 계정이나 격리 환경을 사용하세요. 배포 설명 초안은 [한영 후보 안내](release-candidate.md)를 참고하세요.
+후보 이름은 ZIP을 구별하는 표식입니다. 앱 내부 버전이나 설치 디렉터리 이름은 바뀌지 않습니다. 같은 버전을 이미 사용 중이면 별도 Windows 계정이나 격리 환경을 사용하세요. 배포 설명 초안은 [v1.0.0 한영 출시 안내](release-candidate.md)를 참고하세요.
 
 PowerShell에서 의존성이 준비된 프로젝트 루트로 이동합니다.
 
@@ -26,8 +26,8 @@ pnpm.cmd run test
 node tools/release.mjs
 ~~~
 
-- `dist/DayDream-0.24.0-windows-x64.zip`은 Windows용 소스 배포본이며 `.sha256`은 해당 파일의 해시입니다. `Get-FileHash .\dist\DayDream-0.24.0-windows-x64.zip -Algorithm SHA256` 결과로 비교할 수 있습니다. 이 해시는 배포자 신원을 인증하는 전자 서명이 아닙니다.
-- `node tools/release.mjs --source ..\DayDream-source-0.24.0`은 Git 이력 없이 허용된 파일만 새 경로에 내보냅니다. 같은 이름의 폴더가 이미 존재하면 중단합니다. 기존 배포 ZIP의 내용이 달라진 경우에도 덮어쓰지 않습니다.
+- `dist/DayDream-1.0.0-windows-x64.zip`은 Windows용 소스 배포본이며 `.sha256`은 해당 파일의 해시입니다. `Get-FileHash .\dist\DayDream-1.0.0-windows-x64.zip -Algorithm SHA256` 결과로 비교할 수 있습니다. 이 해시는 배포자 신원을 인증하는 전자 서명이 아닙니다.
+- `node tools/release.mjs --source ..\DayDream-source-1.0.0`은 Git 이력 없이 허용된 파일만 새 경로에 내보냅니다. 같은 이름의 폴더가 이미 존재하면 중단합니다. 기존 배포 ZIP의 내용이 달라진 경우에도 덮어쓰지 않습니다.
 - 내보내기 전에 실행 코드의 상대 경로로 지정된 모듈, 지연 로딩하는 모듈과 PC·모바일 시작 화면의 스타일 및 아이콘 경로를 배포 목록과 대조합니다. 누락을 발견하면 새 폴더를 만들기 전에 참조한 파일과 빠진 경로를 표시합니다.
 - 배포에 파일을 추가하려면 [파일 목록](../tools/release-files.json)에 프로젝트 상대 경로를 넣고 검토하세요. 로컬 프로필, 개인 검증 자료, 시험 잔여 폴더, 의존성, 빌드 EXE는 배포하지 않습니다. 새 버전은 모든 패키지, 런타임 상수, 모바일 캐시, 문서의 버전을 맞춥니다.
 - [SVG 원본](../web/daydream.svg)을 수정하면 `node tools/icons.mjs`로 아이콘을 내보낼 수 있습니다. 이 디자인 작업에는 Chrome 또는 Edge와 별도의 `playwright-core`가 필요합니다. 일반 실행과 ZIP 생성에는 이미 내보낸 아이콘을 사용합니다.

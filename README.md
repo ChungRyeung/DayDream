@@ -14,9 +14,11 @@
 
 왼쪽에서 **구현** 노드를 선택하면 가운데에서 같은 역할의 **참여 CLI**가 강조됩니다. 오른쪽 **결정·업무**에는 “주문 한 건당 배송비를 한 번 적용”이라는 합의가 남아 있습니다. [분할 화면 크게 보기](docs/screenshots/live-split.png)
 
-> 소스 v0.24.0 · Windows x64 · 개인 비상업적 이용 전용. 재배포와 업무·상업 이용에는 사전 서면 허가가 필요합니다. 아래 예제 화면은 v0.16.0에서 촬영했습니다. 터미널 응답과 계정·사용량 수치는 설명용 예시입니다. 다운로드 링크는 GitHub에 게시된 최신 버전을 엽니다.
+> 소스 v1.0.0 · Windows x64 · 개인 비상업적 이용 전용. 재배포와 업무·상업 이용에는 사전 서면 허가가 필요합니다. 아래 예제 화면은 v0.16.0에서 촬영했습니다. 터미널 응답과 계정·사용량 수치는 설명용 예시입니다. 다운로드 링크는 GitHub에 게시된 최신 버전을 엽니다.
 
-### v0.24.0에서 시작하기
+### v1.0.0에서 시작하기
+
+[한영 릴리스 노트](docs/release-candidate.md)에서 이전 버전과 달라진 점을 확인하세요. 캔버스에서 여러 노드를 선택해 설정을 비교하고, 사용량 기록에서 해당 역할의 CLI 회차로 돌아갈 수 있습니다. 승인 대기 중 재실행할 때는 기존 검토를 유지할지 먼저 결정하세요.
 
 `Ctrl+K`를 누르면 작업 공간부터 한·영 전환까지 명령을 검색할 수 있습니다. [단축키와 작업 순서](docs/desktop-24.md)를 참고하세요.
 
@@ -265,7 +267,7 @@
 | 작업을 시작하고 이어 가기 | [프로젝트 등록과 실행](docs/workflow-operations.md) · [복구와 역할 대화](docs/workflow-continuity.md) · [실행 계획 변경](docs/plan-revisions.md) |
 | 로컬 모델과 프로젝트 권한 | [로컬 도구 사용](docs/local-turns.md) · [격리 에이전트](docs/managed-tools.md) · [PC 제어](docs/owner-controls.md) |
 | 파일과 데이터 보호 | [파일 작업](docs/file-operations.md) · [프로젝트 정책과 복구](docs/project-recovery.md) · [보안 안내](SECURITY.md) |
-| 정식 출시 준비 | [개발본 사용법과 제약](docs/release-candidate.md) · [v2.4 설계 대조와 수정 우선순위](docs/design-gap-review.md) · [v1.0.0 남은 작업](docs/v1-readiness.md) · [단계별 기록](docs/v2.4-gaps.md) |
+| v1.0.0 | [사용법과 제약](docs/release-candidate.md) · [v2.4 설계 대조와 수정 우선순위](docs/design-gap-review.md) · [실기 및 인수 시험 현황](docs/v1-readiness.md) · [단계별 기록](docs/v2.4-gaps.md) |
 | 기능별 지원 범위 | [실행 확장](docs/execution-extensions.md) · [이전 개발 항목](docs/implementation-16.md) |
 
 ## 이전 버전에서 옮기기
