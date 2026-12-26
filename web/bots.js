@@ -222,7 +222,7 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
       }
     }
   }
-  async function open(target) {
+  async function open(target, itemId, version) {
     dialog('개인 봇', '<div id="bot-panel"></div>')
     root = modal.querySelector('#bot-panel')
     modal
@@ -242,6 +242,14 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
       { once: true },
     )
     await load('home', target ?? remember)
+    if (itemId && root && modal.open) {
+      const linked = bot?.id === target && bot.items.find(i => i.id === itemId)
+      if (!linked || linked.status !== 'needs_response' || String(linked.version) !== version)
+        return status('업무 상태가 바뀌었습니다. 현재 봇과 새 질문을 다시 확인하세요.')
+      const card = [...root.querySelectorAll('[data-inbox-item]')].find(x=>x.dataset.inboxItem===itemId)
+      card?.focus()
+      card?.scrollIntoView({block:'center'})
+    }
   }
   async function save(endpoint, body, next = 'home', message = '저장했습니다.') {
     const result = await write(endpoint, body)
@@ -424,7 +432,7 @@ export function botPanel({ modal, dialog, get, post, write, folders, openRun }) 
   return async function action(el) {
     revision++
     const { bot: action, key } = el.dataset
-    if (!action) return open(el.dataset.botId)
+    if (!action) return open(el.dataset.botId, el.dataset.item, el.dataset.version)
     status('')
     const item = bot?.items.find((i) => i.id === key)
     const target = item && { itemId: item.id, version: item.version }

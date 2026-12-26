@@ -22,6 +22,12 @@
   --nav-w: 56px;
   --list-w: 256px;
   --pane-w: 440px;
+  --dd-caption: max(12px, .75rem);
+  --dd-control: max(24px, 1.5rem);
+  --dd-compact: max(28px, 1.75rem);
+  --dd-gap: 8px;
+  --dd-gap-tight: 6px;
+  --dd-inset: 4px 9px;
   --mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
 }
 :root.light {
@@ -217,7 +223,7 @@ label {
   min-width: 0;
 }
 label.inline {
-  min-height: 24px;
+  min-height: var(--dd-control);
   cursor: pointer;
 }
 label b {
@@ -275,10 +281,11 @@ button.solid {
   color: var(--base);
 }
 button.tiny {
-  font-size: 12px;
-  min-height: 28px;
-  padding: 4px 9px;
-  gap: 5px;
+  font-size: var(--dd-caption);
+  min-height: var(--dd-compact);
+  min-width: var(--dd-control);
+  padding: var(--dd-inset);
+  gap: var(--dd-gap-tight);
 }
 button.tiny svg {
   width: 15px;
@@ -1021,6 +1028,25 @@ summary,
 .pane-id select {
   flex: 1;
 }
+.attempt-picker {
+  display:flex;
+  align-items:center;
+  gap:var(--dd-gap, 8px);
+  margin-top:6px;
+}
+.attempt-picker select { min-width:0; width:100%; }
+.attempt-picker button { flex:none }
+.attempt-comparison {
+  width:100%; table-layout:fixed; border-collapse:collapse; text-align:left;
+  overflow-wrap:anywhere; font-size:var(--dd-caption, 12px);
+}
+.attempt-comparison :is(td,th) {
+  padding:6px 4px; border-bottom:1px solid var(--rule); vertical-align:top;
+}
+.attempt-comparison th:first-child { width:26% }
+.attempt-comparison small { display:block; font-size:inherit }
+.dd-split #pane:has(.attempt-picker) .pane-id { padding-block:5px }
+.dd-split #pane:has(.attempt-picker) .pane-scroll { min-height:112px }
 .idline {
   margin-top: 8px;
   gap: 3px;

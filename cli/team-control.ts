@@ -1,6 +1,7 @@
 import { clean, looksSecret, type Run } from '../shared/contracts.ts'
 import type { connect } from './client.ts'
 import type { WorkflowTTY } from '../daemon/workflow-tty.ts'
+import type { RevisionOption } from '../daemon/revision-scope.ts'
 
 export type LiveQuestion = {
   role: string
@@ -11,6 +12,7 @@ export type LiveQuestion = {
 }
 export type Live = {
   runId: string
+  events?: import('../web/attempts.js').TransferEntry[]
   revision: number
   controllable: boolean
   paused: boolean
@@ -18,6 +20,7 @@ export type Live = {
   draining?: string[]
   sharedAllowed?: boolean
   sharedRecipients?: string[]
+  checkRevision?: {stateVersion:number;options:RevisionOption[]}
   questions?: LiveQuestion[]
   console?: Partial<ReturnType<WorkflowTTY['snapshot']>>
 }
@@ -54,6 +57,7 @@ export function liveStatus(v: Live, r?: Pick<Run, 'id' | 'team'>) {
   const phase = v.pausing ? '정지 중 · ' + (v.draining ?? []).join(', ')
     : v.paused ? '정지됨' : v.controllable ? '진행 중' : '제어 종료 또는 제한'
   return { runId: v.runId, revision: v.revision, phase, questions: v.questions ?? [],
+    ...(v.checkRevision ? {checkRevision:v.checkRevision} : {}),
     ...(r && v.console ? { console: { revision: v.console.revision, roles: consoleStatus(v,r) } } : {}) }
 }
 export function answerBody(v: Live, q: LiveQuestion, mode: string, text = '') {
@@ -80,6 +84,20 @@ export async function teamControl(
   if (!r.team || v.runId !== r.id) throw Error('TEAM_REQUIRED')
   if (!args.length) return print(liveStatus(v, r))
   if (!v.controllable) throw Error('LIVE_CONTROL_CLOSED')
+  if (mode==='revise') {
+    const plan=v.checkRevision
+    const pick=plan?.options[Number(key)-1]
+    if (!plan || !pick || plan.stateVersion!==r.stateVersion) throw Error('STALE_LIVE_CONTROL')
+    console.error(clean([r.input.dir,r.input.goal,'수신 대상',...pick.recipients,
+      '유지 · '+(pick.preserve.join(', ')||'없음'),'재검사 · '+pick.invalidate.join(', '),
+      '기본 호출 '+pick.calls+'회 · 기존 예산 한도 유지'].join('\n')))
+    const text=(await prompt('변경할 지시 > ')).trim()
+    if (!text || text.length>1536 || clean(text)!==text || looksSecret(text)) throw Error('INVALID_INPUT')
+    if (await confirm('기존 검사와 승인을 만료하고 변경한 역할을 다시 배정할까요?'))
+      return print(liveStatus(await client.send<Live>(url,{revision:v.revision,stateVersion:r.stateVersion,
+        action:'reviseCheck',text,audience:pick.digest}),r))
+    return
+  }
   if (mode === 'pause' || mode === 'resume') {
     if (args.length !== 1) throw Error('INVALID_COMMAND')
     return print(liveStatus(await client.send<Live>(url, { revision:v.revision, action:mode }), r))

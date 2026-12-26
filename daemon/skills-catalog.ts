@@ -37,6 +37,30 @@ export function catalog(store: Store, scope: string) {
   })
 }
 export const activeSkill = (row: SkillRelease) => !row.removed && row.links.length > 0
+const linkedFingerprint = (row:SkillRelease, provider:string, link?:SkillLink) =>
+  hashBody([row.id,row.revision,row.definition.info.fingerprint,provider,link])
+
+// Check the DayDream-controlled grants synchronously at the last dispatch
+// boundary as well as when a checkpoint is used. An earlier inventory may
+// have finished before the user disconnected a provider or removed a root.
+export function checkSkillLinks(store:Store,dir:string,provider:string,
+  skills:readonly Pick<SkillInfo,'id'|'source'|'fingerprint'>[]) {
+  if (!skills.length) return
+  const scope=skillScope(dir)
+  for (const skill of skills) {
+    const managed=store.find<SkillRelease>(scope,skill.id)
+    if (managed || skill.source.startsWith('managed/')) {
+      const link=managed?.links.find(item=>item.provider===provider)
+      if (!managed || managed.id!==skill.id || !activeSkill(managed) || !link ||
+          linkedFingerprint(managed,provider,link)!==skill.fingerprint)
+        throw new Problem(409,'RESOURCE_CHANGED')
+    } else if (skill.source.startsWith('custom/')) {
+      const [,id]=skill.source.split('/')
+      if (!id || !skillRoots(store,scope).items.some(item=>item.id===id))
+        throw new Problem(409,'CONTEXT_REVOKED')
+    }
+  }
+}
 
 // An installation shadows the native definition at this source inside this
 // project. Removing a link must never silently fall back to that definition.
@@ -81,7 +105,7 @@ export function mergeManaged(
       compatibility: blocked ? 'blocked' : info.compatibility,
       issues: blocked ? ['SKILL_PROVIDER_MISMATCH'] : [],
       // A disconnect and subsequent restore cannot revive an old authorization.
-      fingerprint: hashBody([id, revision, info.fingerprint, provider, link]),
+      fingerprint: linkedFingerprint(row,provider,link),
     }
     scan.skills.push(entry)
     if (!blocked) scan.content.set(id, text)

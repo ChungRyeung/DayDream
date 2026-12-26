@@ -1,4 +1,6 @@
 import {clock, compact, count, e, names, opt, providers} from './ui.js'
+import {callLabel,callActivity,activitySummary} from './usage-activity.js'
+import {mayRerun,needsRulePlan} from './canvas-reply.js'
 
 const hour = 3600000
 const periods = [[3,'3시간'],[24,'24시간'],[168,'7일'],[840,'35일'],[0,'전체']]
@@ -90,6 +92,7 @@ export function usageBadge(run,roleId,live){
   const a=run.team?.roles?.[roleId]
   const stats=live?.runId===run.id?live.budget:null
   const m=a&&stats?.meters?.[roleId]
+  const total=m?.attemptUsage??a?.attemptUsage
   const u=a?.usage??(!run.team?run.usage:null)
   const team=stats?.usage??run.team?.usage
   const provider=a?.provider??run.route?.provider??run.input?.provider
@@ -104,6 +107,8 @@ export function usageBadge(run,roleId,live){
   const amount=chosen ? input!=null&&output!=null?input+output:null : team?.input+team?.output
   const limited=reached(m)||/(?:_RATE_LIMIT|DIRECT_LIMIT)$/.test(a?.reason||run.reason||'')
   const note=limited?'한도 확인':a?.sourceAttempt?'이전 결과 재사용':
+    total?.reserved&&!total.sent?'전송 전 예약':total?.unsent&&!total.sent?'미전송':
+    total?.sent>1?'회차 누계 '+(total.input_tokens==null?'미보고':fmt(total.input_tokens+total.output_tokens)+' 토큰')+(total.unknown?' · 일부 미보고':''):
     m?.context&&input!=null&&(!anthropic(provider)||cacheInput(row)!=null)?'입력 '+pct(input,m.context):stats?.reason?'배정 보류':
     (amount==null||!Number.isFinite(amount)||(!chosen&&!amount&&team?.unknown))?'토큰 미보고':
       (chosen?'이번 호출 ':'팀 ')+fmt(amount)+' 토큰'
@@ -139,7 +144,7 @@ function stat(label,value,note=''){
 }
 function selectedCall(r,id,all){
   const a=r.team?.roles?.[id]
-  const rows=all.filter(m=>m.runId===r.id&&(!a||m.role===id))
+  const rows=all.filter(m=>m.runId===r.id&&(!a||m.role===id&&m.kind==='role'))
   const last=rows.find(m=>m.kind==='role'&&(!a||m.attempt===a.attemptId))
   const c=rollup(rows)
   const budget=r.team?.costLedger??r.costLedger
@@ -147,6 +152,12 @@ function selectedCall(r,id,all){
   const parts=[]
   parts.push('<div class="um-row"><b>'+e(title)+'</b><small>'+compact(r.id)+'</small></div>')
   if(a?.sourceAttempt)parts.push('<p>이전 결과 재사용 · 새 호출에서 제외</p>')
+  if(a?.attemptUsage){
+    const u=a.attemptUsage
+    parts.push('<div class="um-row"><span>선택 회차 · 전송 '+u.sent+'건</span><b>'+
+      (u.input_tokens!=null?count(u.input_tokens+u.output_tokens)+' 토큰':'미보고')+'</b></div>'+
+      '<small>응답 대기 '+u.pending+' · 미보고 '+u.unknown+' · 예약 '+u.reserved+' · 미전송 '+u.unsent+' · 별도 자문 제외</small>')
+  }
   if(last&&(!r.team||a)){
     parts.push('<small>'+e(who(last))+' · '+clock(last.at)+'</small>')
     if(last.context){
@@ -204,7 +215,7 @@ function breakdown(rows,series,asOf){
       '<div>캐시 읽기 '+count(x.cachedKnown?x.cached:null)+' · 쓰기 '+count(x.writtenKnown?x.written:null)+'</div>'+
       '<div>도구 보고 '+usd(x.reportedCalls?x.reported:null)+' · 단가 추정 '+usd(x.pricedCalls?x.estimated/1e9:null)+'</div>'+
       '<small>사용량 미보고 '+(x.calls-x.known)+'건 · 캐시 읽기 미보고 '+(x.calls-x.cachedKnown)+'건 · 요율 적용 '+x.pricedCalls+'건</small></details>').join('')+
-    '<small>실행 준비 단계에서 취소되거나 응답이 유실된 호출도 미보고에 포함될 수 있습니다. 미보고 기록을 무료로 해석할 수 없습니다.</small>'
+    '<small>전송 전 예약과 미전송 기록은 호출 수에서 제외합니다. 응답이 유실되거나 사용량이 미보고된 전송도 비용이 발생할 수 있습니다.</small>'
 }
 function quotaCards(rows,run){
   const set=new Set(reminders())
@@ -230,7 +241,8 @@ function quotaCards(rows,run){
       }).join('')+
       (limited&&!r.limits?.length?'<small>초기화 시각 미보고</small>':'')+
       '<button class="tiny" data-um-jump="'+e(slot(r))+'">관련 실행 열기</button>'+
-      (action?' <button class="tiny" data-um-retry="'+e(slot(r))+'">모델 변경·재실행 검토</button>':'')+'</article>'
+      (action&&(mayRerun(run)||needsRulePlan(run))?' <button class="tiny" data-um-retry="'+e(slot(r))+'">'+
+        (needsRulePlan(run)?'공통 지시 유지 · 부분 재실행':'모델 변경·재실행 검토')+'</button>':'')+'</article>'
   })
   return '<p>선택 범위에서 공식 연결이 보낸 최신 수치입니다. 현재 로그인 계정과 다를 수 있습니다.</p>'+
     all.join('')+'<small>알림은 이 탭을 열어 둔 동안 표시합니다. 자동 재호출이나 계정 변경은 하지 않습니다.</small>'
@@ -268,8 +280,9 @@ function heat(rows,now,date){
     '<b>'+date+' · '+t.calls+'건 · '+(t.known?count(t.input+t.output)+'토큰':'토큰 미보고')+'</b>'+history(same,12)
 }
 function history(rows,cap){
-  return rows.slice(0,cap).map(r=>'<button class="um-call" data-um-jump="'+e(slot(r))+'"><b>'+e(roleLabel(r.role))+
-    (r.kind==='consult'?' · 자문':'')+' · '+e(who(r))+'</b><small>'+clock(r.at)+' · '+compact(r.runId)+' · #'+r.number+
+  return '<p class="um-note">'+e(activitySummary(callActivity(rows)))+'</p>'+
+    rows.slice(0,cap).map(r=>'<button class="um-call" data-um-jump="'+e(slot(r))+'"><b>'+e(roleLabel(r.role))+
+    ' · '+e(callLabel(r))+' · '+e(who(r))+'</b><small>'+clock(r.at)+' · '+compact(r.runId)+' · #'+r.number+
     (r.old?' · 이전 기록':'')+'</small><span>'+(
       r.state==='pending'?'진행 중':tokenCount(r)!=null?'입력 '+count(inputCount(r))+' · 출력 '+count(r.output):'토큰 미보고')+
     (reached(r)?' · 한도 확인':'')+(r.estimate!=null?' · 추정 '+usd(r.estimate/1e9):'')+'</span>'+
@@ -411,7 +424,11 @@ export function mountUsage(root,ctx){
       button.disabled=true
       try{
         if(d.umRetry)await ctx.rerun(row.runId,row.role)
-        else await ctx.jump(row.runId,row.role==='single'?undefined:row.role)
+        else {
+          const run=ctx.runs().find(r=>r.id===row.runId)
+          const previous=run?.team?.attempts?.some(a=>a.id===row.role&&a.attemptId===row.attempt)
+          await ctx.jump(row.runId,row.role==='single'?undefined:row.role,previous?row.attempt:undefined)
+        }
       }catch{ctx.toast('해당 실행이나 역할을 열 수 없습니다. 새로고침 후 다시 확인하세요.')}
       finally{button.disabled=false}
     }else draw()

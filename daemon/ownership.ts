@@ -37,6 +37,12 @@ export type Area = ReturnType<typeof describe>
 // Only daemon code holding the exact parent epoch can reserve one child.
 export type GroupLease = {id:string;epoch:string}
 type Marker = { owner: string; receipt: string; epoch: string; area: Area; parent?:GroupLease }
+function registryError(err: unknown): never {
+  const sqlite = err as { code?: string; errcode?: number }
+  if (sqlite?.code === 'ERR_SQLITE_ERROR' && ((sqlite.errcode ?? 0) & 255) === 13)
+    throw new Problem(507, 'OWNERSHIP_NO_SPACE')
+  throw err
+}
 function overlaps(a: Area, b: Area) {
   return (
     inside(a.root, b.root) ||
@@ -49,8 +55,10 @@ function overlaps(a: Area, b: Area) {
 export class Ownership {
   db: DatabaseSync
   owner: string
+  readonly dir: string
   constructor(store: Store, dir = registryPath) {
     if (dir === registryPath) secureHome(dir)
+    this.dir = dir
     const path = join(dir, 'registry.sqlite')
     const sentinel = join(dir, 'initialized')
     if (existsSync(sentinel) && !existsSync(path)) throw new Problem(503, 'REGISTRY_MISSING')
@@ -79,11 +87,21 @@ export class Ownership {
     this.rememberAs('batch-'+r.id,r)
   }
   private rememberAs(key:string,r:{version:number}){
-    this.db
-      .prepare(
-        'INSERT INTO checkpoints VALUES(?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET revision=excluded.revision,digest=excluded.digest WHERE excluded.revision>=revision',
-      )
-      .run(this.owner, key, r.version, hashBody(r))
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO checkpoints VALUES(?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET revision=excluded.revision,digest=excluded.digest WHERE excluded.revision>=revision',
+        )
+        .run(this.owner, key, r.version, hashBody(r))
+    } catch (err) { registryError(err) }
+  }
+  // Profile progress is committed before its shared rollback fence. A stop
+  // between those commits must not leave an older checkpoint after restart.
+  resumeCheckpoint(r: { id: string; version: number }) {
+    const row = this.db.prepare('SELECT revision,digest FROM checkpoints WHERE owner=? AND id=?').get(this.owner, r.id)
+    if (!row || Number(row.revision) < r.version) this.remember(r)
+    else if (Number(row.revision) !== r.version || row.digest !== hashBody(r))
+      throw new Problem(503, 'UNSAFE_DOWNGRADE')
   }
   close() {
     this.db.close()
@@ -120,8 +138,8 @@ export class Ownership {
       this.db.exec('COMMIT')
       return m.epoch
     } catch (e) {
-      this.db.exec('ROLLBACK')
-      throw e
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      registryError(e)
     }
   }
   assert(id: string, epoch: string, root: string) {
@@ -139,6 +157,8 @@ export class Ownership {
       throw new Problem(423,'WORKSPACE_LOCKED')
     const m = this.markers().find((x) => x.receipt === id)
     if (!m || m.owner !== this.owner || m.epoch !== epoch) throw new Problem(423, 'OWNERSHIP_UNCONFIRMED')
-    this.db.prepare('DELETE FROM owners WHERE id=? AND digest=?').run(id, hashBody(m))
+    try {
+      this.db.prepare('DELETE FROM owners WHERE id=? AND digest=?').run(id, hashBody(m))
+    } catch (err) { registryError(err) }
   }
 }

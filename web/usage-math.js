@@ -117,15 +117,36 @@ export function intensity(v,max){
 export function latestLimit(rows,window,asOf){
   let latest
   for(const row of rows){
+    if(row.state==='unsent')continue
     const at=row.observed??row.at
-    if(at>asOf||latest&&latest.at>at)continue
     for(const sample of [...(row.limitHistory??[]),{at,limits:row.limits}]){
-      if(sample.at>asOf||latest&&latest.at>sample.at)continue
-      const limit=sample.limits?.find(x=>x.window===window&&!x.retry)
+      if(!Number.isSafeInteger(sample.at)||sample.at<=0||sample.at>asOf||latest&&latest.at>sample.at)continue
+      const limit=sample.limits?.find(x=>x.window===window&&!x.retry&&
+        (x.percent==null?x.reached:Number.isFinite(x.percent)&&x.percent>=0&&x.percent<=100))
       if(limit)latest={...limit,at:sample.at,stale:limit.reset!=null&&limit.reset<=asOf}
     }
   }
   return latest
+}
+
+// Keep the PC history clock separate from the account clock. Polling the
+// history must never turn an earlier quota sample into a new observation.
+export function observationTime(s){
+  return Math.max(s.asOf,s.wallAt||0,...Object.values(s.connections??{}).map(x=>x.at||0))
+}
+export function quotaReading(provider,minutes,records,s){
+  const now=observationTime(s)
+  const account=s.connections?.[provider]
+  const current=account?.status==='connected'?latestLimit([account],minutes,now):undefined
+  const history=latestLimit(records,minutes,now)
+  const previous=latestLimit((s.observations??[]).filter(r=>r.provider===provider),minutes,now)
+  const last=previous&&(!history||previous.at>=history.at)?previous:history
+  const sample=current??last
+  if(!sample)return {state:'missing'}
+  const source=current?'account':sample===previous?'session':'run'
+  const expired=sample.stale||(!sample.reset&&now-sample.at>=minutes*60000)
+  const state=expired?'expired':now-sample.at>HOUR?'old':current?'current':'history'
+  return {state,source,at:sample.at,percent:sample.percent,reset:sample.reset,reached:sample.reached}
 }
 export function byMetric(groups,key,ascending){
   return [...groups].sort((a,b)=>{

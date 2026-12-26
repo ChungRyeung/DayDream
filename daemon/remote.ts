@@ -7,6 +7,7 @@ import { z, flowInput, flowRun } from '../shared/flow.ts'
 import { launchCanvas, planCanvas } from './flow-plan.ts'
 import { withLocalInference } from './provider-policy.ts'
 import { host, id, Problem } from '../shared/contracts.ts'
+import { hashBody } from '../shared/local.ts'
 import type { Engine } from './engine.ts'
 import { RemoteAuth } from './remote-auth.ts'
 import { RemoteScope, denied } from './remote-scope.ts'
@@ -247,7 +248,12 @@ export class Remote {
       }catch{ /* A missing or damaged mark is recoverable from current state. */ }
     }
     const stateFor = (d: string, after?: string, resume=false) => {
-      const state = {...snapshot(scope, d, bots.mobileList()),pushTopics:this.push.status(d).topics}
+      const current = snapshot(scope, d, bots.mobileList())
+      const unconfirmed = commands.unconfirmed(d)
+      // Receipt delivery changes independently of the run state. Keep the
+      // per-run cursor unchanged so reading the inbox never alters consent.
+      const state = {...current,pushTopics:this.push.status(d).topics,
+        ...(unconfirmed.length ? { unconfirmed, cursor: hashBody([current.cursor, unconfirmed]) } : {})}
       const epoch = scope.access().epoch
       const memory = after ? this.bookmarks.get(after) : undefined
       const prior = memory && memory.expires>Date.now()?memory:resume?restore(d,after):undefined
@@ -323,7 +329,12 @@ export class Remote {
       return body
     })
     app.get('/api/requests/:id', async (req) => commands.lookup(device(req), param(req)))
+    app.post('/api/requests/seen', async req => {
+      const { key } = z.strictObject({ key: id }).parse(req.body)
+      return commands.acknowledge(device(req), key)
+    })
     app.post('/api/flows/run', async (req) => commands.execute(device(req), req))
+    app.post('/api/runs/:id/retry/preview',async req=>commands.previewRetry(device(req),param(req),req.body))
     app.post('/api/runs/:id/:action', async (req) =>
       commands.execute(device(req), req, param(req), (req.params as { action: string }).action),
     )

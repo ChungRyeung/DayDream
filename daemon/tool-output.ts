@@ -27,7 +27,8 @@ type Failure={row:number;idHash:string;causeHash:string;category:string;operator
 export type DraftReport={passed:number;failed:number;skipped:number;ref?:string;failures?:Failure[]}
 type Evidence={
   role:string;stage:string;attempt:string;suite:string;ref:string;bytes:number;at:string
-  counts:DraftReport;sections:Failure[];first:string;last:string
+  counts:DraftReport;sections:Failure[];first:string;last:string;instructionVersion?:number
+  roleAttempt?:string;candidateAttempt?:string
 }
 
 // Keep a bounded, navigable index even when the check table is too large
@@ -35,9 +36,13 @@ type Evidence={
 export function recordToolOutput(
   store:Store,run:Run,role:string,stage:string,suite:string,cases:Case[],
   visible:TextFile[],detail=false,
+  instructionVersion=run.team ? run.team.instructionVersion??0 : run.instructionVersion??run.turn,
+  owner?:{roleAttempt:string}|{candidateAttempt:string},
 ):DraftReport{
   const source=JSON.stringify(cases)
-  const ref=hashBody([run.id,run.attemptId,role,stage,suite,sha(source)])
+  // Parallel roles and rechecks can produce identical cases. Keep old indexes
+  // intact and mark new results with the attempt captured before the check.
+  const ref=hashBody([run.id,run.attemptId,role,stage,suite,sha(source),instructionVersion,...(owner?[owner]:[])])
   const counts={passed:0,failed:0,skipped:0}
   const sections:Failure[]=[]
   const available=new Map(visible.filter(f=>f.path.length<=200&&!looksSecret(f.path))
@@ -52,7 +57,7 @@ export function recordToolOutput(
       category:h?.category??'Failure',operator:h?.operator,types:h?.types,at})
   }
   const reports=store.find<Evidence[]>('tool-reports',run.id)??[]
-  const row:Evidence={role,stage,attempt:run.attemptId,suite,ref,at:new Date().toISOString(),
+  const row:Evidence={role,stage,attempt:run.attemptId,suite,ref,instructionVersion,...owner,at:new Date().toISOString(),
     bytes:Buffer.byteLength(source),counts,sections,first:excerpt(cases[0]),last:excerpt(cases[cases.length-1])}
   const next=[...reports.filter(item=>item.ref!==ref),row].slice(-48)
   while(next.length>1&&Buffer.byteLength(JSON.stringify(next))>256*1024)next.shift()

@@ -1,4 +1,4 @@
-import {e,fold,json,kv,providers} from './ui.js'
+import {e,fold,json,kv,providers,button} from './ui.js'
 
 export function correctionHistory(r){
   const info=r.team?.corrections
@@ -13,7 +13,9 @@ export function correctionHistory(r){
       current.verdict==='approved'?'재검토 통과':current.verdict==='changes_requested'?'추가 수정 요청':'검토 보류'
     return '<p>'+e(item.candidate)+' · '+e(item.reviewer||'줄 메모')+' → '+e(item.role)+' · '+e(status)+'</p>'
   })
-  return fold('수정 요청 이력 · '+rows.length+'건',kv('이전 실행',info.parent,true)+rows.join('')+fold('시도와 지문',json(info.routes)),true)
+  return fold('수정 요청 이력 · '+rows.length+'건',kv('이전 실행',info.parent,true)+
+    button('open','이전 실행에서 메모 관리','','tiny','data-id="'+e(info.parent)+'"')+
+    rows.join('')+fold('시도와 지문',json(info.routes)),true)
 }
 
 export async function corrections(r,{get,post,dialog,mutate},after){

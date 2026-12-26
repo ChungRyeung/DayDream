@@ -171,6 +171,7 @@ test('input retries deliver exactly once, gaps are rejected and size updates rea
   await post('input', { ...input, data: 'x'.repeat(8193) }, 400)
   await post('input', { ...input, sequence: 2 }, 409)
   for (let i = 0; i < 2; i++) assert.deepEqual(await post('input', input), { sequence: 1 })
+  await post('input', { ...input, data: 'different' }, 409)
   await post('input', { ...input, sequence: 2, data: '\x03' })
   assert.equal((await post('input', input, 409)).error, 'TERMINAL_STALE')
   assert.deepEqual(writes, [Buffer.from(input.data), Buffer.from([3])])
@@ -208,6 +209,51 @@ test('pending reads are bounded and wake together when the PTY produces output',
     proc.onData(Buffer.from('ready'))
   }
   for (const [frame] of await Promise.all(pending)) assert.equal(decode(frame).toString(), 'ready')
+})
+
+test('a parked CLI revokes pending reads, restores current dimensions and consumes the lease once',async t=>{
+  const {post,running,sizes,read}=await fixture(t)
+  const {id,proc}=await running()
+  const waiting=post('read',{cursors:[cursor(id)]},404)
+  const {lease}=await post('park',{id})
+  assert.equal((await waiting).error,'TERMINAL_GONE')
+  proc.onData(Buffer.from('while away'))
+  await post('read',{cursors:[cursor(id)]},404)
+  const reconnect={...start,lease,cols:98,rows:28}
+  const restored=await post('reconnect',reconnect)
+  assert.deepEqual([restored.id,restored.cols,restored.rows],[id,98,28])
+  assert.deepEqual(sizes,[[98,28]])
+  await post('reconnect',reconnect,409)
+  assert.equal(decode((await read(cursor(id)))[0]).toString(),'while away')
+})
+
+test('partial reads report only revoked cursor IDs during a handoff and still serve other terminals',async t=>{
+  const {post,running}=await fixture(t)
+  const first=await running()
+  const second=await running('test')
+  const body={partial:true,cursors:[cursor(first.id),cursor(second.id)]}
+  const pending=post('read',body)
+  await post('park',{id:first.id})
+  const expired={...cursor(first.id),expired:true}
+  assert.deepEqual((await pending)[0],expired)
+  first.proc.onData(Buffer.from('private'))
+  second.proc.onData(Buffer.from('ready'))
+  const frames=await post('read',body)
+  assert.deepEqual(frames[0],expired)
+  assert.equal(decode(frames[1]).toString(),'ready')
+  assert.deepEqual(await post('read',{...body,owner:randomUUID()}),body.cursors.map(c=>({...c,expired:true})))
+})
+
+test('exited parked sessions free the eight-console limit without waiting for the lease timeout',async t=>{
+  const {post,running}=await fixture(t)
+  const {id,proc}=await running()
+  const {lease}=await post('park',{id})
+  for(let i=0;i<7;i++)await post('start',{...start,owner:randomUUID()})
+  await post('start',start,409)
+  proc.onExit(0)
+  await post('reconnect',{...start,lease},409)
+  const next=await post('start',start)
+  assert.notEqual(next.id,id)
 })
 
 test('output retention reports gaps and paginates queued chunks without duplication', async (t) => {

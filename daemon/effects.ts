@@ -170,6 +170,7 @@ const failures: Record<number, string> = {
   35: 'EFFECT_UNKNOWN',
   36: 'EFFECT_FAILED',
   37: 'EFFECT_TIMEOUT',
+  38: 'PROJECT_NO_SPACE',
 }
 function encode(fields?: FileAttributes | null) {
   if (!fields) return '-'
@@ -243,6 +244,18 @@ function remaining(until: number) {
   check(ms > 0, 'EFFECT_TIMEOUT')
   return ms
 }
+const retryDelays=[100,250,600,1500,3000]
+export function fileBudget() { return {until:performance.now()+15_000,retries:0} }
+type Report={onAttempt:()=>void;onRetry:(delayMs:number)=>void}
+async function retryLock(err:unknown,budget:ReturnType<typeof fileBudget>,onRetry?:Report['onRetry']){
+  const code=(err as NodeJS.ErrnoException)?.code
+  if(code!=='SHARING_VIOLATION'&&code!=='EBUSY')throw err
+  const delay=retryDelays[budget.retries++]
+  if(!delay)throw error('SHARING_VIOLATION')
+  check(remaining(budget.until)>delay,'EFFECT_TIMEOUT')
+  onRetry?.(delay)
+  await pause(delay)
+}
 
 export type MoveItem = {
   suffix: string
@@ -256,7 +269,23 @@ export type MoveItem = {
 // No replacement flag, shell invocation, fallback to copy, or recursive delete.
 export async function relocate(
   root: string, source: string, target: string, parents: Record<string,string>, items: MoveItem[],
-  publish?: Guard,
+  publish?: Guard, report?:Report, budget=fileBudget(),
+) {
+  for(;;){
+    remaining(budget.until)
+    report?.onAttempt()
+    try {
+      return await relocateOnce(root,source,target,parents,items,budget.until,publish)
+    } catch(err) {
+      // Only a definite sharing violation is eligible. An interrupted
+      // helper may already have renamed the object and must never replay.
+      await retryLock(err,budget,report?.onRetry)
+    }
+  }
+}
+async function relocateOnce(
+  root:string,source:string,target:string,parents:Record<string,string>,items:MoveItem[],
+  until:number,publish?:Guard,
 ) {
   const src = await locate(root, source)
   const dst = await locate(root, target)
@@ -270,9 +299,22 @@ export async function relocate(
     input.push(encodePath(absolute), item.type, item.identity,
       item.type === 'F' ? encode(item.attributes) : item.directoryMetadata ?? '-')
   }
-  const result = await runManaged(await prepareEffects(), [publish ? '--relocate' : '--plan-move'], {
-    cwd: bin, env, input: input.join('\n') + '\n', timeoutMs: 30000, maxBytes: 256 * 1024,
-    beforeStart: publish,
+  const helper=await prepareEffects()
+  const timeoutMs=remaining(until)
+  const signal=AbortSignal.timeout(timeoutMs)
+  let dispatched=false
+  const result = await runManaged(helper, [publish ? '--relocate' : '--plan-move'], {
+    cwd: bin, env, input: input.join('\n') + '\n', timeoutMs,signal,maxBytes: 256 * 1024,
+    beforeStart:async()=>{
+      remaining(until)
+      await publish?.()
+      remaining(until)
+      dispatched=!!publish
+    },
+  }).catch(err=>{
+    if(err?.code==='TIMEOUT'||(signal.aborted&&err?.code==='CANCELLED'))
+      throw error(dispatched?'EFFECT_UNKNOWN':'EFFECT_TIMEOUT')
+    throw err
   })
   if (result.code) throw error(failures[result.code] ?? 'EFFECT_FAILED')
   if (publish) return
@@ -381,38 +423,42 @@ export async function replaceDisk(
   intent: Intent,
   onAttempt?: () => void,
   attributes?: FileAttributes | null,
+  onRetry?: (delayMs: number) => void,
 ): Promise<DiskFile> {
   if (content !== null) assertText(content)
-  return replaceRecord(root, before, content, guard, intent, false, onAttempt, attributes)
+  return replaceRecord(root, before, content, guard, intent, false, onAttempt, attributes, onRetry)
 }
 export async function replaceAsset(
   root: string, before: DiskFile, content: string | null, guard: Guard, intent: Intent,
-  attributes?: FileAttributes | null,
+  attributes?: FileAttributes | null,report?:Report,
 ) {
   if (content !== null) {
     const bytes = Buffer.from(content, 'base64')
     check(bytes.length <= assetLimit && bytes.toString('base64') === content, 'INVALID_BINARY')
   }
-  return replaceRecord(root, before, content, guard, intent, true, undefined, attributes)
+  return replaceRecord(root, before, content, guard, intent, true, report?.onAttempt, attributes,report?.onRetry)
 }
 async function replaceRecord(
   root: string, before: DiskFile, content: string | null, guard: Guard, intent: Intent,
   raw: boolean, onAttempt?: () => void, attributes?: FileAttributes | null,
+  onRetry?: (delayMs: number) => void,
 ): Promise<DiskFile> {
   check(content !== before.content, 'NO_CHANGES')
-  const until = performance.now() + 15000
+  const budget=fileBudget()
+  const {until}=budget
   const helper = await prepareEffects()
-  const retry = [100, 250, 600, 1500, 3000]
-  for (let i = 0; ; i++) {
+  for (;;) {
+    remaining(until)
+    onAttempt?.()
+    let committed=false
     try {
-      remaining(until)
-      onAttempt?.()
       await guard()
       const current = await readRecord(root, before.path, raw)
       check(current.identity === before.identity && current.content === before.content, 'DISK_CHANGED')
       const { file, parentId } = await locate(root, before.path)
       check(before.identity.startsWith(parentId + ':'), 'DISK_CHANGED')
       const plan = await attempt(helper, file, parentId, before, content, guard, intent, until, attributes, raw)
+      committed=true
       const actual = await readRecord(root, before.path, raw).catch(() => {
         throw error('EFFECT_UNKNOWN')
       })
@@ -425,11 +471,8 @@ async function replaceRecord(
       }
       return actual
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code !== 'SHARING_VIOLATION' && code !== 'EBUSY') throw err
-      if (i === retry.length) throw error('SHARING_VIOLATION')
-      check(remaining(until) > retry[i], 'EFFECT_TIMEOUT')
-      await pause(retry[i])
+      if(committed)throw error('EFFECT_UNKNOWN')
+      await retryLock(err,budget,onRetry)
     }
   }
 }

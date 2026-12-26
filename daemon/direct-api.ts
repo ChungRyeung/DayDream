@@ -265,13 +265,14 @@ function decode(provider: PaidProvider, result: Awaited<ReturnType<typeof bounde
   )
   return { text: msg.content[0].text, actual: result.model, input_tokens, output_tokens }
 }
-export async function requestAdvice(provider:PaidProvider,model:string,fingerprint:string,input:string,stop:AbortSignal){
+export async function requestAdvice(provider:PaidProvider,model:string,fingerprint:string,input:string,stop:AbortSignal,onSend?:()=>void){
   const {profile,key}=resolveDirect(provider)
   requireValid(key&&profile.available&&profile.fingerprint===fingerprint&&profile.models.includes(model),'PROFILE_CHANGED')
   requireValid(!looksSecret(input)&&!input.includes(key)&&Buffer.byteLength(input)<=16384,'DIRECT_INPUT_BLOCKED')
   const {endpoint,headers,body}=payload(provider,model,input,key,true)
   try{
     stop.throwIfAborted()
+    onSend?.()
     const response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),redirect:'error',
       signal:AbortSignal.any([stop,AbortSignal.timeout(120000)])})
     if(!response.ok){

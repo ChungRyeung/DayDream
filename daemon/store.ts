@@ -7,14 +7,15 @@ import {
   Problem,
   type Run,
   type RunInput,
+  type ReceiptView,
   type Event,
   type messageInput,
 } from '../shared/contracts.ts'
 import { requiresLocalInference, requireLocalInput } from './provider-policy.ts'
 import { hashBody, sha } from '../shared/local.ts'
 
-import { schema, magic, checkVersion, additions } from './database.ts'
-import { openTransfers } from './transition.ts'
+import { schema, magic, checkVersion, additions, readerProtection } from './database.ts'
+import { assertTransferredFiles,openTransfers } from './transition.ts'
 const now = () => new Date().toISOString()
 type Receipt = {
   key: string
@@ -68,6 +69,7 @@ export class Store {
       const fresh = !existsSync(file)
       if (!fresh) checkVersion(dir)
       this.db = new DatabaseSync(file)
+      if(!fresh&&!recoveryOnly)assertTransferredFiles(dir,this.db)
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;`)
       if (fresh) {
         this.db.exec(`BEGIN;
@@ -86,11 +88,21 @@ export class Store {
         writeFileSync(join(dir, 'profile.v2'), this.profileId, { flag: 'wx', flush: true })
       if (readFileSync(join(dir, 'profile.v2'), 'utf8') !== this.profileId)
         throw new Problem(503, 'PROFILE_MISMATCH')
+      const reader=this.find<{protection:number}>('profile-compatibility','reader')
+      if (reader && (!Number.isSafeInteger(reader.protection) || reader.protection<1 ||
+          reader.protection>readerProtection)) throw new Problem(503,'RECOVERY_READER_REQUIRED')
       if (recoveryOnly) return
       // No model request or pending permission is replayed across restarts.
       this.tx(() => {
+        if (!reader || reader.protection<readerProtection)
+          this.save('profile-compatibility','reader',{protection:readerProtection})
         for (const key of this.keys('pending-turn')) this.stopQueue(key, 'blocked', 'DAEMON_RESTARTED')
-        for (const r of this.list())
+        for (const r of this.list()) {
+          // Older builds cleared input.goal but retained its duplicate in
+          // hostPlans[].request. Keep the context/receipt fingerprints.
+          if (r.sessionState==='deleted' && r.hostPlans && !active.includes(r.state)) {
+            this.write({...r,hostPlans:undefined,stateVersion:r.stateVersion+1,latestCursor:r.latestCursor+1},true)
+          }
           if (active.includes(r.state)) {
             this.step(r.id, {
               delivery:
@@ -104,6 +116,7 @@ export class Store {
               reason: 'DAEMON_RESTARTED',
             })
           }
+        }
       })
     } catch (err) {
       this.db?.close()
@@ -138,11 +151,11 @@ export class Store {
   updateTeam(
     id: string,
     update: Pick<Run, 'team' | 'state' | 'phase'> &
-      Partial<Pick<Run, 'review' | 'decisionHash' | 'reason' | 'rejection'>>,
+      Partial<Pick<Run, 'review' | 'decisionHash' | 'reason' | 'rejection' | 'manualSelection' | 'supersededBy'>>,
   ) {
     const r = this.get(id)
     if (!r.team) throw new Problem(409, 'TEAM_REQUIRED')
-    return this.write({ ...r, ...update, stateVersion: r.stateVersion + 1, latestCursor: r.latestCursor + 1 })
+    return this.write({ ...r, ...update, stateVersion: r.stateVersion + 1, latestCursor: r.latestCursor + 1 },false,r)
   }
   // Session lifecycle never owns code, recovery backups, receipt authority
   // or usage evidence. Publish a normal state event for every affected turn.
@@ -162,7 +175,7 @@ export class Store {
       ...(deleting?{
         input:{...r.input,goal:'[삭제한 대화]'},
         summary:undefined, question:undefined, questionExpiresAt:undefined, questionId:undefined,
-        sessionId:undefined, plan:undefined, checkpointId:undefined,
+          sessionId:undefined, plan:undefined, hostPlans:undefined, checkpointId:undefined,
       }:{}),
       sessionState:state,stateVersion:r.stateVersion+1,latestCursor:r.latestCursor+1,
     },true)
@@ -176,7 +189,7 @@ export class Store {
       id,
       stateVersion: r.stateVersion + 1,
       latestCursor: r.latestCursor + 1,
-    })
+    },false,r)
   }
   close() {
     this.db.close()
@@ -218,6 +231,11 @@ export class Store {
           // Keep the original failure; never delete an unconfirmed path.
         }
       }
+      // SQLITE_FULL can roll back a transaction itself. Preserve the reason
+      // after compensations, without returning database paths to clients.
+      const sqlite = err as { code?: string; errcode?: number }
+      if (sqlite?.code === 'ERR_SQLITE_ERROR' && ((sqlite.errcode ?? 0) & 255) === 13)
+        throw new Problem(507, 'PROFILE_NO_SPACE')
       throw err
     } finally {
       this.rollbackActions = undefined
@@ -269,9 +287,24 @@ export class Store {
     })
     this.save('session-checkpoints', run.id, records)
   }
-  private write(run: Run, lifecycle=false) {
+  private write(run: Run, lifecycle=false, previous?:Run) {
     const { id, attemptId, state, phase, stateVersion } = run
-    const e = { runId: id, attemptId, seq: stateVersion, state, phase, stateVersion, at: now() }
+    const e:Omit<Event,'globalId'> = { runId: id, attemptId, seq: stateVersion, state, phase, stateVersion, at: now() }
+    // A run-level attempt is shared by many concurrent agents. Record the
+    // actual role transitions in this transaction instead of parsing phase
+    // labels (node IDs are user-defined and may share prefixes).
+    if (run.team && (previous || stateVersion === 1)) {
+      const changes = Object.values(run.team.roles).flatMap(role => {
+        const prior = previous?.team?.roles[role.id]
+        if (prior && prior.attemptId === role.attemptId && prior.state === role.state &&
+            prior.slotState === role.slotState && prior.patchHash === role.patchHash &&
+            prior.targetHash === role.targetHash && prior.questionId === role.questionId &&
+            prior.reason === role.reason && prior.verdict === role.verdict) return []
+        return [{role:role.id, attemptId:role.attemptId, state:role.state}]
+      })
+      if (changes.length) e.roleUpdates = changes
+    }
+    run.lastActivityAt = e.at
     if (
       !lifecycle && run.hostSessionId && run.sessionState!=='deleted' &&
       (['response_received', 'patch_collected', 'handoff_collected'].includes(phase) ||
@@ -315,6 +348,9 @@ export class Store {
       | 'hostSessionId'
       | 'parentId'
       | 'turn'
+      | 'instructionVersion'
+      | 'submissionSequence'
+      | 'replacesActive'
       | 'route'
       | 'contextHash'
       | 'delivery'
@@ -360,7 +396,7 @@ export class Store {
       id,
       stateVersion: curr.stateVersion + 1,
       latestCursor: curr.latestCursor + 1,
-    })
+    }, false, curr)
   }
   advance(id: string, update: Partial<Run>, patch?: string) {
     return this.tx(() => this.step(id, update, patch))
@@ -430,9 +466,9 @@ export class Store {
     action: string,
     target: string,
     body: unknown,
-    start: () => Pick<Run, 'id'> & { actionResult?: unknown },
+    start: () => Pick<Run, 'id'> & { actionResult?: unknown; actionStatus?: 'recovered_with_changes' },
   ) {
-    if(this.recoveryOnly && !['recover','confirm-kept'].includes(action))
+    if(this.recoveryOnly && !['recover','confirm-kept','offline-file-recovery'].includes(action))
       throw new Problem(503,'DATABASE_RECOVERY_ONLY')
     return this.tx(() => {
       const prev = this.receipt(key)
@@ -454,7 +490,7 @@ export class Store {
           target,
           bodyHash,
           runId: r.id,
-          status: action === 'next' ? 'queued' : 'accepted',
+          status: action === 'next' ? 'queued' : (r.actionStatus ?? 'accepted'),
           ...(r.actionResult === undefined ? {} : { result: r.actionResult }),
         }),
       }
@@ -499,12 +535,24 @@ export class Store {
   finishExport(key: string, status: string, result: unknown) {
     return this.tx(() => this.saveReceipt({ ...this.receipt(key)!, status, result }))
   }
+  // An apply, Undo or recovery result must survive the same crash boundary
+  // as the journal transition. Never replace a previous request's outcome.
+  settleJournal(key: string, snapshot: ReceiptView) {
+    if (!this.db.isTransaction) throw new Error('TRANSACTION_REQUIRED')
+    const prior = this.receipt(key)
+    if (
+      !prior || prior.status !== 'accepted' || prior.runId !== snapshot.runId ||
+      !['apply', 'undo', 'recover'].includes(prior.action) ||
+      prior.target !== (prior.action === 'apply' ? snapshot.runId : snapshot.id)
+    ) throw new Problem(409, 'REQUEST_KEY_CONFLICT')
+    this.saveReceipt({ ...prior, status: snapshot.state, result: snapshot })
+  }
   // Freeze the response in the same transaction as its terminal state.
   // Later recovery / Undo has its own key and cannot replace this snapshot.
   settleFiles(key:string,status:string,snapshot:unknown) {
     if(!this.db.isTransaction)throw new Error('TRANSACTION_REQUIRED')
     const prev=this.receipt(key)
-    if(!prev||prev.status!=='accepted'||!['local-files','pc-file-group','pc-group-undo','pc-group-resume','pc-group-stop'].includes(prev.action))
+    if(!prev||prev.status!=='accepted'||!['local-files','offline-file-recovery','pc-file-group','pc-group-undo','pc-group-resume','pc-group-stop'].includes(prev.action))
       throw new Problem(409,'REQUEST_KEY_CONFLICT')
     this.saveReceipt({...prev,status,result:{...(prev.result as object),snapshot}})
   }

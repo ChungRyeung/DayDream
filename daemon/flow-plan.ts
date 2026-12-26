@@ -38,6 +38,7 @@ import type { Store } from './store.ts'
 
 import { assertFragments } from './subflows.ts'
 import { reusePlan } from './flow-reuse.ts'
+import { bindRuleReplay } from './rule-replay.ts'
 import { checkMemory, memoriesFor } from './flow-memory.ts'
 import { decision, guardFor } from './flow-branches.ts'
 type Reader = (r: FastifyRequest) => string
@@ -188,6 +189,28 @@ function replyFor(engine: Engine, body: FlowInput) {
   )
   return { run, feedback: { role: role.id, question: role.question, memo: reply.memo } }
 }
+// The node retry form can request either a sibling experiment or a revision.
+// Explicit replies and correction routes already carry a single-use decision.
+function rerunParent(engine:Engine,body:FlowInput,planned?:Run){
+  const spec=body.rerun
+  ensure(spec,'INVALID_RERUN')
+  const parent=engine.store.get(spec.parentId)
+  const revision=!!(body.reply||body.corrections)
+  ensure(!parent.collected&&!!parent.input.graph&&parent.team&&
+    (!planned||(planned.id===parent.id&&planned.stateVersion===parent.stateVersion&&
+      planned.attemptId===parent.attemptId&&planned.snapshotHash===parent.snapshotHash)),
+    'STALE_RUN')
+  if(spec.stateVersion!==undefined)ensure(spec.stateVersion===parent.stateVersion,'STALE_RUN')
+  if(revision)ensure(spec.intent!=='compare','INVALID_RERUN')
+  else if(parent.state==='waiting_approval')ensure(!!spec.intent&&!!spec.stateVersion,'RERUN_INTENT_REQUIRED')
+  if(spec.intent==='replace'&&!revision){
+    ensure(spec.stateVersion===parent.stateVersion&&
+      ['waiting_approval','waiting_selection','review_blocked','proposal_ready','stopped','failed','report_ready'].includes(parent.state)&&
+      !parent.receiptId&&!parent.supersededBy&&!parent.paused&&!engine.slots.has(parent.id),
+      'STALE_RUN')
+  }
+  return parent
+}
 export async function planCanvas(
   engine: Engine,
   body: PcFlowInput,
@@ -208,8 +231,10 @@ export async function planCanvas(
   for(const n of graph.nodes)if(n.kind==='Settings')assertSettings(engine.store,n.config)
   let localInference = requiresLocalInference()
   if (rerun) {
-    const parent = engine.store.get(rerun.parentId)
-    ensure(!parent.team?.instructionHash, 'SHARED_RULE_REPLAN_REQUIRED')
+    const parent = rerunParent(engine,body)
+    if(parent.team?.instructionHash)
+      ensure(!requiresLocalInference(parent.input)&&!options.mobileHuman&&!options.botContext&&
+        !options.feedback&&!inspectAll,'SHARED_RULE_REPLAN_REQUIRED')
     localInference ||= requiresLocalInference(parent.input)
     ensure(!parent.input.automation?.botId, 'BOT_RETRY_REQUIRES_RULE', 403)
     ensure(!parent.input.localOnly || graph.localOnly, 'LOCAL_ONLY_REQUIRED', 403)
@@ -446,6 +471,7 @@ export async function planCanvas(
     reuse: reuse.reuse,
     reuseChecks: reuse.reuseChecks,
     reusedCandidateIds: reuse.reusedCandidateIds,
+    sharedInstructions:reuse.sharedInstructions,
     origin: reuse.parent && [reuse.parent.id, reuse.parent.stateVersion, reuse.parent.snapshotHash],
     graphHash,
     root: input.dir,
@@ -465,6 +491,8 @@ export async function planCanvas(
     rerun: reuse.rerun,
     reuseChecks: reuse.reuseChecks,
     reusedCandidateIds: reuse.reusedCandidateIds,
+    sharedInstructions:reuse.sharedInstructions,
+    avoidedCalls:reuse.reuse.length,
     answers,
     plannedCalls: reuse.rerun.filter((id) => !roles.find((r) => r.id === id)?.reason).length,
     corrections:corrections?.link,
@@ -607,19 +635,18 @@ export function launchCanvas(
       ensure(!plan.summary.roles.some(r=>isPaid(r.provider)), 'DIRECT_SCOPE_DENIED',403)
     ensure(!engine.stopped && engine.slots.size < 4, 'ENGINE_BUSY')
     if (plan.input.scope === 'applicable') engine.writer.registry.check(plan.input.dir)
-    if (body.reply||body.corrections) {
-      const { run } = body.corrections?correctionPlan(engine,body):replyFor(engine, body)
-      store.updateTeam(run.id, {
-        team: run.team,
-        state: 'superseded',
-        phase: 'superseded',
-        review: undefined,
-        decisionHash: undefined,
-      })
-    }
+    const parent=body.rerun?rerunParent(engine,body,plan.parent):undefined
+    const replacement=body.corrections?correctionPlan(engine,body).run:
+      body.reply?replyFor(engine,body).run:body.rerun?.intent==='replace'?parent:undefined
     const task=body.workTicket&&{...body.workTicket,dir:plan.input.dir}
     if(task)validateTicket(store,task,!!plan.input.graph?.localOnly)
-    const created=createRun(store,k,plan)
+    const created=bindRuleReplay(store,createRun(store,k,plan),parent,plan.summary.sharedInstructions)
+    // Both records and their state events are part of the same claim. A late
+    // decision cannot claim the former approval between these two writes.
+    if(replacement)store.updateTeam(replacement.id,{
+      team:replacement.team, state:'superseded', phase:'superseded',
+      review:undefined, decisionHash:undefined, supersededBy:created.id,
+    })
     if(task)linkTicket(store,{...task,runId:created.id})
     return created
   })

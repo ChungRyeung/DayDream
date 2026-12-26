@@ -67,7 +67,7 @@
   border-radius: 5px;
   padding: 1px 7px;
   color: var(--meta);
-  font-size: 11px;
+  font-size: var(--dd-caption, 12px);
   white-space: nowrap;
 }
 #studio button[data-studio] {
@@ -248,7 +248,7 @@
   margin-left: auto;
   white-space: nowrap;
   color: var(--meta);
-  font-size: 11px;
+  font-size: var(--dd-caption, 12px);
 }
 .st-signal:before {
   content: '';
@@ -278,7 +278,7 @@
   color: var(--secondary);
   border: 0;
   padding: 3px 5px;
-  min-height: 24px;
+  min-height:var(--dd-control, 24px);
 }
 #studio .st-card button[data-studio]:hover:not(:disabled) {
   background: var(--raised);
@@ -315,11 +315,11 @@
   gap: 10px;
   border-top: 1px solid #222a30;
   color: var(--meta);
-  font: 11px var(--mono);
+  font: var(--dd-caption, 12px) var(--mono);
 }
 .st-card footer small {
   text-transform: uppercase;
-  font-size: 10px;
+  font-size: var(--dd-caption, 12px);
   letter-spacing: 0.06em;
   color: var(--accent);
 }
@@ -361,7 +361,7 @@
   margin-bottom: 10px;
 }
 .st-managed article header {
-  font-size: 11px;
+  font-size: var(--dd-caption, 12px);
   color: var(--meta);
   margin-bottom: 4px;
 }
@@ -375,7 +375,7 @@
   color: var(--live);
   white-space: pre-wrap;
   display: block;
-  font-size: 11px;
+  font-size: var(--dd-caption, 12px);
   margin-top: 5px;
 }
 #studio .st-dialog {

@@ -4,6 +4,102 @@ import { errorText } from './ui.js'
 const dictionary = new Map(
   `
 작업 메뉴|Navigation
+호출 구분|Call type
+전체 호출|All calls
+재시도에 사용한 호출|Calls during retries
+회차 내 추가 호출|Follow-up calls within an attempt
+목적 미기록|Unclassified
+기존 설정|Previous settings
+재실행 설정|Retry settings
+로컬 도구 설정|Local tool settings
+추가 호출과 중간 검사 설정은 유지됩니다. 이 설정을 바꾸거나 다른 종류의 모델로 전환하려면 새 실행을 만드세요.|The retry keeps the additional call limit and intermediate checks. Start a new run to change these settings or switch model types.
+선택 회차 전송|Calls in selected attempt
+실행 전체 전송|Calls across all attempts
+호출 내역|Call history
+실행 회차|Execution attempt
+회차 기록을 다시 선택하세요.|Select the saved attempt again.
+이전 회차 · 읽기 전용|Previous attempt · Read only
+현재 회차로 복귀|Return to current attempt
+현재 회차의 CLI로 복귀|Return to current CLI
+현재 회차|Current attempt
+현재 회차와 비교|Compare with current attempt
+상세와 현재 회차 비교|Show details and compare attempts
+현재 회차의 변경 · 읽기 전용|Current changes · Read only
+— 표시는 미보관 또는 미보고 항목입니다.|A dash indicates an unavailable or unreported field.
+실행 당시의 경로입니다. 정리된 사본은 남아 있지 않을 수 있습니다.|Recorded paths may point to workspaces that have been cleaned up.
+연결된 전달 내역|Transfers for this attempt
+이 회차의 호출 순서와 결과|Calls and results for this attempt
+당시 훅 정의와 지문|Recorded hook definitions and fingerprints
+개별 설정 열기|Open individual settings
+묶음 복제|Duplicate group
+모델에 전달|Sent to model
+설정 출처|Settings sources
+로컬 호출 한도|Local call limit
+상세 검사 결과|Detailed check results
+추가 지시|Additional instructions
+초안과 연결 설정 기준입니다. 실행 검토에서 실제 전송 범위와 권한을 확인하세요.|Based on this draft and its linked settings. Review actual transfers and permissions before launching.
+회차 기록 미보관|No retained attempt information
+실행 당시의 지문|Recorded fingerprint
+준비 중단 후 새 초안|Stop preparation and create a draft
+중단한 후보에서 새 초안 열기|Open a draft from the stopped candidate
+직접 선택한 후보|Manually selected candidate
+선택한 후보의 검사와 검토만 다시 열었습니다. 담당자 재배정은 새 초안에서 지시를 수정한 뒤 진행하세요.|Only the selected candidate's checks and review were reopened. Reassign agents by editing instructions in a new draft.
+현재 실행의 권한, 편집 상태 또는 파일·예산 설정 때문에 자동으로 초안을 열 수 없습니다.|The current permissions, editing state, file operations or budget prevent opening an automatic draft.
+준비를 중단하고 다시 계획할까요?|Stop preparation and replan?
+현재 검사와 승인 요청을 닫고 종료를 확인한 뒤 편집 가능한 새 캔버스를 엽니다. 기존 원본과 실행 기록은 유지됩니다.|The current check and approval request will close. Once stopping is confirmed, an editable canvas will open. The original files and run history are retained.
+이전 승인과 실행 결과, 질문 답변을 가져오지 않습니다. 지시, 파일 범위, 예산과 검사 조건을 다시 확인하세요. 새 실행은 직접 승인해야 시작됩니다.|Previous approvals, results and answers are excluded. Review instructions, file scope, budget and checks again. Starting a new run requires explicit confirmation.
+공통 지시의 수신자를 다시 선택합니다.|Choose recipients for the shared instructions again.
+검사 중인 수정안을 바탕으로 지시 변경|Revise instructions using the current patch
+지시 변경 검토|Review the new instruction
+검사 중 지시 변경|Revise instructions during checks
+재작업 범위|Rework scope
+새 요구사항|New requirement
+수신자와 재실행 범위 검토|Review recipients and rerun scope
+검사 중단 후 재작업|Stop checks and start rework
+이전 검사와 승인 만료|Earlier checks and approvals expired
+이전 수정안|Previous patch
+진행 중인 검사를 종료하고 기존 승인과 검사 결과를 만료합니다. 원본 파일은 그대로 두고 새 실행에서 다시 검토합니다.|Pending checks will stop and previous approvals and test results will expire. A new run will review the work without editing your original files.
+다른 화면에서 처리했거나 요청이 바뀌었습니다. 창을 닫고 최신 실행을 확인하세요.|The request changed or was handled elsewhere. Close this dialog and reopen the latest run.
+현재 상태를 조회할 수 없어 결정을 보류했습니다. 연결 뒤 다시 시도하세요.|Could not read the current state. Reconnect before submitting a decision.
+필요한 묶음 함께 선택|Include required groups
+범위 다시 조회|Refresh selection
+필요한 파일을 확인하고 있습니다.|Reading required files…
+한 묶음 이상 선택하세요.|Select one or more groups.
+묶음 선택과 필수 파일을 다시 확인하세요.|Review the selected groups and required files again.
+현재 조합으로 준비할 수 없습니다.|Cannot prepare this selection.
+테스트 외에 코드 변경을 한 묶음 이상 선택하세요.|Include at least one code change alongside the tests.
+묶음 목록이 바뀌었거나 중복됐습니다. 후보를 다시 여세요.|Groups changed or contain duplicates. Reopen the candidate.
+담당자 열기|Open assigned role
+질문 열기|Open question
+업무 열기|Open task
+질문 노드 열기|Open question node
+답변 검토|Review answer
+업무 상태가 바뀌었습니다. 현재 봇과 새 질문을 다시 확인하세요.|This task changed. Check the current bot and question again.
+선택과 내부 배선 복제 · Ctrl+D|Duplicate selection and internal links · Ctrl+D
+선택 추가|Add to selection
+선택에 추가|Add to selection
+선택에서 제외|Remove from selection
+선택 복제 · Ctrl+D|Duplicate selection · Ctrl+D
+선택 삭제 · Delete|Delete selection · Delete
+입력과 출력 배선|Input and output links
+선택과 내부 배선을 복제했습니다. 외부 연결과 새 역할의 비용 설정을 확인하세요.|Selection and internal wires copied. Review external links and prices for new roles.
+고정된 하위 흐름은 하위 흐름 메뉴에서 복제하세요.|Duplicate pinned workflows from the subflow menu.
+하위 흐름의 고정을 먼저 해제하세요.|Unpin the subflow first.
+선택 출력 제한을 먼저 해제하세요.|Release the output restriction first.
+Shift와 클릭 또는 배경 드래그로 여러 노드를 선택하세요. 선택한 노드를 함께 이동하거나 내부 배선까지 복제할 수 있습니다.|Hold Shift and click nodes or drag over the background. Move the selection together or copy it with its internal wires.
+노드에서 우클릭 또는 Shift+F10으로 설정·배선·참여 CLI를 엽니다. Home·End로 처음과 마지막 노드에 이동하세요. 편집 중 Shift+Space로 선택을 바꾸거나 Shift를 누르고 배경을 드래그해 여러 노드를 선택할 수 있습니다. Ctrl+A로 모두 선택합니다. 묶음 복제는 선택 내부의 배선만 복사합니다.|Right-click or press Shift+F10 on a node for settings, links or its CLI. Home and End focus the first and last nodes. In a draft, Shift+Space toggles a node, Shift+drag selects a region, and Ctrl+A selects all. Group copies keep internal wires only.
+노드와 CLI 사이 이동|Move between nodes and CLI panes
+팀 실행 중 대괄호 키로 이전·다음 역할을 선택하고 F6으로 노드와 참여 CLI 사이를 이동하세요.|Use [ and ] to move between roles during a team run. F6 switches between the node and its live CLI card.
+터미널에 입력하는 동안에는 단축키를 가로채지 않습니다. CLI 카드에 초점을 두고 사용하세요.|These shortcuts work on the CLI card. Inside the terminal, keystrokes go to the CLI.
+출력 연결 복구 중 · 입력 대기|Reconnecting output · Input paused
+출력 일부가 누락됐습니다. 응답 전체를 직접 선택하거나 붙여 넣으세요.|Some output was lost. Select or paste the complete response manually.
+출력 버퍼를 초과해 최근 화면부터 표시합니다.|Output buffer exceeded. Showing the most recent screen.
+참여 CLI 일괄 선택|Select live CLI roles
+모두 참여|Select all eligible roles
+직접 참여 해제|Clear live CLI selections
+연결 입력|Linked inputs
+참여 CLI 선택을 해제한 뒤 휴대폰 공유를 선택하세요.|Clear your live CLI selections before sharing with a phone.
+선택한 역할은 라이브 스튜디오에서 직접 조작하는 공식 CLI로 실행합니다. 나머지 역할은 기존 방식으로 자동 실행합니다.|Control the selected roles in their official CLIs in Live Studio. Other roles follow the automatic workflow.
 작업 영역으로 이동|Skip to content
 실행 목록 너비|Run list width
 상세 패널 너비|Inspector width
@@ -753,6 +849,26 @@ Claude Code 전용 대화 기록 시작|Start recording a Claude Code conversati
 담당과 실행|Roles and runs
 검토 근거|Review evidence
 작성자별 수정 요청|Changes by author
+이전 실행에서 메모 관리|Manage notes in the previous run
+해결|Resolve
+다시 열기|Reopen
+해결됨|Resolved
+미해결|Open
+통합 후보|Combined candidate
+메모와 리뷰로 수정 요청|Request revisions from notes and reviews
+수정 담당자|Author to revise
+직접 선택하세요|Select an author
+수정을 요청할 작성자 한 명을 선택하세요.|Choose one author for this revision.
+이 줄과 일치하는 작성자가 없습니다. 담당 변경 탭에서 원래 패치를 확인하세요.|No contributing author matches this line. Review the original patch under Role changes.
+현재 회차로 돌아가세요.|Return to the current attempt.
+후보가 바뀌었습니다. 변경 내용을 다시 여세요.|The candidate changed. Reopen the diff.
+메모를 다시 열었습니다.|Reopened the note.
+해결한 메모는 전송에서 제외합니다.|Resolved notes are excluded from requests.
+메모 저장|Save note
+메모를 저장했습니다.|Note saved.
+줄 메모 작성|Add a line note
+지금은 기록에만 저장합니다. 수정 요청에서 선택한 뒤 전송합니다.|This note stays in the log until you select it in a revision request.
+지금은 기록에만 저장합니다. 같은 역할을 다시 실행할 때 미해결 메모만 전송됩니다.|This note stays in the log. Only open notes go to the same role when you retry it.
 실행 찾기|Find run
 작업, 폴더, 실행 ID|Task, folder, run ID
 미확인 요청|Unconfirmed requests
@@ -802,8 +918,28 @@ PowerShell 열기|Open PowerShell
 )
 
 const dynamicLabels = [
+  [/^선택 비교 · (\d+)개$/,n=>'Compare selection · '+n],
+  [/^선택 중 실행 차단 · (\d+)개 노드$/,n=>'Blocked nodes in selection · '+n],
+  [/^그 외 실행 차단 · (\d+)$/,n=>'Other blockers · '+n],
+  [/^서로 다른 설정 · (\d+)$/,n=>'Differences · '+n],
+  [/^공통 설정 · (\d+)$/,n=>'Shared settings · '+n],
+  [/^#(\d+) · (현재|이전) · ([a-z_]+) · ([a-zA-Z0-9-]+)$/, (n,state,status,key)=>'#'+n+' · '+(state==='현재'?'Current':'Previous')+' · '+status+' · '+key],
+  [/^(현재|이전) · ([a-zA-Z0-9-]+)$/, (state,key)=>(state==='현재'?'Current':'Previous')+' · '+key],
+  [/^줄을 선택해 해당 변경의 작성자에게 메모하세요\. · 미해결 (\d+)건$/,n=>'Select a line to leave a note for its author · '+n+' open'],
+  [/^통합 후보 ([A-Za-z0-9_+-]+) · 줄 메모$/,id=>'Combined candidate '+id+' · Line note'],
+  [/^(\d+)번 줄에 메모 추가$/,n=>'Add a note on line '+n],
   [/^스킬 (\d+) · 훅 (\d+)$/, (n, h) => n + ' skills · ' + h + ' hooks'],
   [/^확인 (\d+)$/, (n) => 'Check ' + n],
+  [/^전체 파일 · (\d+)$/, n => 'All files · '+n],
+  [/^연결된 요청 · (\d+)$/, n => 'Linked requests · '+n],
+  [/^후보 변경 파일 · (\d+)$/, n => 'Changed files · '+n],
+  [/^기준에서 누락된 검사 · (\d+)$/, n => 'Missing tests from baseline · '+n],
+  [/^건너뛴 검사 · (\d+)$/, n => 'Skipped tests · '+n],
+  [/^포함 · (\d+)$/, n => 'Included · '+n],
+  [/^제외 · (\d+)$/, n => 'Excluded · '+n],
+  [/^필수 · (\d+)$/, n => 'Required · '+n],
+  [/^(\d+)개 복제$/, n => 'Duplicate '+n+' nodes'],
+  [/^(\d+)개 삭제$/, n => 'Delete '+n+' nodes'],
   [
     /^(이번 호출|팀) ([\d,.]+[KMBT]?) 토큰$/,
     (kind, n) => (kind === '팀' ? 'Team' : 'Call') + ' · ' + n + ' tokens',

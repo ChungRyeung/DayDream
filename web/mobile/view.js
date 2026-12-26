@@ -1,4 +1,4 @@
-import { label as originalLabel, name as originalName, model, tone } from './state.js'
+import { label as originalLabel, name as originalName, model, tone, undoGroups, groupSelection } from './state.js'
 import { locale, t } from './language.js'
 
 const label = id => originalLabel(id) === id ? id : t(originalLabel(id))
@@ -84,9 +84,10 @@ export function offline(last) {
     <button data-nav="reload">${icon('reload')} ${t('연결 다시 확인')}</button>
   </div>`
 }
-export function header(detail) {
+export function header(detail, pending = 0) {
   return `<div class="bar">${detail ? goto('back', t('뒤로')) + '<b>'+t('실행 상세')+'</b>' : mark + '<b>DayDream</b>'}
-   <span class="status"><i></i> ${t('PC 연결됨')}</span>${language()}${detail ? goto('reload', t('다시 확인')) : goto('settings', t('알림 설정'))}</div>`
+   ${pending ? `<button class="status" data-nav="home">${t('접수')} ${e(pending)}</button>`
+     : `<span class="status"><i></i> ${t('PC 연결됨')}</span>`}${language()}${detail ? goto('reload', t('다시 확인')) : goto('settings', t('알림 설정'))}</div>`
 }
 export function nav(page) {
   return `<div class="nav">${[
@@ -176,12 +177,39 @@ function tile(r) {
       ${r.phase && label(r.phase) !== label(r.state) ? `<small class="phase">${e(label(r.phase))}</small>` : ''}
     </span>${icon('next')}</button>`
 }
+function receipts(s) {
+  const names = {
+    launch:['실행','Start'], approve:['적용 승인','Apply approval'], decide:['도구 결정','Tool decision'],
+    reject:['반려','Reject'], withdraw:['철회','Withdraw'], cancel:['중지','Cancel'], retry:['재시도','Retry'],
+    prepare:['검토 준비','Prepare'], answer:['답변','Answer'], human:['질문 응답','Answer'],
+    comment:['의견','Comment'], proceed:['계속','Continue'], undo:['되돌리기','Undo'], recover:['복구','Recover'],
+    'bot-toggle':['자동화 변경','Automation'], 'bot-reply':['봇 답변','Bot reply'], 'bot-retract':['답변 철회','Retract reply'],
+  }
+  const cards = (s.unconfirmed ?? []).map(item => {
+    const run = item.runId && s.runs.find(r => r.id === item.runId)
+    const bot = item.botId && s.bots?.find(b => b.id === item.botId)
+    if (!run && !bot) return ''
+    const action = names[item.action]?.[locale() === 'en' ? 1 : 0] ?? t('접수')
+    return `<article>
+      <div class="row"><strong>${e(action)}</strong><small>${e(clock(item.at))}</small></div>
+      <p>${e(run ? run.title : bot.name)}</p>
+      <div class="row">
+        <button data-${run ? 'run' : 'bot'}="${e(run ? run.id : bot.id)}">${t('상태 보기')}</button>
+        <button data-seen="${e(item.key)}">${t('확인했어요')}</button>
+      </div></article>`
+  }).filter(Boolean)
+  if (!cards.length) return ''
+  return `<section>${caption(t('이 기기의 미확인 요청'),cards.length)}
+    <p class="meta">${t('PC에 접수된 기록입니다. 실제 결과는 상태 보기에서 확인하세요. 확인 처리는 이 목록에만 반영됩니다.')}</p>
+    ${cards.join('')}</section>`
+}
 export function home(s) {
   const waiting = s.bots?.map(b=>({...b,pending:b.inboxPending??b.pending})).filter(b=>b.pending) ?? []
   const needs = s.runs.filter((r) => r.needsResponse)
   const other = s.runs.filter((r) => !r.needsResponse)
   return `<div class="row"><h1>${t('실행 현황')}</h1>
    <button class="primary" data-nav="flows">${icon('run')}${t('새 실행')}</button></div>
+   ${receipts(s)}
    ${usagePanel(s.runs)}
    ${s.replay?.length ? section(t('동기화한 실행 기록 · ') + s.replay.length + t('건'), s.replay.map((t) =>
      row(stamp(t.at), e(short(t.runId)) + ' ' + pill(t.state))).join('')) : ''}
@@ -380,6 +408,33 @@ function checks(c) {
 }
 const available = (r, id) =>
   (r.state !== 'waiting_hook_approval' || id === 'cancel') && r.allowedActions.includes(id)
+function groupCaption(g, groups) {
+  const requires = (g.requires ?? []).map(edge => {
+    const id = typeof edge === 'string' ? edge : edge.id
+    return groups.find(item => item.id === id)?.paths.join(', ') || id
+  })
+  return (g.required ? t('필수 · ') : '') + g.paths.join(', ') +
+    (requires.length ? t(' → 함께 필요 · ') + requires.join(' / ') : '')
+}
+function groupChoices(groups, title) {
+  return `<article><h3>${title}</h3>${groups.map(g =>
+    check('group', e(groupCaption(g,groups)),
+      `value="${e(g.id)}" ${g.required ? 'checked disabled' : g.selected === false ? '' : 'checked'}`)
+  ).join('')}<p class="meta" data-group-summary aria-live="polite"></p></article>`
+}
+export function refreshGroupSummary(form, r, ref, action) {
+  const summary = form.querySelector('[data-group-summary]')
+  if (!summary) return
+  const groups = action === 'undo' ? undoGroups(r.receipt) : ref.groups
+  const {ids, excluded, missing} = groupSelection(groups, new FormData(form))
+  const files = rows => rows.flatMap(g => g.paths).join(', ')
+  const count = locale() === 'en' ? `${ids.length} of ${groups.length} groups` : `${groups.length}개 중 ${ids.length}개 선택`
+  const error = !ids.length ? t('한 묶음 이상 선택하세요.') :
+    missing.length ? t('함께 필요한 묶음도 선택하세요.') + ' ' + files(missing) : ''
+  summary.textContent = error || count + (excluded.length ? t(' · 제외 · ') + files(excluded) : '')
+  summary.className = error ? 'ask' : 'meta'
+  form.querySelector('button[type="submit"]').disabled = !!error
+}
 function candidates(r) {
   return r.candidates?.length
     ? `<section>${caption(t('후보 비교'), r.candidates.length)}
@@ -389,11 +444,12 @@ function candidates(r) {
         <div class="row"><h3>${e(name(c.id))}</h3>${pill(c.state)}</div>
         ${c.reason ? `<p>${e(c.reason)}</p>` : ''}
         ${checks(c.check)}
-        ${c.groups?.length ? section(t('변경 묶음 · 휴대폰에서는 전체 선택'), '<ul>'+list(c.groups.map(g=>
-          (g.required?t('필수 · '):t('선택 · '))+g.paths.join(', ')+(g.requires?.length?t(' → 함께 필요 · ')+
-            g.requires.map(id=>c.groups.find(item=>item.id===id)?.paths.join(', ')||id).join(' / '):'')))+'</ul>'):''}
+        ${c.groups?.length ? section(t('변경 묶음'), '<ul>'+list(c.groups.map(g=>
+          (g.required?'':t('선택 · '))+groupCaption(g,c.groups)))+'</ul>'):''}
         ${section(t('변경 파일과 코드'), diff(c.patch))}
-        ${available(r, 'prepare') && c.state === 'passed' && (!r.winner || r.winner === c.id) ? btn('prepare', t('이 후보 전체 선택'), 'wide', i) : ''}
+        ${available(r, 'prepare') && c.state === 'passed' && (!r.winner || r.winner === c.id)
+          ? c.selectable === false ? callout(t('이 후보의 원본과 검사 근거를 PC에서 확인하세요.'))
+            : btn('prepare', t('이 후보의 변경 묶음 선택'), 'wide', i) : ''}
       </article>`,
       )
       .join('')}</section>`
@@ -460,10 +516,14 @@ function review(r) {
     ${r.patch ? section(rev ? t('원본과 최종본 비교') : t('코드 변경'), diff(r.patch), !!rev) : ''}`
 }
 function toolInfo(tool) {
-  return `<h2>${tool.stage === 'review' ? t('최종본 전달 요청') : t('검사 실행 요청')}</h2>
+  const paid=tool.command?.[0]==='paid.node'
+  return `<h2>${paid?(locale()==='en'?'Paid API · approve on PC':'유료 API · PC 승인'):tool.stage === 'review' ? t('최종본 전달 요청') : t('검사 실행 요청')}</h2>
+    ${tool.permission?`<p>${e(tool.permission)}</p>`:''}
+    ${(tool.recipients||[]).map(a=>`<p>${e([a.role,a.provider,a.model,a.target,a.scope,a.attemptId].filter(Boolean).join(' · '))}</p>`).join('')}
+    ${tool.argsHash?`<p class="meta">args ${short(tool.argsHash)} · policy ${short(tool.policyVersion)}</p>`:''}
     <pre>${e(JSON.stringify(tool.command))}</pre>
     <p class="meta">${locale()==='en'?'Expires '+clock(tool.expiresAt):clock(tool.expiresAt)+'까지 유효'} · ${short(tool.fingerprint)}</p>
-    ${callout(tool.stage === 'review' ? t('작업 폴더의 기존 변경까지 리뷰 담당에게 전달될 수 있습니다.') : t('이 PC에서 테스트 코드가 실행됩니다. 신뢰하는 프로젝트만 허용하세요.'))}`
+    ${paid?'':callout(tool.stage === 'review' ? t('작업 폴더의 기존 변경까지 리뷰 담당에게 전달될 수 있습니다.') : t('이 PC에서 테스트 코드가 실행됩니다. 신뢰하는 프로젝트만 허용하세요.'))}`
 }
 export function detail(r) {
   return `<p class="eyebrow">${e(r.project)} · ${e(name(r.recipe))}</p>
@@ -516,7 +576,7 @@ export function actions(r) {
     add('retry', t('답변 후 재실행'), 'primary', question)
   if (r.tool) {
     add('decide', t('거부'), 'danger', 'deny')
-    if (!r.tool.sensitive) add('decide', t('한 번 허용'), 'primary', 'allow_once')
+    if (!r.tool.sensitive && r.tool.command?.[0]!=='paid.node') add('decide', t('한 번 허용'), 'primary', 'allow_once')
   }
   if (!r.candidates?.length) add('prepare', t('최종본 준비'), 'primary')
   if (r.review && r.patch && r.review.generation === r.generation) add('approve', t('승인 검토'), 'primary')
@@ -628,8 +688,8 @@ function describe(action, r, ref) {
        </select></label>
        <label>${e(ref.question || t('추가 지시 (선택)'))}${textEntry('memo', 4096, !!ref.questionId)}</label>
        <p>${locale()==='en'?'Previous results are retained. Reviews and dependent tasks may run again. Only verified local models are used. ':'이전 결과는 보존됩니다. 리뷰와 관련 후속 작업도 다시 실행될 수 있습니다. 검증된 로컬 모델만 사용합니다. '}${r.recipe === 'canvas' ? t('게시한 버전의 모델과 설정으로 실행합니다.') : ''}</p>
-       ${confirm(t('입력 자료와 줄 의견, 답변을 선택한 모델에 전달합니다.'))}`,
-        t('재실행'),
+       <p>${locale()==='en'?'The next step previews the plan without sending to the model.':'다음 단계에서 모델 호출 없이 재실행 계획을 확인합니다.'}</p>`,
+        locale()==='en'?'Preview retry':'재실행 계획 확인',
       ]
     case 'comment':
       return [
@@ -643,7 +703,9 @@ function describe(action, r, ref) {
       return [
         t('최종본 준비'),
         ref
-          ? `<p>${e(name(ref.id))} ${locale()==='en'?'· Compare this entire candidate against the workspace.':'전체를 선택해 현재 작업 폴더와 비교합니다.'}</p>${checks(ref.check)}${diff(ref.patch)}`
+          ? `<h3>${e(name(ref.id))}</h3>${ref.groups?.length ? groupChoices(ref.groups,t('최종본에 포함할 묶음')) : ''}
+            <p>${t('아래 검사와 코드는 후보 전체 기준입니다. 일부만 선택하면 검사와 검토를 다시 진행합니다.')}</p>
+            ${checks(ref.check)}${diff(ref.patch)}`
           : `<p>${t('제안을 현재 작업 폴더와 비교하고 최종본을 준비합니다.')}</p>`,
         t('최종본 준비'),
       ]
@@ -659,17 +721,52 @@ function describe(action, r, ref) {
     case 'recover':
       return [
         action === 'undo' ? t('되돌리기') : t('복구'),
-        receipt(r.receipt) + confirm(t('현재 상태가 확인된 복원 대상만 되돌립니다.')),
+        receipt(r.receipt) +
+          (action === 'undo' ? groupChoices(undoGroups(r.receipt),t('되돌릴 묶음')) : '') +
+          confirm(t('현재 상태가 확인된 복원 대상만 되돌립니다.')),
         t('확인한 파일 복원'),
       ]
   }
 }
 
-export function sheet(action, r, ref) {
-  const [title, body, ok] = describe(action, r, ref)
+function retryReview(plan,draft){
+  const tr=(ko,en)=>locale()==='en'?en:ko
+  const roles=plan.roles.map(r=>{
+    const state=r.reason?tr('제외','Skipped'):r.reuse?tr('재사용','Reuse'):tr('다시 실행','Run again')
+    return `<article><h3>${e(name(r.id))} · ${state}</h3>
+      <p>${e(model(r))}</p>
+      ${r.reason?'<p>'+e(label(r.reason))+'</p>':r.reuse?
+        '<p>'+tr('기존 결과와 입력 조건 일치 · 원 회차 ','Retained result matches the inputs · source attempt ')+short(r.attempt)+'</p>':
+        '<p>'+tr('전송 범위','Files in scope')+' · '+(r.files.map(e).join(' · ')||tr('파일 없음','No files'))+'</p>'+
+        '<p>'+tr('스킬','Skills')+' '+r.skills+' · '+tr('훅','Hooks')+' '+r.hooks+' · '+tr('기억','Memories')+' '+r.memories+'</p>'}
+      </article>`
+  }).join('')
+  const feedback=[
+    plan.previousPatch&&tr('이전 수정안','Previous patch'),
+    plan.failures>0&&tr('실패 근거 ','Failed cases ')+plan.failures,
+    plan.findings>0&&tr('검토 의견 ','Findings ')+plan.findings,
+  ].filter(Boolean).join(' · ')
+  return [tr('재실행 계획 검토','Review retry'),
+    `<p>${tr('예상 호출','Planned calls')} ${plan.calls} / ${plan.maxCalls} · ${plan.timeoutSec}s</p>
+    <p>${tr('기존 실행을 대체합니다. 결과는 이력에 남습니다.','This replaces the previous run. Results stay in history.')}</p>
+    ${plan.approval?'<strong>'+tr('기존 적용 승인이 만료됩니다.','The previous approval expires.')+'</strong>':''}
+    <p>${tr('기존 요청과 연결된 입력, 아래 범위의 자료를 로컬 모델에 전달합니다.','Local models receive the request, linked inputs and the data shown below.')}</p>
+    ${roles}
+    <h3>${e(name(plan.role))} · ${tr('추가 전달 자료','Additional feedback')}</h3>
+    <p>${e(draft.memo||tr('추가 지시 없음','No extra instructions'))}</p>
+    ${feedback?'<p>'+feedback+'</p>':''}
+    <p>${tr('줄 의견','Line comments')} · ${plan.comments.length}</p>
+    ${plan.comments.map(c=>'<p>'+e(c.path)+' '+(c.side==='old'?'−':'+')+e(c.line)+' · '+e(c.text)+'</p>').join('')}
+    <button type="button" data-retry-edit>${tr('대상과 지시 수정','Edit retry')}</button>
+    <p>${tr('계획 만료','Expires')} · ${stamp(plan.expires)}</p>
+    ${confirm(tr('이 계획의 전송 범위와 재실행을 승인합니다.','I approve this retry and its data scope.'))}`,
+    tr('확인하고 재실행','Confirm retry')]
+}
+export function sheet(action, r, ref, retry) {
+  const [title, body, ok] = retry ? retryReview(retry.plan,retry.draft) : describe(action, r, ref)
   const danger = ['cancel', 'logout', 'reject'].includes(action) || ref === 'deny'
   return `<form method="dialog" id="decision" autocomplete="off">
-   <div class="row"><h2 id="sheet-title">${title}</h2>
+   <div class="row"><h2 id="sheet-title" tabindex="-1">${title}</h2>
      <button type="button" class="icon" data-nav="close" aria-label="${t('닫기')}">${icon('close')}</button>
    </div>
    <div class="scroll">${body}</div>

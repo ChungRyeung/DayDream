@@ -81,6 +81,24 @@ const grants = (i: SkillInfo) => [
   ...i.permissions.map((s) => '권한 · ' + s),
   ...i.mcp.map((s) => 'MCP · ' + s),
 ]
+function linkDelta(previous: SkillRelease|undefined, next: SkillRelease) {
+  const before=previous?.links??[]
+  const after=next.links
+  const keys=new Set([...before,...after].map(link=>link.provider))
+  return [...keys].map(provider=>{
+    const oldLink=before.find(link=>link.provider===provider)
+    const newLink=after.find(link=>link.provider===provider)
+    const prior=oldLink && previous ? grants(previous.definition.info) : []
+    const current=newLink ? grants(next.definition.info) : []
+    return {
+      provider,
+      state:!oldLink?'connect':!newLink?'disconnect':'keep',
+      instructionChanged:(oldLink?.instruction??'')!==(newLink?.instruction??''),
+      added:current.filter(g=>!prior.includes(g)),
+      removed:prior.filter(g=>!current.includes(g)),
+    }
+  })
+}
 function validateLinks(links: SkillLink[], d: DefinitionCopy) {
   for (const l of links) {
     need(!isPaid(l.provider) || directEnabled(l.provider), 'SKILL_PROVIDER_DISABLED')
@@ -126,13 +144,27 @@ function affected(s: Store, dir: string, id: string, name: string) {
   const entries: { kind: string; subject: string; role: string; provider: string; state?: string }[] = []
   const touches = (tokens?: string[]) => tokens?.some((t) => t === id || fold(t) === fold(name))
   entries.push(...defaultSkillUsers(s,dir,touches))
-  for (const run of s.list()) {
-    if (!same(dir, run.input.dir)) continue
+  const runs=s.list().filter(run=>same(dir,run.input.dir) && run.sessionState!=='deleted')
+  const direct=new Set<string>()
+  const sources=new Set<string>()
+  const branches:{runId:string;lineage:{session:string;originRun?:string}[]}[]=[]
+  for (const run of runs) {
     const ref = { kind: '실행', subject: run.id, state: run.state }
-    if (touches(run.input.skills))
+    const ctx=run.hostSessionId?s.find<{skills:{id:string}[];lineage:{session:string;originRun?:string}[]}>('context',run.id):undefined
+    if (ctx ? ctx.skills.some(skill=>skill.id===id) : touches(run.input.skills)) {
       entries.push({ ...ref, role: 'single', provider: run.route?.provider ?? run.input.provider ?? '' })
+      direct.add(run.id)
+      if (run.hostSessionId) sources.add(run.hostSessionId)
+    } else if (ctx && ctx.lineage.length>1)
+      branches.push({runId:run.id,lineage:ctx.lineage.filter(src=>src.session!==run.hostSessionId)})
     for (const r of Object.values(run.team?.roles ?? {}))
       if (touches(r.skills)) entries.push({ ...ref, role: r.id, provider: r.provider })
+  }
+  const byId=new Map(runs.map(r=>[r.id,r]))
+  for (const branch of branches) {
+    if (!branch.lineage.some(src=>src.originRun?direct.has(src.originRun):sources.has(src.session))) continue
+    const run=byId.get(branch.runId)!
+    entries.push({kind:'연결된 분기',subject:run.id,role:'상위 스킬에 의존',provider:run.route?.provider??'',state:run.state})
   }
   const rules = ['automation-v1', 'bot-rule'].flatMap((kind) =>
     s.keys(kind).map((k) =>
@@ -314,6 +346,7 @@ async function plan(engine: Engine, input: Change) {
     previous: old ? { ...card(old), instructions: old.definition.instructions } : undefined,
     proposed: { ...card(next), instructions: definition.instructions },
     added,
+    linkDelta:linkDelta(old,next),
     conflicts,
     impact: affected(s, dir, id, definition.info.name),
     restorePoint: old?.revision ?? 0,

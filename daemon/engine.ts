@@ -33,6 +33,7 @@ import {
   looksSecret,
   Problem,
   type Selection,
+  type ToolPlan,
   type RunInput,
   type Run,
 } from '../shared/contracts.ts'
@@ -42,7 +43,6 @@ import {reserveEstimate} from './budget.ts'
 import {openUsage} from './usage-report.ts'
 import { checkCommand, checkSlot, compareChecks, pairedSlot, requireCheckBoundary } from './checks.ts'
 import { testRunner, workspaceTests } from '../web/graph.js'
-import { reviewWave } from '../web/review-merge.js'
 import { lockSelected } from './dependencies.ts'
 import { dispatch, resolveRoute } from './providers.ts'
 import { Sessions, resourceSelection, type Plan } from './sessions.ts'
@@ -105,9 +105,29 @@ export function validateRun(home: string, input: RunInput) {
   }
   if (looksSecret(input.goal)) throw new Problem(400, 'SECRET_DETECTED')
 }
-function fingerprint(run: Run, command: string[], binding?: string) {
+function permissionPlan(run:Run, command:string[], stage:string, plan:ToolPlan={}, draft?:NonNullable<Run['tool']>['localDraft']) {
+  const paid=command[0]==='paid.node'
+  const transfer=stage==='review'&&!paid
+  const check=!draft?.commands&&!transfer
+  const recipients=(plan.targets??[]).map(({role,attemptId,scope})=>{
+    const r=run.team?.roles[role]
+    if(!r || r.reason==='BRANCH_NOT_SELECTED')throw new Problem(409,'STALE_DECISION')
+    return {role,attemptId,scope,provider:r.provider,model:r.model,nodeRole:r.nodeRole,target:r.target}
+  })
+  if(transfer&&!recipients.length)throw new Problem(409,'STALE_DECISION')
+  const policyVersion=hashBody(['tool-plan/1',check?registeredRuntime(normalized(run.input.tests)):stage,
+    check&&run.input.graph?registeredRuntime(normalized(workspaceTests(run.input))):null,
+    recipients.map(({role})=>{const r=run.team!.roles[role];return [r.attemptId,r.identity,r.resourceHash,r.signature]}),
+    run.input.planHash,run.team?.instructionHash])
+  const permission=paid?'유료 API 본문 1회 전송 · PC에서만 허용':transfer?'아래 역할에 검토 자료 1회 전달':
+    draft?.commands?'임시 사본의 지정 도구 1회 · 원본 적용 제외':
+    '표시한 사본에서 검사 · 원본 적용 제외'+(draft?' · 로컬 모델에 검사 요약 반환':'')
+  return {recipients,cwd:plan.cwd??[],argsHash:hashBody(command),policyVersion,permission}
+}
+function fingerprint(run: Run, command: string[], binding:string|undefined, scope:ReturnType<typeof permissionPlan>) {
   return hashBody([
     binding,
+    scope,
     run.attemptId,
     run.input.expectedHash,
     run.patchHash,
@@ -187,15 +207,31 @@ export class Engine {
           model: this.model,
           locks: this.localSlots,
           signal: slot.controller.signal,
-          authorize: (stage, binding, patch, sensitive, localDraft, decisionSignal) =>
-            this.exclusiveDecision(slot,()=>this.authorize(slot, run.id, stage, binding, patch, sensitive, localDraft,decisionSignal)),
+          authorize: (stage, binding, patch, sensitive, localDraft, decisionSignal,plan) =>
+            this.exclusiveDecision(slot,()=>this.authorize(slot, run.id, stage, binding, patch, sensitive, localDraft,decisionSignal,plan)),
           registry: () => this.writer.registry.check(run.input.dir),
         },
         workflow?.plan,
       )
     this.slots.set(run.id, slot)
+    const predecessor = plan?.context.revisionOf && run.parentId ? this.slots.get(run.parentId) : undefined
+    if (predecessor) predecessor.controller.abort()
     slot.done = Promise.resolve()
-      .then(()=>beginOrigin(this.store,run))
+      .then(async () => {
+        if (plan?.context.revisionOf) {
+          if (!predecessor || !run.parentId) throw new Problem(409, 'REWORK_BLOCKED')
+          await predecessor.done
+          slot.controller.signal.throwIfAborted()
+          const old = this.store.get(run.parentId)
+          if (this.stopped || old.state !== 'superseded' || old.supersededBy !== run.id ||
+              old.patchHash !== plan.context.revisionOf.patchHash)
+            throw new Problem(409, old.state === 'unknown' ? 'JOB_UNKNOWN' : 'REWORK_BLOCKED')
+          await guardOrigin(this.store, old)
+          this.sessions.validateDispatch(run)
+          slot.controller.signal.throwIfAborted()
+        }
+        await beginOrigin(this.store,run)
+      })
       .then(() => withHookReview(this.store,run,[
         ...(plan?.resources.hooks??[]),
         ...Object.values(workflow?.canvas?.choices??workflow?.plan?.choices??{}).flatMap(b=>b.resources.hooks)
@@ -248,6 +284,11 @@ export class Engine {
           this.store.advance(run.id, { state: 'unknown', phase: 'quarantined', reason: code })
         else if ((code==='REPO_TAMPERED'||code==='ORIGIN_REVIEW_REQUIRED')&&!current.receiptId)
           this.store.holdOrigin(run.id, code)
+        else if (cancelled && current.supersededBy && current.state === 'cancelling')
+          this.store.advance(run.id, {
+            state: 'superseded', phase: 'superseded', reason: 'INSTRUCTION_REPLACED',
+            paused: false, tool: undefined, review: undefined, decisionHash: undefined,
+          })
         else if (cancelled)
           this.store.advance(run.id, {
             state: 'cancelled',
@@ -310,8 +351,10 @@ export class Engine {
     await Promise.all(Array.from(this.slots.values(), (slot) => slot.done))
     await Promise.all(this.settling)
     while (this.writerInstance?.busy.size) await new Promise((resolve) => setTimeout(resolve, 50))
+    this.writerInstance?.stopMonitoring()
   }
   close() {
+    this.writerInstance?.stopMonitoring()
     this.writerInstance?.registry.close()
   }
   signalCancel(id: string) {
@@ -339,8 +382,9 @@ export class Engine {
       run.stateVersion !== version ||
       !this.slots.get(run.id)?.decide ||
       tool.fingerprint !== hash ||
-      fingerprint(run, tool.command, tool.binding) !== hash ||
-      Date.parse(tool.expiresAt) <= Date.now()
+      (outcome==='allow_once' && fingerprint(run,tool.command,tool.binding,
+        permissionPlan(run,tool.command,tool.stage??'',{cwd:tool.cwd,targets:tool.recipients},tool.localDraft)) !== hash) ||
+      !(Date.parse(tool.expiresAt) > Date.now())
     )
       throw new Problem(409, 'STALE_DECISION')
     return this.store.step(run.id, {
@@ -546,24 +590,13 @@ export class Engine {
     sensitive: boolean,
     localDraft?: {role:string;detail:boolean;commands?:string[]},
     decisionSignal?:AbortSignal,
+    plan?:ToolPlan,
   ) {
     const run = this.store.get(id)
+    const targets=plan?.targets??[]
     const command = localDraft?.commands ??
       (stage === 'review'
-        ? [
-            'Send final files for review',
-            ...(run.input.graph
-              ? Object.values(run.team!.roles)
-                  .filter(
-                    (r) =>
-                      r.reason !== 'BRANCH_NOT_SELECTED' &&
-                      ((r.nodeRole === 'review' && /\.(final|finalChecks)$/.test(r.target ?? '')) ||
-                        (r.nodeRole==='plan' && reviewWave(run.input.graph!,r.id)===3)),
-                  )
-                  .map((r) => r.id)
-              : ['review', 'coverage']
-            ).flatMap((k) => (run.team?.roles[k] ? [run.team.roles[k].provider] : [])),
-          ]
+        ? ['Send final files for review',...targets.map(t=>run.team!.roles[t.role].provider)]
         : checkCommand(normalized(run.input.tests)))
     if(!localDraft?.commands && stage!=='review' && run.input.graph &&
       workspaceTests(run.input).length!==run.input.tests.length){
@@ -580,9 +613,11 @@ export class Engine {
       sensitive = true
     }
     const timeout = 10 * 60 * 1000
+    const scope=permissionPlan(run,command,stage,plan,localDraft)
     const tool = {
       id: randomUUID(),
-      fingerprint: fingerprint(run, command, binding),
+      ...scope,
+      fingerprint: fingerprint(run, command, binding, scope),
       command,
       binding,
       stage,
@@ -611,8 +646,8 @@ export class Engine {
   }
   private async prepare(run: Run, slot: Slot, force: boolean) {
     this.writer.registry.check(run.input.dir)
-    return prepareReview(this.store, run, force, slot.controller.signal, (binding, patch, sensitive) =>
-      this.authorize(slot, run.id, 'final', binding, patch, sensitive),
+    return prepareReview(this.store, run, force, slot.controller.signal, (binding, patch, sensitive,cwd) =>
+      this.authorize(slot, run.id, 'final', binding, patch, sensitive,undefined,undefined,{cwd}),
     )
   }
   private async execute(run: Run, slot: Slot, plan?: Plan) {
@@ -780,7 +815,6 @@ export class Engine {
             if (!plan) throw new Problem(403, 'LOCAL_INFERENCE_REQUIRED')
             requireVerifiedLocal(plan.profile, request.model)
           }
-          if (this.model) await request.beforeSend!()
           if (input.nativeCodex)
             request.native = nativeSession(this.store, run, signal, () => this.sessions.validateDispatch(run))
           const account={planHash:input.planHash??run.contextHash??run.id,calls:0,costLedger:run.costLedger}
@@ -810,7 +844,12 @@ export class Engine {
             account.calls++
             const meter=openUsage(this.store,run,account.calls,{
               id:'single',attemptId:run.attemptId,provider:plan?.provider??input.provider??'unknown',model:req.model,
-            },'role')
+            },'role',true)
+            const before=req.beforeSend
+            req={...req,beforeSend:async phase=>{
+              await before?.(phase)
+              if(phase!=='stage')meter.sent()
+            }}
             req.onMeter=meter.sample
             let usageFailure:string|undefined
             let delivered:Proposal|undefined,reported:unknown,reportedModel:string|undefined
@@ -823,6 +862,7 @@ export class Engine {
               request.onReply?.({...totals},model)
             }
             try{
+              if(this.model)await req.beforeSend!()
               delivered=await (this.model ? this.model(req) : dispatch(plan!.profile,req))
             }catch(error){
               usageFailure=codeOf(error)
@@ -831,9 +871,10 @@ export class Engine {
               const actual=this.store.get(id)
               const observed=delivered?.usage??(input.localSteps?reported:actual.usage)
               const billedModel=delivered?.actualModel??(input.localSteps?reportedModel:actual.actualModel)
-              meter.finish(observed,billedModel,usageFailure)
+              const unsent=meter.awaitingSend&&!delivered&&observed==null
+              meter.finish(observed,billedModel,usageFailure,unsent)
               if(settle){
-                settle(observed,billedModel)
+                settle(observed,billedModel,unsent)
                 if(!signal.aborted)step({costLedger:account.costLedger,phase:'cost_settled'})
               }
             }
@@ -843,7 +884,7 @@ export class Engine {
           if(input.localSteps){
             const result=await localLoop(this.store,run,attemptDir,snap,request,tests,carriedOps,{
               guard,invoke,
-              approve:(binding,patch,commands)=>this.authorize(slot,id,'candidate',binding,patch,true,{role:'single',detail:!!input.localDetail,commands}),
+              approve:(binding,patch,commands,cwd)=>this.authorize(slot,id,'candidate',binding,patch,true,{role:'single',detail:!!input.localDetail,commands},undefined,{cwd:[cwd]}),
               checkHook:async phase=>{
                 if(plan&&grant)await this.runHooks(slot,run,plan,phase,grant)
               },
@@ -991,6 +1032,7 @@ export class Engine {
         hashBody([trees.baseHash, trees.candidateHash, tests]),
         patch,
         sensitive,
+        undefined,undefined,{cwd:(locked?['check-candidate']:['check-base','check-candidate']).map(name=>join(attemptDir,name))},
       )
       if (
         suiteHash(snap.files, tests) !== trees.baseHash ||

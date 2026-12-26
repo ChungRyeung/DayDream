@@ -14,6 +14,29 @@ function Find-CanvasProgram([string[]] $Names) {
     throw "실행 파일을 찾을 수 없습니다. PATH에서 $($Names -join ', ') 항목을 확인하세요."
 }
 
+function Test-DayDreamRuntimeFiles([string]$root) {
+    # Use the same runtime file list as the release archive. A partial extraction
+    # must fail during --check, before setup downloads any dependencies.
+    $release=Get-Content -LiteralPath (Join-Path $root 'tools\release-files.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($release -isnot [array]) { throw 'Expected an array of release filenames.' }
+    foreach ($required in @('package.json','pnpm-workspace.yaml','pnpm-lock.yaml','tsconfig.json',
+        'cli/main.ts','daemon/main.ts','shared/contracts.ts','web/index.html','web/app.js',
+        'daydream.cmd','ac.cmd','live.cmd','web/daydream.ico','tools/shortcut.ps1','tools/selection.mjs','LICENSE','THIRD_PARTY_NOTICES.md')) {
+        if ($required -cnotin $release) { throw "Missing required item in manifest. $required" }
+    }
+    foreach ($file in $release) {
+        if ($file -isnot [string] -or $file -notmatch '^[a-zA-Z0-9._/가-힣 -]+$' -or
+            $file -match '(^/|//|[ .](/|$)|/$)') {
+            throw 'Invalid release manifest path.'
+        }
+        if ($file -match '^(?:\.github|docs|test|web/tests)/') { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) {
+            throw "설치 자료가 누락되었습니다. $file 파일을 확인하세요."
+        }
+    }
+
+}
+
 try {
     Write-Host 'DayDream 설치 환경 확인'
     if (-not [Environment]::Is64BitOperatingSystem -or -not [Environment]::Is64BitProcess -or
@@ -21,32 +44,7 @@ try {
         throw 'Windows x64 환경과 64비트 PowerShell이 필요합니다.'
     }
     Write-Host ('[확인] Windows x64 · ' + [Environment]::OSVersion.Version)
-    foreach ($file in @('package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'cli\main.ts',
-        'daydream.cmd', 'ac.cmd', 'live.cmd', 'web\daydream.svg', 'web\daydream.ico', 'tools\shortcut.ps1',
-        'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third_party\playwright-LICENSE.txt', 'third_party\playwright-NOTICE.txt',
-        'daemon\workflow-tty.ts', 'daemon\interactive-format.ts', 'daemon\provider-progress.ts', 'web\participate.js', 'web\participate.css', 'web\tty-picker.js','web\tty-picker.css',
-        'daemon\studio.ts', 'daemon\conpty.ts', 'daemon\live-control.ts', 'tools\ac-conpty.cs', 'web\studio.js', 'web\studio.css', 'web\orchestration.js', 'web\orchestration.css', 'web\xterm-vendor.js', 'web\xterm-vendor.css',
-        'daemon\run-evidence.ts','daemon\pc-outbox.ts','web\pc-outbox.js','daemon\dependencies.ts','daemon\team-evidence.ts',
-        'daemon\offline-checks.ts', 'daemon\project-index.ts', 'daemon\project-policy.ts', 'daemon\remote-push.ts',
-        'cli\official-handoff.ts',
-        'web\split.css', 'web\draft-graph.js', 'web\canvas-reply.js', 'web\cli-history.js', 'web\setting-defaults.js', 'web\setting-versions.js',
-        'daemon\backup-policy.ts', 'daemon\session-points.ts', 'daemon\skill-delta.ts', 'daemon\remote-push-store.ts',
-        'daemon\bot-conditions.ts', 'daemon\budget.ts', 'daemon\lifecycle.ts', 'web\budget.js', 'web\cost-policy.js',
-        'web\backup-policy.js', 'web\session-points.js', 'web\rerun-impact.js',
-        'web\consult.js', 'web\api-draft.js', 'web\model-advice.js', 'web\project-index.js', 'web\project-index.css', 'web\context-timeline.js',
-        'cli\commands.ts', 'cli\manual.ts', 'cli\tui.ts', 'cli\tui-view.ts', 'cli\tui-actions.ts', 'daemon\edition.ts', 'daemon\direct-api.ts', 'daemon\skills-catalog.ts', 'daemon\skills.ts', 'web\skills.js', 'web\skills.css',
-        'cli\bot.ts', 'daemon\bots.ts', 'daemon\bot-model.ts', 'daemon\bot-state.ts', 'daemon\bot-plan.ts', 'daemon\bot-queue.ts', 'daemon\bot-events.ts', 'daemon\bot-files.ts',
-        'web\bots.js', 'web\bots.css', 'web\bot-views.js', 'web\bot-rules.js', 'daemon\provider-policy.ts',
-        'cli\remote.ts', 'daemon\remote.ts', 'daemon\remote-auth.ts', 'daemon\remote-scope.ts', 'daemon\remote-view.ts', 'daemon\remote-commands.ts',
-        'web\pc-remote.js', 'web\pc-remote.css', 'web\mobile\index.html', 'web\mobile\boot.js', 'web\mobile\app.js', 'web\mobile\state.js',
-        'web\mobile\view.js', 'web\mobile\style.css', 'web\mobile\sw.js', 'web\mobile\manifest.webmanifest', 'web\mobile\icon-192.png', 'web\mobile\icon-512.png',
-        'web\fragments.js', 'web\canvas-advanced.js', 'web\subflows.js', 'web\subflows.css', 'web\automations.js', 'daemon\automations.ts', 'daemon\subflows.ts', 'daemon\flow-reuse.ts', 'daemon\flow-memory.ts', 'daemon\flow-branches.ts', 'daemon\red-green.ts', 'web\graph.js', 'web\canvas.css', 'web\canvas.js', 'web\canvas-model.js', 'web\canvas-view.js', 'web\canvas-stage.js', 'shared\flow.ts', 'cli\flow.ts',
-        'daemon\flow-plan.ts', 'daemon\flow-library.ts', 'daemon\flow-guard.ts', 'daemon\flow-run.ts', 'daemon\main.ts', 'daemon\team-plan.ts', 'daemon\team-run.ts','daemon\role-output.ts', 'daemon\pc-controls.ts', 'cli\ui.ts', 'daemon\codex-chat-schema.json', 'daemon\codex-plan-schema.json', 'daemon\codex-review-schema.json', 'web\index.html', 'web\app.js', 'web\actions.js', 'web\ui.js', 'web\inspector.js', 'web\launch.js', 'web\views.js', 'web\styles.css', 'tools\ac-jobwrap.cs', 'tools\ac-effects.cs', 'tools\local-owner.cs', 'daemon\cloud.ts', 'daemon\local-models.ts', 'daemon\resources.ts', 'daemon\sessions.ts', 'tools\check-reporter.mjs')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) {
-            throw "설치 자료가 누락되었습니다. $file 파일을 확인하세요."
-        }
-    }
-
+    Test-DayDreamRuntimeFiles $root
     $node = Find-CanvasProgram -Names @('node.exe')
     $runtime = & $node -p "process.versions.node + ' ' + process.platform + ' ' + process.arch + ' ' + typeof require('node:sqlite').DatabaseSync"
     if ($LASTEXITCODE -ne 0 -or $runtime -notmatch '^(26\.\d+\.\d+) win32 x64 function$' -or

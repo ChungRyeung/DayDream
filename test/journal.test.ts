@@ -121,7 +121,7 @@ async function fixture(t: TestContext, { existing = false, edit = false, second 
     generation: final.generation,
     postTest: false,
   }
-  async function crash(phase: string, undo = false) {
+  async function crash(phase: string, undo = false, key = randomUUID()) {
     await ctx.close()
     const result = spawnSync(
       process.execPath,
@@ -132,6 +132,7 @@ async function fixture(t: TestContext, { existing = false, edit = false, second 
         run.id,
         phase,
         undo ? 'undo' : 'apply',
+        key,
       ],
       { encoding: 'utf8', windowsHide: true, timeout: 30000 },
     )
@@ -284,10 +285,25 @@ test('hard stop before backup cannot auto-apply', async (t) => {
   assert.equal(r.state, 'aborted_before_write')
   assert.equal(await readFile(f.file, 'utf8'), initial)
 })
+test('restart between backup verification and pending writes retains an exportable backup', async t => {
+  const f = await fixture(t)
+  const key = randomUUID()
+  const r = await f.crash('backup_verified', false, key)
+  assert.equal(r.state, 'aborted_before_write')
+  assert.equal(await readFile(f.file, 'utf8'), initial)
+  assert.ok(r.backupHash)
+  const writer = f.engine().writer
+  assert.equal(JSON.parse(await writer.backupData(writer.journal(r.id))).files[0].content, initial)
+  assert.equal((await f.call('/backups')).rows.find((row: { receipt: string }) => row.receipt === r.id)?.undo, false)
+  assert.deepEqual(f.engine().store.receipt(key)?.result, r)
+})
 test('hard stop between OS effect and receipt confirmation, recovery via existing file ID', async (t) => {
   const f = await fixture(t, { second: true })
-  const r = await f.crash('after_os_write')
+  const key = randomUUID()
+  const r = await f.crash('after_os_write', false, key)
   assert.equal(r.state, 'partial')
+  assert.equal(f.engine().store.receipt(key)?.status, 'partial')
+  assert.equal('request' in r, false)
   const alt = join(f.dir, 'another-profile')
   await mkdir(alt)
   const store = new Store(alt),
@@ -303,12 +319,15 @@ test('hard stop between OS effect and receipt confirmation, recovery via existin
   const restored = await f.call(url + '/recover', { version: r.version, observation: review.observation })
   assert.equal(restored.state, 'failed_rolled_back', JSON.stringify(restored))
   assert.equal(await readFile(f.file, 'utf8'), initial)
+  assert.deepEqual(await f.call(f.root + '/apply', f.approval, key), r)
+  assert.equal((await f.call(url)).state, 'failed_rolled_back')
 })
 test('interrupted Undo resumes only its unfinished operations', async (t) => {
   const f = await fixture(t, { second: true })
   const receipt: ReceiptView = await f.call(f.root + '/apply', f.approval)
   assert.equal(receipt.state, 'applied', JSON.stringify(receipt))
-  const r = await f.crash('effect_confirmed', true)
+  const key = randomUUID()
+  const r = await f.crash('effect_confirmed', true, key)
   assert.equal(r.state, 'partial')
   const other = join(f.project, 'two.mjs')
   await writeFile(other, '// new editor save')
@@ -317,6 +336,39 @@ test('interrupted Undo resumes only its unfinished operations', async (t) => {
   const done = await f.call(url + '/recover', { version: r.version, observation })
   assert.equal(done.state, 'undone', JSON.stringify(done))
   assert.equal(await readFile(other, 'utf8'), '// new editor save')
+  assert.equal(await readFile(f.file, 'utf8'), initial)
+  assert.deepEqual(await f.call(url + '/undo', { version: receipt.version }, key), r)
+  assert.equal((await f.call(url)).state, 'undone')
+})
+test('a damaged backup at the first native barrier stops Apply before any original write', async t => {
+  const f = await fixture(t)
+  const writer = f.engine().writer
+  const key = randomUUID()
+  writer.boundary = (phase, id) => {
+    if (phase === 'pending') writeFileSync(join(f.dir, 'private', 'backups', id + '.json'), 'damaged')
+  }
+  const aborted = await f.call(f.root + '/apply', f.approval, key)
+  assert.equal(aborted.state, 'aborted_before_write')
+  assert.equal(aborted.problem, 'BACKUP_CHANGED')
+  assert.equal(await readFile(f.file, 'utf8'), initial)
+  assert.equal(writer.registry.markers().length, 0)
+  assert.deepEqual(f.engine().store.receipt(key)?.result, aborted)
+})
+test('applied and undone outcomes are committed before their completion notifications', async t => {
+  const f = await fixture(t)
+  const apply = randomUUID(), undo = randomUUID()
+  const engine = f.engine()
+  const snapshots: unknown[] = []
+  engine.writer.boundary = phase => {
+    if (phase === 'applied') snapshots.push(engine.store.receipt(apply)?.result)
+    if (phase === 'undone') snapshots.push(engine.store.receipt(undo)?.result)
+  }
+  const receipt = await f.call(f.root + '/apply', f.approval, apply)
+  assert.equal(receipt.state, 'applied')
+  const restored = await f.call('/receipts/' + receipt.id + '/undo', { version: receipt.version }, undo)
+  assert.equal(restored.state, 'undone')
+  assert.deepEqual(snapshots, [receipt, restored])
+  assert.deepEqual(await f.call(f.root + '/apply', f.approval, apply), receipt)
   assert.equal(await readFile(f.file, 'utf8'), initial)
 })
 test('new IDE saves during apply survive rollback and require explicit confirmation when in conflict', async (t) => {

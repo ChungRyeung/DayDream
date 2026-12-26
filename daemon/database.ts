@@ -6,6 +6,9 @@ import { Problem } from '../shared/contracts.ts'
 import { sha } from '../shared/local.ts'
 export const schema = 2
 export const magic = 0x41435632
+// Advance alongside package.json daydreamReader.protection for incompatible
+// receipt/ownership changes that do not change the SQLite table layout.
+export const readerProtection = 1
 export const additions = `CREATE TABLE objects(kind TEXT, key TEXT, data TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(kind,key));
   CREATE TABLE profile(id TEXT PRIMARY KEY);
   INSERT INTO profile VALUES (lower(hex(randomblob(16))));`

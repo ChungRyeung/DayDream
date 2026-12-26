@@ -265,7 +265,8 @@
 | 작업을 시작하고 이어 가기 | [프로젝트 등록과 실행](docs/workflow-operations.md) · [복구와 역할 대화](docs/workflow-continuity.md) · [실행 계획 변경](docs/plan-revisions.md) |
 | 로컬 모델과 프로젝트 권한 | [로컬 도구 사용](docs/local-turns.md) · [격리 에이전트](docs/managed-tools.md) · [PC 제어](docs/owner-controls.md) |
 | 파일과 데이터 보호 | [파일 작업](docs/file-operations.md) · [프로젝트 정책과 복구](docs/project-recovery.md) · [보안 안내](SECURITY.md) |
-| 기능별 지원 범위 | [v2.4 구현 현황](docs/v2.4-gaps.md) · [실행 확장](docs/execution-extensions.md) · [이전 개발 항목](docs/implementation-16.md) |
+| 정식 출시 준비 | [개발본 사용법과 제약](docs/release-candidate.md) · [v2.4 설계 대조와 수정 우선순위](docs/design-gap-review.md) · [v1.0.0 남은 작업](docs/v1-readiness.md) · [단계별 기록](docs/v2.4-gaps.md) |
+| 기능별 지원 범위 | [실행 확장](docs/execution-extensions.md) · [이전 개발 항목](docs/implementation-16.md) |
 
 ## 이전 버전에서 옮기기
 

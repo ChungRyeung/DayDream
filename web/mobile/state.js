@@ -187,8 +187,24 @@ export function matchesBot(summary, detail) {
     summary.paused === detail.paused
   )
 }
+// Server snapshots need not change when a wall-clock deadline elapses.
+// Missing or invalid deadlines for time-limited decisions fail closed.
+export function decisionDeadline(action, detail, ref) {
+  switch (action) {
+    case 'approve': return Date.parse(detail?.review?.expiresAt)
+    case 'decide': return Date.parse(detail?.tool?.expiresAt)
+    case 'withdraw': return Date.parse(detail?.rejection?.deadline)
+    case 'answer': return Date.parse(detail?.questionExpiresAt)
+    case 'human': return Date.parse(ref?.expiresAt)
+    case 'retry': return ref?.questionId ? Date.parse(ref.questionExpiresAt) : Infinity
+    case 'bot-retract': return Date.parse(ref?.question?.deadline)
+    default: return Infinity
+  }
+}
 export function permitted(s, action, ref) {
   if (!s.online || !s.session || !s.snapshot?.cursor || s.pending) return false
+  if (!(Date.parse(s.session.device?.expiresAt) > Date.now()) ||
+      !(decisionDeadline(action, s.detail, ref) > Date.now())) return false
   if (action === 'logout') return true
   if (action.startsWith('bot-')) {
     const summary = s.snapshot.bots?.find((bot) => bot.id === s.botId)
@@ -206,17 +222,50 @@ export function permitted(s, action, ref) {
     )
   }
   if (action === 'run')
-    return !!s.flow && s.snapshot.flows.some((f) => f.id === s.flow.id && f.version === s.flow.version)
+    return !!s.flow && s.snapshot.flows.some((f) =>
+      f.id === s.flow.id && f.version === s.flow.version && f.publication === s.flow.publication)
   const summary = s.snapshot.runs.find((r) => r.id === s.runId)
   if ((summary?.state==='waiting_hook_approval'||s.detail?.state==='waiting_hook_approval') && action!=='cancel')
     return false
-  if (action === 'human' && (!ref || !s.detail?.human?.includes(ref) ||
-      !(Date.parse(ref.expiresAt)>Date.now()))) return false
+  if (action === 'human' && (!ref || !s.detail?.human?.includes(ref))) return false
+  if (action === 'retry' && (!ref || !s.detail?.roles?.includes(ref) || ref.retryable === false)) return false
+  if (action === 'approve' && (!s.detail.patch || !s.detail.review?.reviewHash ||
+      s.detail.review.generation !== s.detail.generation)) return false
   return (
     matches(summary, s.detail) &&
     summary.allowedActions.includes(action) &&
     s.detail.allowedActions.includes(action)
   )
+}
+
+// One operation per group, including both sides of a move. Recovery is not
+// selectable: its scope is fixed by the in-progress receipt on the PC.
+export function undoGroups(receipt) {
+  const eligible = new Map()
+  for (const file of receipt.actual) {
+    if (!file.restorable || file.restored || !file.group) continue
+    if (!eligible.has(file.group)) eligible.set(file.group, { id:file.group, paths:[] })
+    eligible.get(file.group).paths.push(file.path)
+  }
+  return [...eligible.values()]
+}
+
+export function groupSelection(groups, form) {
+  const chosen = new Set(form.getAll('group'))
+  for (const group of groups) if (group.required) chosen.add(group.id)
+  const included = groups.filter(g => chosen.has(g.id))
+  const excluded = groups.filter(g => !chosen.has(g.id))
+  const dependencies = new Set(included.flatMap(g =>
+    (g.requires ?? []).map(edge => typeof edge === 'string' ? edge : edge.id)))
+  const missing = excluded.filter(g => dependencies.has(g.id))
+  return {ids:included.map(g => g.id), excluded, missing}
+}
+
+function chosenIds(groups, form) {
+  const {ids, missing} = groupSelection(groups, form)
+  if (!ids.length) throw Error('한 묶음 이상 선택하세요.')
+  if (missing.length) throw Error('함께 필요한 묶음도 선택하세요.')
+  return ids
 }
 
 export function payload(action, r, form, ref) {
@@ -235,6 +284,7 @@ export function payload(action, r, form, ref) {
     return {
       id: ref.id,
       version: ref.version,
+      ...(ref.publication ? { publication: ref.publication } : {}),
       answers: Object.fromEntries(ref.questions.map((q, i) => [q.id, required('q' + i)])),
       allowSend: true,
     }
@@ -246,6 +296,8 @@ export function payload(action, r, form, ref) {
     case 'decide':
       return { ...version, fingerprint: r.tool.fingerprint, decision: ref }
     case 'prepare':
+      if (ref?.groups?.length)
+        return { ...version, candidate:ref.id, groupIds:chosenIds(ref.groups, form) }
       return ref ? { ...version, candidate: ref.id, allGroups: true } : version
     case 'approve':
       return {
@@ -273,7 +325,6 @@ export function payload(action, r, form, ref) {
         profile: required('profile'),
         memo: ref.questionId ? required('memo') : input('memo') || undefined,
         answerId: ref.questionId,
-        allowSend: true,
       }
     case 'comment':
       return {
@@ -287,6 +338,8 @@ export function payload(action, r, form, ref) {
         text: required('text'),
       }
     case 'undo':
+      return { ...version, version:r.receipt.version, observation:r.receipt.observation,
+        groups:chosenIds(undoGroups(r.receipt), form) }
     case 'recover':
       return { ...version, version: r.receipt.version, observation: r.receipt.observation }
     default:

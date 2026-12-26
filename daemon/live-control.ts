@@ -19,14 +19,16 @@ import { requiresLocalInference } from './provider-policy.ts'
 import type { ProviderRequest, Proposal } from './provider-types.ts'
 import { WorkflowTTY } from './workflow-tty.ts'
 import { revisePlan } from './host-plan.ts'
-import { revisionOptions, type RevisionOption } from './revision-scope.ts'
+import { loadRules, ruleChannel, ruleReceipt } from './rule-replay.ts'
+import { checkRevisionOptions, revisionOptions, type RevisionOption } from './revision-scope.ts'
 import { patchReferences } from '../web/graph.js'
 
 const channel = 'pc-run-live-v1'
-const ruleChannel = 'pc-team-rules-v1'
 const revision = z.number().int().nonnegative()
 const role = z.string().min(1).max(64)
 const command = z.discriminatedUnion('action', [
+  z.strictObject({revision,action:z.literal('reviseCheck'),stateVersion:z.number().int().positive(),
+    audience:z.string().length(64),text:z.string().trim().min(1).max(1536)}),
   z.strictObject({revision,action:z.literal('answerRole'),role,attempt:z.uuid(),questionId:z.uuid(),
     scope:z.enum(['role','dependent','shared']).optional(),
     resumeCodex:z.literal(true).optional(),
@@ -64,6 +66,8 @@ type Update = {
   at: string
   kind: Command['action'] | 'send' | 'reply' | 'error' | 'check' | 'waiting' | 'advice' | 'clarification'
   attempt?: string
+  roleAttempt?: string
+  fromAttempts?: { role:string; attempt:string }[]
   parent?: number
   role: string
   from: string[]
@@ -86,16 +90,6 @@ function excerpt(s: string, n = 480) {
 }
 function history(store: Store, run: Run) {
   return run.collected ? [] : (store.find<Update[]>(channel, run.id) ?? [])
-}
-function loadRules(store:Store,run:Run) {
-  if (!run.team?.instructionHash || run.collected) return []
-  const values = store.read<string[]>(ruleChannel, run.id)
-  const scopes = run.team.instructionScopes
-  if (!Array.isArray(values) || values.length !== run.team.instructionVersion ||
-      (scopes && scopes.length!==values.length) ||
-      hashBody([run.id,run.attemptId,values,...(scopes?[scopes]:[])]) !== run.team.instructionHash)
-    throw new Problem(409, 'SHARED_RULE_CHANGED')
-  return values
 }
 function stale(): never {
   throw new Problem(409, 'STALE_LIVE_CONTROL')
@@ -133,9 +127,15 @@ export class LiveControl {
   private notes = new Map<string, { attempt: string; text: string; localOnly?: boolean }>()
   private rules: string[] = []
   private changing = false
+  // Only an initial execution can replay its schedule. A reopened manual
+  // selection never inherits this capability.
+  revisionWindow = false
   private partial?:RevisionOption
   get restarting() { return this.partial }
   get revising() { return this.changing }
+  ruleReceipt(id:string) {
+    return ruleReceipt(id,this.rules,this.run.team!.instructionScopes)
+  }
   instructionFor(id:string) {
     if (this.changing) throw new Problem(409, 'SHARED_RULE_CHANGED')
     const scopes=this.run.team!.instructionScopes
@@ -277,15 +277,23 @@ export class LiveControl {
     const draining = running ? this.draining : []
     const recipients = Object.values(team.roles).filter(r => r.identity && r.id !== 'synthesis')
     const sharedCalls = recipients.length + Number(current.input.recipe === 'local-to-review')
-    const reviseAllowed = controllable && !this.changing && this.questions.size > 0 &&
+    const canChange = controllable && !this.changing &&
       !this.hold && !this.consulting && !current.input.automation && !current.parentId &&
-      current.state === 'running' && !current.patchHash && !team.proceed && !team.selected &&
+      !team.proceed && !current.receiptId &&
       !Object.values(team.human ?? {}).some(q => !q.answer) &&
       !this.reused.size && !this.notes.size && !this.meterReason && !team.costLedger?.hold &&
       !consoleView.armed.length && !consoleView.pendingNative.length &&
       !recipients.some(r => this.tty.planned(r) || r.sourceAttempt || r.summary?.startsWith('직접 채택 · ')) &&
       !consoleView.turns.some(t => t.interactive || t.editing || t.steering || t.changing) &&
       this.rules.length < 3
+    const reviseAllowed = canChange && this.questions.size > 0 &&
+      current.state === 'running' && !current.patchHash && !team.selected
+    const duringCheck = this.revisionWindow && canChange && !this.questions.size && !this.waiting.size &&
+      (current.state==='waiting_tool_approval' && current.tool && !current.tool.localDraft &&
+        (current.tool.stage==='candidate' || current.tool.stage==='final') ||
+       (current.state==='running' || current.state==='preparing') &&
+         [...this.activeTools.values()].some(k=>k.startsWith('check.') || k==='workspace.merge'))
+    const options = duringCheck ? checkRevisionOptions(this.run,current) : []
     const sharedAllowed = reviseAllowed && team.calls + sharedCalls <= team.maxCalls
     return {
       runId: this.run.id,
@@ -294,6 +302,7 @@ export class LiveControl {
       controllable,
       console: consoleView,
       sharedAllowed,
+      checkRevision:options.length ? {stateVersion:current.stateVersion,options} : undefined,
       sharedCalls,
       sharedRecipients: sharedAllowed ? recipients.map(r => [r.id,r.provider,r.model].filter(Boolean).join(' · ')) : [],
       instructionVersion: this.rules.length,
@@ -345,6 +354,15 @@ export class LiveControl {
   }
   private append(update: Omit<Update, 'seq' | 'at' | 'files'> & { files?: string[] }, control?: () => void) {
     const event: Update = { files: [], ...update, seq: this.revision + 1, at: new Date().toISOString() }
+    const roles=this.run.team!.roles
+    // Some consultations use the run attempt to authorize a continuation.
+    // Preserve that binding separately from the agent's execution history.
+    const actor=roles[event.role]
+    if (actor) event.roleAttempt=event.attempt && event.attempt!==this.run.attemptId
+      ? event.attempt : actor.attemptId
+    const senders=event.from.flatMap(role=>roles[role]?.attemptId
+      ? [{role,attempt:role===event.role?event.roleAttempt!:roles[role].attemptId}] : [])
+    if(senders.length)event.fromAttempts=senders
     if (event.model) event.model = excerpt(event.model, 128)
     const latest = [...this.events.slice(-119), event]
     this.store.save(channel, this.run.id, latest)
@@ -363,6 +381,13 @@ export class LiveControl {
     if (this.changing) throw new Problem(409, 'SHARED_RULE_CHANGED')
     if (c.revision !== this.revision) stale()
     const kind = c.action
+    if (c.action==='reviseCheck') {
+      const option=state.checkRevision?.options.find(o=>o.digest===c.audience)
+      if (!option || current.stateVersion!==c.stateVersion) stale()
+      if (privateText(c.text)||clean(c.text)!==c.text) throw new Problem(400,'SECRET_DETECTED')
+      this.applyRule(current,c.text,option,'reviseCheck',option.roots[0]??'host',current.attemptId)
+      return
+    }
     if(c.action==='answerRole'||c.action==='deferRole'){
       const pending=this.questions.get(c.questionId)
       const agent=this.run.team!.roles[c.role]
@@ -379,47 +404,7 @@ export class LiveControl {
           ? state.questions.find(q=>q.questionId===c.questionId)?.options.find(o=>o.digest===c.audience)
           : undefined
         if (c.scope==='dependent' ? !partial : !state.sharedAllowed) throw new Problem(409, 'SHARED_RULE_UNAVAILABLE')
-        // Only the operator's new rule is shared. Never forward the question,
-        // which may contain files or pinned memory unavailable to other roles.
-        const team = this.run.team!
-        if (Object.values(team.roles).some(r => r.memories?.some(m =>
-          answer.includes(m.text) && Object.values(team.roles).some(peer =>
-            (!partial || partial.ids.includes(peer.id)) && !m.roles.includes(peer.nodeRole!)))))
-          throw new Problem(403, 'MEMORY_SCOPE_MISMATCH')
-        const rules = [...this.rules, answer]
-        const scopes=[...(team.instructionScopes ?? this.rules.map(()=>null)),partial?.ids??null]
-        const update = {
-          instructionVersion: rules.length,
-          instructionScopes:scopes,
-          instructionHash: hashBody([current.id,current.attemptId,rules,scopes]),
-          canProceed: false,
-        }
-        const recipients=partial?.ids ?? Object.keys(team.roles)
-        this.store.save(ruleChannel,current.id,rules)
-        this.store.step(current.id, {
-          team: { ...team, ...update },
-          hostPlans:revisePlan(current.hostPlans,update.instructionHash,recipients),
-          generation: (current.generation ?? 0) + 1,
-          phase: partial?'dependent_rule_changed':'shared_rule_changed',
-        })
-        this.append({kind, role:c.role, from:['user'], to:'host',attempt:c.attempt,
-          text:'공통 요구사항 v'+rules.length+' · '+(partial ?
-            '적용 대상 '+partial.ids.join(', ')+' · 유지 '+(partial.preserve.join(', ')||'없음') :
-            '전 담당자 대상, 기존 결과 만료 및 진행 중 작업 종료 대기')}, () => {
-          Object.assign(team,update)
-          this.rules = rules
-          if (partial && !partial.restart) {
-            // Downstream calls have not started. Keep independent work, open
-            // questions and provider locks intact. Only this attempt reissues.
-            this.questions.delete(c.questionId)
-            pending.resolve(answer)
-            return
-          }
-          this.partial = partial
-          this.changing = true
-          for (const q of this.questions.values()) q.resolve(undefined)
-          this.questions.clear()
-        })
+        this.applyRule(current,answer,partial,'answerRole',c.role,c.attempt,c.questionId)
         return
       }
       this.append({kind,role:c.role,from:['user'],to:c.role,attempt:c.attempt,
@@ -692,6 +677,52 @@ export class LiveControl {
       )
     }
   }
+  private applyRule(current:Run,answer:string,partial:RevisionOption|undefined,
+      kind:'answerRole'|'reviseCheck',role:string,attempt:string,questionId?:string) {
+    // Only the operator's new rule is shared. Never forward the question,
+    // which may contain files or pinned memory unavailable to other roles.
+    const team = this.run.team!
+    if (Object.values(team.roles).some(r => r.memories?.some(m =>
+      answer.includes(m.text) && Object.values(team.roles).some(peer =>
+        (!partial || partial.ids.includes(peer.id)) && !m.roles.includes(peer.nodeRole!)))))
+      throw new Problem(403, 'MEMORY_SCOPE_MISMATCH')
+    const rules = [...this.rules, answer]
+    const scopes=[...(team.instructionScopes ?? this.rules.map(()=>null)),partial?.ids??null]
+    const update = {
+      instructionVersion: rules.length,
+      instructionScopes:scopes,
+      instructionHash: hashBody([current.id,current.attemptId,rules,scopes]),
+      canProceed: false,
+    }
+    const recipients=partial?.ids ?? Object.keys(team.roles)
+    this.store.save(ruleChannel,current.id,rules)
+    this.store.step(current.id, {
+      team: { ...team, ...update },
+      hostPlans:revisePlan(current.hostPlans,update.instructionHash,recipients),
+      generation: (current.generation ?? 0) + 1,
+      ...(kind==='reviseCheck'?{state:'running' as const,tool:undefined,review:undefined,
+        decisionHash:undefined,patchHash:undefined,candidateHash:undefined,summary:undefined,
+        changed:undefined,check:{status:'unverified' as const,reason:'INSTRUCTION_REPLACED'}}:{}),
+      phase: partial?'dependent_rule_changed':'shared_rule_changed',
+    })
+    this.append({kind, role, from:['user'], to:'host',attempt,
+      text:'공통 요구사항 v'+rules.length+' · '+(partial ?
+        '적용 대상 '+partial.ids.join(', ')+' · 유지 '+(partial.preserve.join(', ')||'없음') :
+        '전 담당자 대상, 기존 결과 만료 및 진행 중 작업 종료 대기')}, () => {
+      Object.assign(team,update)
+      this.rules = rules
+      if (partial && !partial.restart && questionId) {
+        const pending = this.questions.get(questionId)
+        this.questions.delete(questionId)
+        pending?.resolve(answer)
+        return
+      }
+      this.partial = partial
+      this.changing = true
+      for (const q of this.questions.values()) q.resolve(undefined)
+      this.questions.clear()
+    })
+  }
   async wait(key: string, signal: AbortSignal) {
     signal.throwIfAborted()
     if (this.changing) throw new Problem(409,'SHARED_RULE_CHANGED')
@@ -837,6 +868,7 @@ export class LiveControl {
     this.append({
       kind: 'error',
       role: r.id,
+      attempt: r.attemptId,
       from: [r.id],
       to: 'host',
       text: excerpt(r.reason ?? r.state),
@@ -895,11 +927,13 @@ export function registerLiveControl(
   app.post('/api/runs/:id/live', { bodyLimit: 16384 }, async (req) => {
     const c = command.parse(req.body)
     const { run, runId, live } = lookup(req)
-    store.claim(key(req), 'live-control', runId, c, () => {
+    const {fresh}=store.claim(key(req), 'live-control', runId, c, () => {
       if (!live) throw new Problem(409, 'LIVE_CONTROL_CLOSED')
       live.change(c, run)
       return { id: runId }
     })
+    if (fresh && c.action==='reviseCheck' && run.state==='waiting_tool_approval')
+      engine.signalDecision(runId,'cancelled')
     return read(req)
   })
 }

@@ -1,5 +1,5 @@
 import { defaultOllamaModel } from './graph.js'
-import { consultation, liveMetrics, confirmTeamAnswer, dependentChoices } from './consult.js'
+import { consultation, liveMetrics, confirmTeamAnswer, dependentChoices, checkRevisionChoices, confirmCheckRevision } from './consult.js'
 import { e, errorText, icon, label, providers, roleName, size, stamp, tone } from './ui.js'
 import { kindsKO, rolesKO } from './canvas-model.js'
 import { nodeState } from './canvas-stage.js'
@@ -11,6 +11,7 @@ const presets = [
   ['review', 'codex'],
 ]
 const kinds = {
+  reviseCheck:['검사 중 지시 변경','list'],
   answerRole:['질문 답변','chat'],
   deferRole:['답변 보류','timer'],
   meter: ['사용량 기준', 'timer'],
@@ -158,6 +159,7 @@ function workflowEvents(run, live) {
       seq: index,
       at: item.at,
       role: item.id,
+      attempt:item.attemptId,
       from: [],
       to: item.id,
       state: item.state,
@@ -165,7 +167,8 @@ function workflowEvents(run, live) {
       files: [],
     }))
     .filter((x) => !details.has(x.role))
-  return [...records, ...(live?.events || [])].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  const exchanges=(live?.events||[]).map(row=>row.roleAttempt?{...row,attempt:row.roleAttempt}:row)
+  return [...records, ...exchanges].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
 }
 const compactName = (item) =>
   item.provider === 'ollama' && item.model === defaultOllamaModel
@@ -315,6 +318,11 @@ function scaffold() {
         <textarea aria-label="다음 호출에 전달할 지시" placeholder="다음 호출에 전달할 지시를 작성하세요" rows="2" maxlength="2048" spellcheck="false"></textarea>
         <div class="orch-action"><small>선택한 모델에 전송 · 비밀 정보 제외</small><button type="button" data-orch-submit class="primary">${icon('send', 14)}지시 등록</button></div>
       </div>
+      <details data-check-revision hidden><summary>검사 중 지시 변경</summary>
+        <label>재작업 범위<select data-check-scope></select></label>
+        <label>새 요구사항<textarea data-check-goal rows="2" maxlength="1536"></textarea></label>
+        <button type="button" data-change-check>수신자와 재실행 범위 검토</button>
+      </details>
       <details class="orch-consult" hidden></details>
       <details class="orch-paid" hidden><summary>PC에서 유료 API 자문을 받아 로컬 역할에 예약</summary>
         <p>PC 터미널에서 실행하세요. 매 전송마다 내용을 확인하고 비용에 동의해야 합니다. 예약 후 배정 재개 전까지 지시를 편집하거나 취소할 수 있습니다.</p>
@@ -331,7 +339,7 @@ function scaffold() {
   </section>`
 }
 
-export function createOrchestration({ root, get, post, toast, onEvents, pick, onUnavailable }) {
+export function createOrchestration({ root, get, post, toast, onEvents, pick, viewAttempt, readOnly, onUnavailable }) {
   root.innerHTML = scaffold()
   const $ = (s) => root.querySelector(s)
   const diagram = $('.orch-diagram'),
@@ -422,13 +430,22 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
   }
   function controls(m) {
     const box = $('.orch-controls')
-    box.hidden = manual || !live?.controllable
+    box.hidden = manual || !live?.controllable || !!readOnly?.()
     if (box.hidden) {
       $('.orch-pending').textContent = ''
       return
     }
     const { editable, pending, paused, pausing, waiting } = live
     const held = paused || pausing
+    const revision=$('[data-check-revision]')
+    const choices=live.checkRevision?.options||[]
+    revision.hidden=!choices.length
+    if (choices.length) {
+      const target=$('[data-check-scope]')
+      const options=checkRevisionChoices(choices)
+      if (target.dataset.snapshot!==options) target.innerHTML=target.dataset.snapshot=options
+      $('[data-change-check]').disabled=busy||offline
+    }
     const questions=$('[data-live-questions]')
     const questionSet=(live.questions||[]).map(q=>[q.questionId,q.resumeUntil,...(q.options||[]).map(o=>o.digest)].join('/')).join('|')+String(!!live.sharedAllowed)
     if(questions.dataset.ids!==questionSet){
@@ -554,8 +571,8 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
     warn.hidden = manual || (!offline && !commandError)
     if (!offline) warn.textContent = commandError
     const hint = $('.orch-hint')
-    hint.hidden = !manual && !!live?.controllable
-    hint.textContent = manual
+    hint.hidden = !manual && !!live?.controllable && !readOnly?.()
+    hint.textContent = !manual&&readOnly?.()?'참여 창에서 현재 회차로 복귀하면 지시와 질문 응답을 사용할 수 있습니다.':manual
       ? '전달한 텍스트는 대상 CLI에서 확인 후 직접 제출하세요.'
       : '역할을 눌러 기록을 좁히고, 항목을 펼쳐 내용과 파일을 확인하세요.'
     controls(m)
@@ -590,7 +607,7 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
     }
   }
   async function act(action, fields = {}) {
-    if (closed || busy || offline || !live?.controllable) return
+    if (closed || busy || offline || !live?.controllable || readOnly?.()) return
     const body = { revision: live.revision, action, ...fields }
     if (action === 'instruct' || action === 'clear') {
       if (!live.editable.includes(target)) return
@@ -633,6 +650,7 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
   }
   function draft(role, text) {
     if (
+      readOnly?.() ||
       closed ||
       busy ||
       offline ||
@@ -668,6 +686,8 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
       commandError = ''
       live = null
       drafts.clear()
+      $('[data-check-goal]').value=''
+      $('[data-check-revision]').open=false
       $('[data-token-limit]').value=''
       $('.orch-meter').open=false
       choose('')
@@ -685,6 +705,8 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
     if(!manual && row?.dataset.eventRole && run){
       const {eventRole:id,eventAttempt:attempt}=row.dataset
       if(attempt && run.team?.roles[id] && run.team.roles[id].attemptId!==attempt){
+        if(viewAttempt&&run.team.attempts?.some(actor=>actor.id===id&&actor.attemptId===attempt))
+          return viewAttempt(run.id,id,attempt)
         toast('이전 시도의 기록입니다. 현재 호출로 개입 대상을 바꾸지 않았습니다.')
         return
       }
@@ -692,7 +714,18 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, on
     }
     const button = event.target.closest('button')
     if (!button || button.disabled) return
+    if(readOnly?.()&&button.closest('.orch-controls'))return
     const d = button.dataset
+    if ('changeCheck' in d) {
+      const revision=live?.checkRevision
+      const option=revision?.options.find(o=>o.digest===$('[data-check-scope]').value)
+      const field=$('[data-check-goal]')
+      const text=field.value.trim()
+      if (!text) return field.focus()
+      if (!option || !confirmCheckRevision(option,text)) return
+      return void act('reviseCheck',{stateVersion:revision.stateVersion,audience:option.digest,text})
+        .then(sent=>{if(sent && field.value.trim()===text)field.value=''})
+    }
     if(d.disconnectCodex){
       const q=live?.questions?.find(x=>x.questionId===d.disconnectCodex&&x.resumeCodex)
       if(!q||!window.confirm('이 질문에서 이전 대화를 재개할 권한을 해제합니다. Codex 자체 기록은 유지되며 답변은 새 시도로 보낼 수 있습니다. 계속할까요?'))return

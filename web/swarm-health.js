@@ -28,6 +28,8 @@ export function swarmCost(id, run, live) {
   const role = run?.team?.roles?.[id]
   if (!role || role.sourceAttempt) return
   const m = live?.runId === run.id ? live?.budget?.meters?.[id] : null
+  const total=m?.attemptUsage??role.attemptUsage
+  if(total)return total.input_tokens!=null&&total.output_tokens!=null?total.input_tokens+total.output_tokens:undefined
   const u = role.usage
   const row = u
     ? {

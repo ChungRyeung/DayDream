@@ -4,6 +4,41 @@ import { randomUUID } from 'node:crypto'
 import { mobileFixture, model } from './fixtures/mobile.ts'
 import { sha } from '../shared/local.ts'
 
+test('PC snapshot returns only changed runs and falls back to a full read for an old epoch or backlog', async t => {
+  const { api, store, dir, close } = await mobileFixture()
+  t.after(close)
+  const input = {dir, files:['total.mjs'], tests:[], base:'current', goal:'Synthetic example',
+    expectedHash:sha('base'), recipe:'single', scope:'proposal_only', allowSend:true} as const
+  const add = () => store.create(randomUUID(), {...input, files:[...input.files], tests:[]})
+  const first = add()
+  const second = add()
+  const original = await api('runs/snapshot')
+  const since = 'runs/snapshot?epoch=' + original.epoch + '&since=' + original.cursor
+  const list = t.mock.method(store,'list')
+  const idle = await api(since)
+  assert.deepEqual(idle.changes, [])
+  assert.equal(idle.base, original.cursor)
+  assert.equal(idle.cursor, original.cursor)
+  assert.ok(!idle.runs && idle.at > 0)
+  const a = add()
+  store.advance(first.id,{state:'running',phase:'initial'})
+  const b = add()
+  store.advance(first.id,{phase:'submitted'})
+  const page = await api(since)
+  assert.equal(list.mock.callCount(),0)
+  assert.deepEqual(page.created,[b.id,a.id])
+  assert.equal(page.changes.length,3)
+  assert.equal(page.changes.find((r:{id:string})=>r.id===first.id).phase,'submitted')
+  assert.ok(!JSON.stringify(page).includes(second.id))
+  const restarted = await api('runs/snapshot?epoch=expired&since='+page.cursor)
+  assert.deepEqual(restarted.runs.map((r:{id:string})=>r.id), [b.id,a.id,second.id,first.id])
+  assert.deepEqual((await api(since+'0000')).runs,restarted.runs)
+  store.tx(()=>{for(let i=0;i<201;i++)store.step(a.id,{phase:'phase'+i})})
+  const backlog = await api(since)
+  assert.equal(backlog.runs[1].phase,'phase200')
+  assert.equal(backlog.cursor,store.eventHighWater())
+})
+
 test('V89 PC request journal survives a lost reply and rejects a changed digest without retransmission', async (t) => {
   const { api, pc, store, dir, close } = await mobileFixture()
   t.after(close)

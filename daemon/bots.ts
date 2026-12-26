@@ -83,6 +83,11 @@ const acceptMemory = target.extend({
 })
 const ok = { ok: true }
 const visible = (b: Bot) => b.shared && !b.localOnly && isAllowedLocalModel(b.provider, b.model)
+const mobileEpoch = (s: Store, id: string) => s.find<number>('remote-bot-receipt-epoch', id) ?? 0
+function publication(s: Store, id: string) {
+  const epoch = mobileEpoch(s, id)
+  return epoch ? hashBody(['bot-publication', id, epoch]) : undefined
+}
 function visibleRule(s: Store, b: Bot, r?: Rule) {
   if (!r || r.botId !== b.id || r.localOnly || !visible(b)) return false
   try {
@@ -122,8 +127,8 @@ export class BotService extends BotQueue {
     // Never move the recommendation badge to a different alternative by
     // dropping one row. Suppress all generated options if any are private.
     const guide = question?.guidance
-    const hideGuide = mobile && question && guide &&
-      [question.text,guide.blocked,...question.choices,...guide.impacts].some(v=>
+    const hideGuide = mobile && question &&
+      [question.text,...question.choices,...(guide ? [guide.blocked,...guide.impacts] : [])].some(v=>
         safe(v)!==v || /(?:^|[\s(])(?:\/[^/\s]|~\/)|[\w.-]+@[\w.-]+\.\w+/.test(v))
     return {
       id,
@@ -251,6 +256,7 @@ export class BotService extends BotQueue {
         return shared&&!visibleItem(s,i)?[]:[this.viewItem(i,true,shared)]
       })
     const { id, name, slug, paused, pending, active } = this.card(b, rows)
+    const revision = publication(s,id)
     return {
       id,
       name: label(name),
@@ -263,7 +269,8 @@ export class BotService extends BotQueue {
       questions: rows
         .filter((i) => i.status === 'needs_response' && i.question && !i.question.decisionId)
         .map((i) => hashBody([i.id, i.version])),
-      cursor: hashBody([id, name, slug, paused, list, rows]),
+      publication: revision,
+      cursor: hashBody([id, name, slug, paused, list, rows, revision]),
       items: rows,
       rules: list,
     }
@@ -278,13 +285,14 @@ export class BotService extends BotQueue {
   }
   mobileReceipt(ref: string) {
     const s = this.store
-    const receipt = s.find<{ botId: string; ruleId?: string; hash: string }>('remote-bot-command', ref)
+    const receipt = s.find<{ botId: string; ruleId?: string; definition?: number; hash: string; epoch?:number }>('remote-bot-command', ref)
     if (!receipt) return
+    if ((receipt.epoch ?? 0) !== mobileEpoch(s, receipt.botId)) return
     const owner = s.find<Bot>(botKind, receipt.botId)
     if (!owner || !visible(owner)) return
     if (receipt.ruleId) {
       const r = s.find<Rule>(ruleKind, receipt.ruleId)
-      if (!visibleRule(s, owner, r)) return
+      if (!visibleRule(s, owner, r) || (receipt.definition ?? 1) !== (r?.definition ?? 1)) return
     }
     return receipt
   }
@@ -358,7 +366,11 @@ export class BotService extends BotQueue {
             saveRule(s, r)
           }
         } else b.generation = prior.generation
-        if (!b.shared && prior.shared) this.clearMobileDecisions(prior)
+        if (!b.shared && prior.shared) {
+          this.clearMobileDecisions(prior)
+          const previous = mobileEpoch(s,key)
+          s.save('remote-bot-receipt-epoch', key, previous + 1)
+        }
         this.files.edit(key, data.filesVersion, {
           role,
           memory,
@@ -516,6 +528,7 @@ export class BotService extends BotQueue {
     device: string,
     request: string,
     active: () => void,
+    onAccepted?: () => void,
   ) {
     const s = this.store,
       ref = device + '/' + request,
@@ -528,6 +541,10 @@ export class BotService extends BotQueue {
     active()
     const owner = s.find<Bot>(botKind, botId)
     ensure(owner && visible(owner), 'REMOTE_DENIED', 403)
+    // Revoking and later sharing a bot can preserve item/rule versions.
+    // A decision created under the old publication must stay invalid.
+    const {publication: revision, ...body} = raw as Record<string,unknown>
+    ensure(revision === publication(s,botId), 'REMOTE_DENIED', 403)
     if (targetRule) ensure(visibleRule(s, owner, targetRule), 'REMOTE_DENIED', 403)
     if (action !== 'toggle') {
       const itemId = id.parse((raw as { itemId?: string }).itemId)
@@ -544,16 +561,21 @@ export class BotService extends BotQueue {
     }
     const prior = s.find<{ hash: string }>(ns, ref)
     if (prior) {
+      ensure(this.mobileReceipt(ref), 'REMOTE_DENIED', 403)
       ensure(prior.hash === hash, 'REQUEST_KEY_CONFLICT')
       return ok
     }
     const apply =
-      action === 'toggle' ? await this.change(key, raw, true) : () => this.answer(key, action, raw, device)
+      action === 'toggle' ? await this.change(key, body, true) : () => this.answer(key, action, body, device)
     return s.tx(() => {
       active()
+      ensure(revision === publication(s,botId), 'REMOTE_DENIED', 403)
       ensure(!s.find(ns, ref) && !s.find('remote-command', ref), 'REQUEST_KEY_CONFLICT')
       apply()
-      s.save(ns, ref, { botId, ruleId, hash })
+      const epoch = mobileEpoch(s,botId)
+      const definition = ruleId ? rule(s,ruleId).definition : undefined
+      s.save(ns, ref, { botId, ruleId, definition, hash, epoch })
+      onAccepted?.()
       return ok
     })
   }
@@ -725,6 +747,16 @@ export class BotService extends BotQueue {
       webhook: this.hooks.enabled,
     }))
     app.get('/api/bots/:id', async (req) => this.detail(bot(s, param(req))))
+    // A confirmation poll must not reread the bot's files, answers or logs.
+    app.get('/api/bots/:id/decision-state',async req=>{
+      const b=bot(s,param(req))
+      return {id:b.id,generation:b.generation,paused:b.paused,
+        items:items(s,b.id).filter(i=>i.question&&i.status==='needs_response'&&
+          visibleItem(s,i)&&i.generation===b.generation).map(i=>({
+          id:i.id,version:i.version,decisionId:i.question?.decisionId,deadline:i.question?.deadline,
+        })),
+        rules:rules(s,b.id).map(r=>({id:r.id,version:r.version,enabled:r.enabled}))}
+    })
     app.get('/api/bots/:id/items', async (req) => ({ items: this.detail(bot(s, param(req))).items }))
     app.get('/api/bots/:id/automations', async (req) => ({ rules: this.detail(bot(s, param(req))).rules }))
     app.post('/api/bots', async (req) => this.profile(req, 'create'))

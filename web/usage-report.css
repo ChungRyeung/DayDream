@@ -21,7 +21,7 @@
 }
 .um-panel small, .um-note {
   display: block;
-  font-size: 11px;
+  font-size: var(--dd-caption, 12px);
   line-height: 1.6;
   color: var(--meta);
 }
@@ -80,7 +80,7 @@
 .um-panel button.um-call:hover, .um-panel button.um-call:focus-visible { border-color: var(--primary); }
 .um-call span { color: var(--secondary); font-size: 12px; }
 .um-scroll { max-width: 100%; overflow-x: auto; }
-.um-scroll table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.um-scroll table { width: 100%; border-collapse: collapse; font-size: var(--dd-caption, 12px); }
 .um-scroll th, .um-scroll td { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: right; }
 .um-scroll th:first-child { text-align: left; overflow-wrap: anywhere; }
 .um-scroll td, .um-scroll thead th { white-space: nowrap; }
@@ -114,4 +114,4 @@
 .um-map .um-h3 { background: color-mix(in srgb, var(--primary) 55%, var(--line)); }
 .um-map .um-h4 { background: color-mix(in srgb, var(--primary) 74%, var(--line)); }
 .um-map .um-h5 { background: var(--primary); }
-.um-badge { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.um-badge { font-size: var(--dd-caption, 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,6 +1,7 @@
 import { StringDecoder } from 'node:string_decoder'
 import { createInterface } from 'node:readline/promises'
 import { active, version, type Event } from '../shared/contracts.ts'
+import { roleAttempts } from '../web/attempts.js'
 import { openLease, readLease } from './manual.ts'
 import type { Live } from './team-control.ts'
 import { action, answerText, type Client, type External } from './tui-actions.ts'
@@ -10,11 +11,13 @@ import {
   plain,
   botEntries,
   candidates,
+  roleColumns,
   panelCount,
   type Hooks,
   type RunView,
   type BotSummary,
   type BotView,
+  type DecisionWatch,
   type State,
 } from './tui-view.ts'
 
@@ -85,13 +88,47 @@ export class Dashboard {
     this.client = client
     this.external = external
   }
+  private async stillCurrent(w:DecisionWatch) {
+    const inTime=()=>!w.deadline||Date.parse(w.deadline)>Date.now()
+    if(!inTime())return false
+    const api=this.client.api
+    if('botId' in w){
+      const bot=await api<{id:string;generation:number;paused:boolean;
+        rules:{id:string;version:number;enabled:boolean}[]
+        items:{id:string;version:number;decisionId?:string;deadline?:string}[]
+      }>('/bots/'+w.botId+'/decision-state')
+      if(bot.id!==w.botId||bot.generation!==w.generation)return false
+      if(w.ruleId)return bot.rules.some(r=>r.id===w.ruleId&&r.version===w.version&&
+        r.enabled===w.enabled&&(!bot.paused||r.enabled))
+      return !bot.paused&&inTime()&&bot.items.some(i=>i.id===w.itemId&&i.version===w.version&&
+        i.decisionId===w.decisionId&&i.deadline===w.deadline)
+    }
+    const base='/runs/'+w.runId
+    const state=await api<{stateVersion:number;allowedActions:string[];receiptId?:string;receiptVersion?:number}>(base+'/decision-state')
+    if(w.version!==state.stateVersion||w.action&&!state.allowedActions.includes(w.action))return false
+    if(w.receiptId&&(w.receiptId!==state.receiptId||w.receiptVersion!==state.receiptVersion))return false
+    if(w.revision!==undefined){
+      const live=await api<Live>(base+'/live')
+      if(!live.controllable||live.revision!==w.revision)return false
+    }
+    return inTime()
+  }
   async refresh(force = false) {
     const s = this.s,
       api = this.client.api
-    if (!force && (this.reading || s.busy || s.draft || s.choice)) return
+    if (!force && (this.reading || s.busy || s.draft || (s.choice&&!s.choice.watch))) return
     this.reading = true
     const generation = ++this.generation
     try {
+      const choice=s.choice,watch=choice?.watch
+      if(!force&&watch){
+        const current=await this.stillCurrent(watch)
+        if(generation!==this.generation||s.choice!==choice)return
+        if(current)return
+        s.choice=undefined
+        s.message='다른 화면에서 결정했거나 요청이 변경·만료되어 확인 창을 닫았습니다.'
+        force=true
+      }
       s.features ??= (await api<{ features: string[] }>('/health')).features
       const [events, bots] = await Promise.all([
         api<Event[]>('/events?after=' + this.after).catch(err=>{
@@ -134,7 +171,8 @@ export class Dashboard {
         }
       }
       let live:Live|undefined
-      if (r?.team && s.features.includes('web_outbox') && active.includes(r.state) && r.state !== 'cancelling') {
+      if (r?.team && s.features.includes('web_outbox') &&
+        ((active.includes(r.state) && r.state !== 'cancelling') || roleColumns(s,r))) {
         try {
           const next = await api<Live>('/runs/'+r.id+'/live')
           if (next.runId === r.id) live = next
@@ -146,19 +184,37 @@ export class Dashboard {
         hooks = code === this.hookId && !force ? s.hooks : await api<Hooks>('/runs/' + r.id + '/hooks')
       if (r && s.panel === 1 && r.patchHash) {
         if (code === this.patchId && !force) patch = s.patch
-        else patch = (await api<{ patch: string }>('/runs/' + r.id + (r.review ? '/final' : '/diff'))).patch
+        else {
+          const source = await api<{patch:string;patchHash?:string;stateVersion?:number;reviewHash?:string;generation?:number}>(
+            '/runs/' + r.id + (r.review ? '/final' : '/diff'))
+          const matches = r.review ? source.stateVersion===r.stateVersion &&
+            source.reviewHash===r.review.reviewHash && source.generation===r.review.generation :
+            source.patchHash===r.patchHash
+          if (matches) patch = source.patch
+          else s.message='변경 대상이 갱신됐습니다. 최신 실행 상태를 다시 읽습니다.'
+        }
       }
       if (generation !== this.generation) return
       this.current = id
       const previous = s.bot && botEntries(s.bot)[s.column]?.id
       const previousRun=s.rows.find(row=>row.id===s.id)?.run
-      const priorCandidate=previousRun && previousRun.id===id && candidates(previousRun)[s.column]
-      if (changed) s.canvasQuestion = undefined
+      const priorCandidate=previousRun && previousRun.id===id && !roleColumns(s,previousRun) && candidates(previousRun)[s.column]
+      const priorRole=previousRun&&previousRun.id===id&&roleColumns(s,previousRun)?
+        Object.values(previousRun.team!.roles)[s.column]?.id:undefined
+      if (changed) {
+        s.canvasQuestion = s.historyAttempt = undefined
+        s.roleMode=false
+      }
       if (s.id !== id) s.column = s.scroll = 0
       if (r && priorCandidate) {
         const index=candidates(r).findIndex(c=>c.attemptId===priorCandidate.attemptId)
         if(index>=0)s.column=index
         else s.column=s.scroll=0
+      }
+      if (!changed && r?.team && priorRole && roleColumns(s,r)) {
+        const i=Object.keys(r.team.roles).indexOf(priorRole)
+        if(i>=0)s.column=i
+        else {s.column=0;s.historyAttempt=undefined}
       }
       if (bot && previous)
         s.column = Math.max(
@@ -176,6 +232,7 @@ export class Dashboard {
       this.after = snap?.cursor ?? this.after
     } catch (err) {
       if (generation !== this.generation) return
+      if(s.choice?.watch)s.choice=undefined
       s.features = undefined
       s.offline = true
       s.message = error(err) + ' · 자동 재전송하지 않습니다.'
@@ -204,6 +261,7 @@ export class Dashboard {
     if (key === 'interrupt' || (key === 'q' && !s.draft)) return 'quit'
     if (s.busy) return
     if (key === 'escape' || (key === 'n' && s.choice)) {
+      if(!s.help)s.historyAttempt=undefined
       s.choice = s.draft = undefined
       s.prefix = s.help = false
       s.scroll = 0
@@ -262,6 +320,31 @@ export class Dashboard {
         return
       }
       if(s.projects&&!['up','down','k','j'].includes(key))return
+      const run=s.rows.find(row=>row.id===s.id)?.run
+      if(!armed&&run?.team&&key==='\t'){
+        const roles=roleColumns(s,run)
+        if(roles&&!run.team.candidates.length){s.message='아직 생성된 후보가 없습니다.';return}
+        const activeId=roles?Object.keys(run.team.roles)[s.column]:candidates(run)[s.column]?.id
+        s.roleMode=!roles
+        s.column=Math.max(0,roles?candidates(run).findIndex(c=>c.id===activeId):Object.keys(run.team.roles).indexOf(activeId))
+        s.scroll=0
+        s.historyAttempt=s.canvasQuestion=undefined
+        s.message=''
+        return
+      }
+      if(!armed&&run?.team&&roleColumns(s,run)&&(key==='['||key===']')){
+        const role=Object.values(run.team.roles)[s.column]
+        if(!role)return
+        const rows=roleAttempts(run,role.id)
+        const from=rows.findIndex(x=>x.attemptId===(s.historyAttempt??role.attemptId))
+        const target=rows[rotate(from+(key==='['?-1:1),rows.length)]
+        s.historyAttempt=target.attemptId===role.attemptId?undefined:target.attemptId
+        s.roleMode=true
+        s.scroll=0
+        s.message=rows.length<2?'이 역할의 이전 회차가 없습니다.':''
+        return
+      }
+      if(armed&&s.historyAttempt){s.message='Esc로 현재 회차에 복귀한 뒤 명령을 사용하세요.';return}
       if (['1', '2', '3'].includes(key)) s.panel = Number(key) - 1
       else if (['up', 'down', 'k', 'j'].includes(key)) {
         const pos = s.rows.findIndex((r) => r.id === s.id)
@@ -269,6 +352,8 @@ export class Dashboard {
         s.column = s.panel = 0
       } else if (['left', 'right'].includes(key)) {
         s.column = rotate(s.column + (key === 'left' ? -1 : 1), panelCount(s))
+        s.historyAttempt=undefined
+        if(run?.team&&roleColumns(s,run))s.roleMode=true
         s.canvasQuestion = undefined
         s.scroll = 0
         return
@@ -291,7 +376,9 @@ export class Dashboard {
       if (s.choice) {
         const choice = s.choice
         s.choice = undefined
-        await choice.commit()
+        if(choice.watch&&!await this.stillCurrent(choice.watch))
+          s.message='대상이 변경되었거나 기한이 지났습니다. 요청을 전송하지 않았습니다.'
+        else await choice.commit()
       } else if (s.draft) {
         s.choice = await s.draft.submit(answerText(s.draft.text, s.draft.maxLength))
         s.draft = undefined

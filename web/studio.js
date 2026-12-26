@@ -3,7 +3,7 @@ import { e, icon, logo, label, size, stamp, providers, errorText, filename } fro
 import { defaultOllamaModel, maybeSecret } from './graph.js'
 import { createOrchestration, flowModel } from './orchestration.js'
 import {swarmPanel} from './swarm-panel.js'
-import { createParticipants } from './participate.js'
+import { createParticipants, parkConsole } from './participate.js'
 
 const profiles = [
   ['plan', '계획', 'ollama', 'Gemma 4 · 12B', 'list'],
@@ -110,8 +110,86 @@ function layout() {
 }
 const statusKey = (s) => [s.id, s.state, s.pid, s.reason, s.exit,s.placed,s.submitted].join()
 const active = (s) => s.state === 'running' || s.state === 'starting'
-export function createStudio({ root, get, post, toast, current, runs, focus, canvas, pick, selection, drafting, dock, events:onEvents }) {
-  let docked=false, selectedRole=''
+
+export function savedLease(store,key,consumed) {
+  let item
+  try { item=JSON.parse(store.getItem(key) || 'null') } catch { return }
+  if(typeof item?.lease!=='string' || !Number.isFinite(item.expires))return
+  if(item.expires>Date.now() && item.lease!==consumed)return item
+  try { store.removeItem(key) } catch { /* Browser storage is optional after transfer. */ }
+}
+
+// Never hold back one active terminal behind another batch's idle long poll.
+// Bound concurrency and use the oldest read first when panes are added.
+export function terminalReader({targets,read,receive,expired,interrupted,delay=sleep}) {
+  const pending = new Set()
+  const order = new WeakMap()
+  let seq = 0
+  function valid({slot,id,epoch,after}) {
+    return slot.id===id && slot.epoch===epoch && slot.cursor===after && slot.state!=='closing'
+  }
+  async function fetchBatch(ticket, batch) {
+    let frames
+    try {
+      frames=await read(batch.map(({id,after})=>({id,after})))
+    } catch(err) {
+      if(!pending.has(ticket)) return
+      if(err.message!=='TERMINAL_GONE') {
+        for(const match of batch) if(valid(match)) interrupted?.(match.slot)
+        throw err
+      }
+      // A combined read fails if even one lease expires. Isolate the stale
+      // entry and process successful probes instead of discarding their data.
+      if(batch.length>1) {
+        const probes=await Promise.allSettled(batch.filter(valid).map(x=>fetchBatch(ticket,[x])))
+        const failure=probes.find(x=>x.status==='rejected')
+        if(failure) throw failure.reason
+      } else if(valid(batch[0])) expired(batch[0].slot)
+      return
+    }
+    if(!pending.has(ticket))return
+    for(const frame of frames){
+      const match=batch.find(x=>x.id===frame.id && x.after===frame.after)
+      if(match && valid(match)) {
+        if(frame.expired)expired(match.slot)
+        else receive(match.slot,frame)
+      }
+    }
+  }
+  function pump(){
+    const waiting = new Set([...pending].flat().filter(valid).map(x=>x.slot))
+    const queue=targets().filter(s=>s.id && !s.parsing && (active(s)||s.drain) && !waiting.has(s))
+      .sort((a,b)=>(order.get(a)||0)-(order.get(b)||0))
+    while(queue.length && pending.size<2){
+      const batch=queue.splice(0,4).map(slot=>{
+        order.set(slot,++seq)
+        return {slot,id:slot.id,epoch:slot.epoch,after:slot.cursor}
+      })
+      pending.add(batch)
+      void fetchBatch(batch,batch).then(()=>delay(18),()=>delay(1400)).finally(()=>{
+        if(pending.delete(batch))pump()
+      })
+    }
+  }
+  return {pump,reset:()=>pending.clear()}
+}
+// xterm writes asynchronously. Do not offer the previous response until its
+// visible lines have been parsed, even if the server already reports Enter.
+export function writeTerminalFrame(slot,frame,ready,parsed) {
+  const {term,epoch,replayThrough}=slot
+  const replayed=replayThrough && frame.cursor>=replayThrough
+  const finish=parsed || replayed ? ()=>{
+    if(slot.term!==term || slot.epoch!==epoch)return
+    if(replayed && slot.replayThrough===replayThrough){
+      slot.replayThrough=0
+      ready(slot)
+    }
+    parsed?.()
+  } : undefined
+  if(frame.data)term.write(Uint8Array.from(atob(frame.data),c=>c.charCodeAt(0)),finish)
+}
+export function createStudio({ root, get, post, toast, current, runs, focus, canvas, pick, selection, viewed, viewAttempt, drafting, dock, events:onEvents }) {
+  let docked=false, selectedRole='', releaseGrip
   const $ = (q) => root.querySelector(q),
     button = (k) => $(`[data-studio="${k}"]`)
   let owner = crypto.randomUUID(),
@@ -120,12 +198,10 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     live,
     returnTo,
     dialogFrom,
-    generation = 0,
     seq = 0,
     mode = 'cli',
     paneKey = '',
     optionsKey = '',
-    polling = false,
     zoom = '',
     events = []
   let participants
@@ -318,7 +394,9 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     } else if(['failed','closing','exited'].includes(state)) delete s.pendingHistory
     node.dataset.state = state
     node.querySelector('.st-signal').textContent = names[state]
-    node.querySelector('.st-info').textContent = s.reason
+    node.querySelector('.st-info').textContent = s.readLost
+      ? '출력 연결 복구 중 · 입력 대기'
+      : s.reason
       ? message(s.reason)
       : state === 'running'
         ? `PID ${s.pid}  ·  ${s.term.cols}×${s.term.rows}`
@@ -332,7 +410,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       foot.insertAdjacentHTML('beforeend', btn('start', '재시작', 'play', titleOf(s.role) + ' 재시작'))
     node.querySelector('[data-studio="start"]')?.toggleAttribute('disabled', active(s) || state === 'closing')
     node.querySelector('[data-studio="close"]').disabled = !(s.id || active(s)) || state === 'closing'
-    node.querySelector('[data-studio="interrupt"]').disabled = state !== 'running'
+    node.querySelector('[data-studio="interrupt"]').disabled = state !== 'running' || !!s.readLost
     node.querySelector('[data-studio="transfer"]').disabled = !s.term
     const all = [...slots.values()]
     const running = all.filter((x) => x.state === 'running').length
@@ -351,19 +429,19 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         rows = Math.min(190, Math.max(6, d.rows))
       if (cols !== s.term.cols || rows !== s.term.rows) s.term.resize(cols, rows)
       if (s.id && s.state === 'running' && (s.cols !== cols || s.rows !== rows) && !s.resizing) {
-        const id = s.id
+        const id = s.id, epoch = s.epoch
         s.resizing = true
         try {
           await post('/studio/resize', { owner, id, cols, rows })
-          if (s.id === id) {
+          if (s.id === id && s.epoch === epoch) {
             s.cols = cols
             s.rows = rows
             refreshCard(s)
           }
         } catch (err) {
-          if (s.id === id) toast(message(err.message))
+          if (s.id === id && s.epoch === epoch) toast(message(err.message))
         } finally {
-          if (s.id === id) {
+          if (s.id === id && s.epoch === epoch && s.term) {
             s.resizing = false
             if (cols !== s.term.cols || rows !== s.term.rows) scheduleFit(s)
           }
@@ -387,16 +465,19 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     update()
   }
   function write(s, data) {
-    if (!data || s.state !== 'running' || s.blocked) return Promise.reject(Error('TERMINAL_CLOSED'))
+    if (s.historyView) return Promise.reject(Error('현재 회차로 복귀한 뒤 입력하세요.'))
+    if (s.readLost) return Promise.reject(Error('출력 연결 복구 중 · 입력 대기'))
+    if (!data || s.state !== 'running' || s.blocked || s.parking) return Promise.reject(Error('TERMINAL_CLOSED'))
     if (data.length > 8192) return Promise.reject(Error('한 번에 8,192자 이내로 입력하세요.'))
     const id = s.id,
+      epoch = s.epoch,
       sequence = ++s.sequence
     const send = async () => {
-      if (s.id !== id || s.state !== 'running' || s.blocked) throw Error('TERMINAL_CLOSED')
+      if (s.epoch !== epoch || s.id !== id || s.state !== 'running' || s.blocked) throw Error('TERMINAL_CLOSED')
       try {
         await post('/studio/input', { id, owner, sequence, data })
       } catch (err) {
-        if (s.id === id) {
+        if (s.id === id && s.epoch === epoch) {
           s.blocked = true
           s.reason = 'TERMINAL_STALE'
           s.term.options.disableStdin = true
@@ -409,82 +490,70 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     s.tail = sending.catch(() => {})
     return sending
   }
-  async function pump() {
-    if (polling) return
-    polling = true
-    const gen = generation
-    try {
-      while (gen === generation) {
-        const targets = [...linked.values(), ...slots.values()].filter((s) => s.id && (active(s) || s.drain))
-        if (!targets.length) break
-        const cursors = targets.map((s) => ({ id: s.id, after: s.cursor }))
-        try {
-          const result = (
-            await Promise.all(
-              [cursors.slice(0, 4), cursors.slice(4)]
-                .filter((x) => x.length)
-                .map((group) => post('/studio/read', { owner, cursors: group })),
-            )
-          ).flat()
-          if (gen !== generation) return
-          for (const frame of result) {
-            const s = targets.find((t) => t.id === frame.id)
-            if (!s?.term || s.id !== frame.id || s.state === 'closing' || frame.after !== s.cursor) continue
-            const before = statusKey(s)
-            for (const key of ['pid', 'state', 'exit', 'reason']) s[key] = frame[key]
-            if(s.target){
-              s.placed ||= !!frame.placed
-              s.submitted ||= !!frame.submitted
-            }
-            if (s.blocked) s.reason = 'TERMINAL_STALE'
-            s.cursor = frame.cursor
-            s.drain = !active(s) && !!frame.data
-            if (frame.skipped) {
-              s.term.reset()
-              toast('출력 버퍼를 초과해 최근 화면부터 표시합니다.')
-            }
-            if (frame.data) s.term.write(Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0)))
-            if (statusKey(s) !== before) {
-              s.term.options.disableStdin = s.state !== 'running' || s.blocked
-              refreshCard(s)
-              scheduleFit(s)
-              update()
-            }
-          }
-          await sleep(18)
-        } catch (err) {
-          if (gen !== generation) return
-          if (err.message === 'TERMINAL_GONE') {
-            // A closing tab or expired session must not stall any other console.
-            for (const { id } of cursors) {
-              const s = targets.find((t) => t.id === id)
-              if (!s || s.state === 'closing') continue
-              try {
-                await post('/studio/read', { owner, cursors: [{ id, after: s.cursor }] })
-              } catch (e) {
-                if (e.message === 'TERMINAL_GONE' && s.id === id) {
-                  s.state = 'failed'
-                  s.id = null
-                  s.drain = false
-                  s.reason = e.message
-                  refreshCard(s)
-                  update()
-                }
-              }
-            }
-          } else await sleep(1400)
-        }
-      }
-    } finally {
-      if (gen === generation) polling = false
-    }
+  function reconnecting(s,value) {
+    if (!s.term || s.parking || !!s.readLost===value) return
+    s.readLost=value
+    s.term.options.disableStdin=value || s.state!=='running' || !!s.blocked || !!s.historyView
+    refreshCard(s)
+    if (!value) scheduleFit(s)
   }
+  const reader = terminalReader({
+    targets:()=>[...linked.values(), ...slots.values()],
+    read:cursors=>post('/studio/read',{owner,cursors,partial:true}),
+    interrupted:s=>reconnecting(s,true),
+    expired(s){
+      if(s.parking)return
+      s.state='failed'
+      s.readLost=false
+      s.id=null
+      s.drain=false
+      s.reason='TERMINAL_GONE'
+      if(s.term)s.term.options.disableStdin=true
+      refreshCard(s)
+      update()
+    },
+    receive(s,frame){
+      if(!s.term || !owns(s))return
+      const before=statusKey(s)
+      for(const key of ['pid','state','exit','reason'])s[key]=frame[key]
+      if(s.target){
+        s.placed ||= !!frame.placed
+        s.submitted ||= !!frame.submitted
+      }
+      if(s.blocked)s.reason='TERMINAL_STALE'
+      s.cursor=frame.cursor
+      s.drain=!active(s) && !!frame.data
+      if(frame.skipped){
+        s.gap=true
+        s.term.reset()
+        refreshCard(s)
+        toast('출력 버퍼를 초과해 최근 화면부터 표시합니다.')
+      }
+      // Allow one unparsed batch per terminal. A slow, backgrounded xterm
+      // cannot fill the browser's heap or stall the other terminals.
+      if (frame.data) {
+        s.parsing=true
+        writeTerminalFrame(s,frame,refreshCard,()=>{
+          s.parsing=false
+          if(!frame.more) reconnecting(s,false)
+          reader.pump()
+        })
+      } else if (!frame.more) reconnecting(s,false)
+      if(statusKey(s)!==before){
+        s.term.options.disableStdin=s.state!=='running' || s.blocked || !!s.parking || !!s.readLost || !!s.historyView
+        refreshCard(s)
+        scheduleFit(s)
+        update()
+      }
+    },
+  })
 
   async function close(s) {
     if (s.state === 'closing') return
     const id = s.id
     s.epoch++
     s.state = 'closing'
+    s.parking = false
     s.id = null
     s.drain = false
     clearTimeout(s.fitTimer)
@@ -505,7 +574,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   const leaseName=s=>'daydream.parked.'+s.role
   async function start(s,lease,conversation,ticket) {
     if(typeof lease!=='string')lease=undefined
-    if (active(s) || s.state === 'closing') return
+    if (active(s) || s.state === 'closing' || s.launching) return
     if (s.id || s.term) await close(s)
     if (!owns(s) || active(s)) return
     const epoch = ++s.epoch,
@@ -514,6 +583,10 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       state: 'starting',
       placed:false,
       submitted:false,
+      replayThrough:0,
+      readLost:false,
+      parsing:false,
+      gap:false,
       cursor: 0,
       tail: Promise.resolve(),
       sequence: 0,
@@ -586,27 +659,52 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       s.observer = new ResizeObserver(() => scheduleFit(s))
       s.observer.observe(tty)
       refreshCard(s)
-      const launched = s.target
-        ? await post(lease?'/studio/reattach':'/studio/attach', { owner: who, target: s.target, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}),...(ticket?{ticket}:{}) })
-        : await post(lease?'/studio/reconnect':'/studio/start', { owner: who, role: s.role, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}) })
-      if(s.target&&ticket)sessionStorage.removeItem('daydream.role-history.'+s.target.call)
+      // The server returns the existing console for repeated starts. Keep the
+      // launch serialized until cancelled starts have released that process.
+      s.launching=true
+      let launched
+      try{
+        launched=s.target
+          ? await post(lease?'/studio/reattach':'/studio/attach', { owner: who, target: s.target, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}),...(ticket?{ticket}:{}) })
+          : await post(lease?'/studio/reconnect':'/studio/start', { owner: who, role: s.role, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}) })
+        if (s.epoch !== epoch || !owns(s)) {
+          await post('/studio/close', { owner: who, id: launched.id }).catch(() => {})
+          return
+        }
+      }finally{s.launching=false}
+      Object.assign(s, launched, { sequence: launched.input })
+      try{
+        if(s.target&&ticket)sessionStorage.removeItem('daydream.role-history.'+s.target.call)
+        if(lease)savedLease(sessionStorage,s.target?'daydream.role.'+s.target.call:leaseName(s),lease)
+      }catch{ /* An unavailable browser store must not orphan a live PTY. */ }
       if((conversation||(s.target&&lease))&&launched.conversationRef){
         if(s.target)s.roleConversation=launched.conversationRef
         else s.pendingHistory=launched.conversationRef
       }
-      if(lease)sessionStorage.removeItem(s.target?'daydream.role.'+s.target.call:leaseName(s))
-      if (s.epoch !== epoch) {
-        await post('/studio/close', { owner: who, id: launched.id }).catch(() => {})
-        return
-      }
-      Object.assign(s, launched, { sequence: launched.input })
-      t.options.disableStdin = s.state !== 'running'
+      else if(s.target)delete s.roleConversation
+      t.options.disableStdin = s.state !== 'running'||!!s.historyView
       refreshCard(s)
       update()
       scheduleFit(s)
-      void pump()
+      reader.pump()
     } catch (err) {
       if (s.epoch !== epoch) return
+      // An exited CLI can invalidate a lease before its nominal expiry. Clear
+      // only that receipt so the next session is not barred from parking.
+      if(lease && err.message==='TERMINAL_GONE'){
+        try {savedLease(sessionStorage,s.target?'daydream.role.'+s.target.call:leaseName(s),lease)}catch{}
+      }
+      if(s.id){
+        await close(s)
+        if(s.epoch!==epoch+1||s.state!=='idle')return
+      }else{
+        clearTimeout(s.fitTimer)
+        s.observer?.disconnect()
+        s.term?.dispose()
+        s.term=null
+        s.node.querySelector('.st-tty').replaceChildren()
+      }
+      if(!owns(s))return
       s.state = 'failed'
       s.reason = err.message
       refreshCard(s)
@@ -620,7 +718,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       role,
       runId: fromRun ? run.id : null,
       selected: run?.id,
-      targets: new Map([...slots].map(([id, s]) => [id, s.id])),
+      targets: new Map([...slots].map(([id, s]) => [id, {id:s.id,epoch:s.epoch}])),
     }
     const choices = profiles
       .filter(([id]) => id !== role || fromRun)
@@ -649,11 +747,11 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   }
   async function paste() {
     const dest = $('.st-dialog select').value,
-      dialog = $('.st-dialog')
+      dialog = $('.st-dialog'),source=dialogFrom
     button('paste').disabled = true
     try {
       const text = transferLine(dialog.querySelector('textarea').value)
-      const { role, runId, selected, targets } = dialogFrom
+      const { role, runId, selected, targets } = source
       if (runId && (runId !== run?.id || !canExport(run))) throw Error('현재 기록은 옮길 수 없습니다.')
       if (dest === 'workflow') {
         if (selected !== run?.id) throw Error('선택한 실행이 바뀌었습니다. 전달 대상을 다시 확인하세요.')
@@ -664,10 +762,11 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         return
       }
       const target = slots.get(dest)
-      if (target?.state !== 'running' || target.blocked || targets.get(dest) !== target.id)
+      if (target?.state !== 'running' || target.blocked || targets.get(dest)?.id !== target.id || targets.get(dest)?.epoch!==target.epoch)
         throw Error('대상 연결이 바뀌었습니다. 다시 확인하세요.')
       // Never forward Enter, terminal escapes, OSC links or multi-line paste sequences.
       await write(target, text)
+      if(!dialog.open||source!==dialogFrom||!owns(target)||target.epoch!==targets.get(dest).epoch)return
       record(
         'transfer',
         runId ? 'host' : role,
@@ -682,9 +781,9 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       target.term.focus()
       toast('입력 초안을 놓았습니다. 대상 CLI에서 검토 후 Enter를 누르세요.')
     } catch (err) {
-      dialog.querySelector('[role="alert"]').textContent = message(err.message)
+      if(dialog.open&&source===dialogFrom)dialog.querySelector('[role="alert"]').textContent = message(err.message)
     } finally {
-      button('paste').disabled = false
+      if(dialog.open&&source===dialogFrom)button('paste').disabled = false
     }
   }
   function panel(on) {
@@ -728,8 +827,9 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   }
   function reset() {
     if (!orch && !slots.size) return
-    generation++
-    polling = false
+    releaseGrip?.()
+    releaseGrip = undefined
+    reader.reset()
     for (const s of slots.values()) void close(s)
     participants?.dispose()
     participants = undefined
@@ -757,6 +857,8 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       participants = createParticipants({
         root: $('.st-participants'),
         pick:pickRole,
+        viewed,
+        viewAttempt,
         linked,
         owner,
         start,
@@ -788,7 +890,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         dialogFrom = null
       })
       setupDivider()
-      setupGrip($('.dd-grip'))
+      releaseGrip = setupGrip($('.dd-grip'))
       $('.st-managed').addEventListener('click',event=>{
         const row=event.target.closest('section')?.querySelector('article')
         if(row)pickRole(run?.id,row.dataset.key)
@@ -797,6 +899,12 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     }
     orch = createOrchestration({
       root: $('.st-panel'),
+      readOnly:()=>!!viewed?.(run?.id,selectedRole),
+      viewAttempt:(id,key,attempt)=>{
+        if(run?.id!==id)return
+        showMode('participate')
+        viewAttempt?.(id,key,attempt)
+      },
       get,
       post,
       toast,
@@ -867,13 +975,11 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       case 'park': {
         if(!s?.id||s.target||s.state!=='running')return toast('실행 중인 직접 CLI를 선택하세요.')
         const key=leaseName(s)
-        const prior=JSON.parse(sessionStorage.getItem(key)||'null')
+        const prior=savedLease(sessionStorage,key)
         if(prior?.expires>Date.now())return toast('이 역할에 유지 중인 세션이 있습니다. 먼저 다시 연결하세요.')
         if(!confirm('CLI는 계속 실행됩니다. 이 탭에서 새로고침한 뒤 30분 안에 다시 연결할 수 있습니다. 탭을 닫거나 PC 데몬을 종료하면 이어갈 수 없습니다. 유지할까요?'))return
-        const lease=await post('/studio/park',{owner,id:s.id})
-        sessionStorage.setItem(key,JSON.stringify(lease))
-        s.id=null
-        await close(s)
+        sessionStorage.setItem(key,'{}')
+        if(!await parkConsole(s,id=>post('/studio/park',{owner,id}),lease=>sessionStorage.setItem(key,JSON.stringify(lease)),close))return
         toast('세션을 유지합니다. 다시 연결을 누르면 이어집니다.')
         return
       }
@@ -896,7 +1002,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         return start(s,undefined,resume?{mode:'resume',consent:true,ref}:{mode:'new',consent:true})
       }
       case 'reconnect': {
-        const item=JSON.parse(sessionStorage.getItem(leaseName(s))||'null')
+        const item=savedLease(sessionStorage,leaseName(s))
         if(!item||item.expires<=Date.now())return toast('이 탭에 유지 중인 세션이 없습니다.')
         if(active(s))return toast('현재 터미널을 먼저 종료하세요.')
         return start(s,item.lease)
@@ -951,6 +1057,13 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     reset()
     if(restore)sessionStorage.ddDock=restore
   })
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden || !orch)return
+    for(const slot of [...slots.values(), ...linked.values()]) {
+      if(slot.term && active(slot) && slot.node.isConnected) scheduleFit(slot)
+    }
+    reader.pump()
+  })
   return { open, sync, reset, follow, hide,
     live:()=>!root.hidden&&live?.runId===run?.id?live:null,
     showRole(id){
@@ -971,14 +1084,16 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
 }
 
 function setupGrip(el){
-  const narrow=matchMedia('(max-width: 840px)')
+  const narrow=matchMedia('(width < 680px), (max-width: 840px) and (height > 600px)')
+  const orient=()=>el.setAttribute('aria-orientation',narrow.matches?'horizontal':'vertical')
+  orient()
+  narrow.addEventListener('change',orient)
   let value=Number(localStorage.ddCanvasWidth)||48
   function size(next){
     value=Math.max(30,Math.min(70,Math.round(next)))
     document.body.style.setProperty('--dd-canvas',value+'%')
     document.body.style.setProperty('--desk-split',value/100)
     el.setAttribute('aria-valuenow',value)
-    el.setAttribute('aria-orientation',narrow.matches?'horizontal':'vertical')
     localStorage.ddCanvasWidth=value
   }
   size(value)
@@ -999,6 +1114,7 @@ function setupGrip(el){
     const step={ArrowLeft:-2,ArrowUp:-2,ArrowRight:2,ArrowDown:2}[e.key]
     if(step){e.preventDefault();size(value+(document.body.classList.contains('dd-reversed')?-step:step))}
   })
+  return ()=>narrow.removeEventListener('change',orient)
 }
 if(typeof window!=='undefined')window.addEventListener('daydream:live-layout',event=>{
   document.querySelector('#studio .dd-grip')?.dispatchEvent(new CustomEvent('layout-ratio',{detail:event.detail?.ratio}))

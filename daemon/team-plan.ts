@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { hostPlan } from './host-plan.ts'
+import { sharedPlan, checkRuleRecipients } from './rule-replay.ts'
 import { requireDependencies } from './change-dependencies.ts'
 import { relative } from 'node:path'
 import {
@@ -13,6 +14,7 @@ import {
   type Role,
   type Prepare,
   type canvasLineComment,
+  type resolveComment,
 } from '../shared/contracts.ts'
 import { hashBody, sha } from '../shared/local.ts'
 import { approvedPath, collectSelection } from './workspace.ts'
@@ -22,7 +24,8 @@ import { requireLocalInput, requiresLocalInference, requireVerifiedLocal } from 
 import { resolveResources } from './resources.ts'
 import { selectionFor } from './sessions.ts'
 import type { Store } from './store.ts'
-import { sealCheck, sealRole } from './team-evidence.ts'
+import { sealCheck, sealRole,requireCandidateNote } from './team-evidence.ts'
+import { patchLine } from '../web/candidate-gate.js'
 import { testRunner } from '../web/graph.js'
 
 export function ensure(ok: unknown, code: string, status = 409): asserts ok {
@@ -146,6 +149,8 @@ export async function teamPlan(
   ensure(!files.some((f) => looksSecret(f.content)), 'SECRET_DETECTED', 400)
   const choices: Record<string, Binding> = {}
   const users = opts.roles
+  const sharedInstructions=parent&&store?sharedPlan(store,parent,input):undefined
+  const canReuse=(id:string)=>!sharedInstructions?.invalidate.includes(id)&&reuseRole(parent,retry,id)
   if(input.costPlan){
     ensure(input.costPlan.rates.length===Object.keys(users).length &&
       Object.entries(users).every(([id,r])=>input.costPlan!.rates.some(row=>
@@ -153,12 +158,11 @@ export async function teamPlan(
   }
   if (parent && retry) {
     ensure(store, 'MISSING_EVIDENCE_STORE')
-    ensure(!parent.team?.instructionHash, 'SHARED_RULE_REPLAN_REQUIRED')
     for (const id of Object.keys(users)) {
       const previous = parent.team!.roles[id]
       // Retrying an author includes their old patch and inline comments as
       // feedback, even though the author will execute again.
-      if (reuseRole(parent, retry, id) || (id === retry.role && previous?.patchHash))
+      if (canReuse(id) || (id === retry.role && previous?.patchHash))
         sealRole(store, parent, previous)
       if (id === retry.role && previous?.skills?.length && previous.identity) {
         const resources = await resolveResources(
@@ -173,7 +177,7 @@ export async function teamPlan(
     }
     for (const c of parent.team!.candidates) {
       const authors = c.id === 'C+T' ? ['code', 'test'] : [c.id]
-      if (c.state === 'passed' && authors.every((id) => reuseRole(parent, retry, id)))
+      if (c.state === 'passed' && authors.every(canReuse))
         sealCheck(store, parent, c)
     }
   }
@@ -251,7 +255,7 @@ export async function teamPlan(
           resourceHash: b.resources.fingerprint,
           readOnly,
           skillInstructions: b.resources.instructions,
-          reuse: reuseRole(parent, retry, id),
+          reuse: canReuse(id),
           reason: undefined,
         }
       } catch (err) {
@@ -271,6 +275,7 @@ export async function teamPlan(
     input.recipe !== 'best-of-n' || Number(!!choices.A) + Number(!!choices.B) >= (opts.minSuccess ?? 1),
     'MIN_SUCCESS_UNAVAILABLE',
   )
+  if(parent)checkRuleRecipients(parent,entries,sharedInstructions)
   const available =
     entries.filter((e) => !e.reason && !e.reuse).length + Number(input.recipe === 'local-to-review')
   const minCalls =
@@ -285,8 +290,13 @@ export async function teamPlan(
   ensure(minCalls <= (opts.maxCalls ?? 12), 'BUDGET_EXHAUSTED')
   const comments =
     parent?.team?.comments.filter(
-      (c) => !c.stale && c.role === retry?.role && c.attemptId === parent.team?.roles[c.role]?.attemptId,
+      (c) => !c.stale && !c.resolvedAt && c.role === retry?.role &&
+        c.attemptId === parent.team?.roles[c.role]?.attemptId && c.patchHash===parent.team?.roles[c.role]?.patchHash,
     ) ?? []
+  if(parent&&comments.length){
+    ensure(store,'MISSING_EVIDENCE_STORE')
+    for(const note of comments)requireCandidateNote(store,parent,note)
+  }
   const old = retry ? parent?.team?.roles[retry.role] : undefined
   const candidate = parent?.team?.candidates.find(
     (c) => c.id === retry?.role || (c.id === 'C+T' && ['code', 'test'].includes(retry?.role ?? '')),
@@ -307,7 +317,16 @@ export async function teamPlan(
           .filter((f) => (f as { owner?: string })?.owner === (retry.role === 'test' ? 'test' : 'code')),
       }
     : undefined
+  const retrySummary = (role:Role) => ({
+    provider:role.provider,model:role.model,skills:role.skills??[],hooks:role.hooks??[],
+    effort:role.effort,outputTokens:role.outputTokens,localSteps:role.localSteps,
+    localCheck:!!role.localCheck,localDetail:!!role.localDetail,
+  })
   const details = {
+    ...(retry&&old ? {retrySettings:{
+      previous:retrySummary(parent!.input.team!.roles[retry.role]!),
+      next:retrySummary(users[retry.role]!),
+    }} : {}),
     feedback,
     hostPlan:hostPlan(input,entries,store,parent?.hostPlans?.at(-1)),
     recipe: input.recipe,
@@ -321,6 +340,7 @@ export async function teamPlan(
     operations: { create: input.create, moves: input.moves, remove: input.remove },
     localOnly: !!input.localOnly,
     estimatedCalls: available,
+    ...(parent?{sharedInstructions,avoidedCalls:entries.filter(r=>r.reuse).length}:{}),
     costPlan:input.costPlan,
     maxCalls: opts.maxCalls ?? 12,
     timeoutSec: opts.timeoutSec ?? 120,
@@ -386,7 +406,7 @@ export function newTeam(plan: TeamPlan): Team {
     comments:
       plan.parent?.team?.comments.map((c) => ({
         ...c,
-        stale: c.stale || roles[c.role]?.attemptId !== c.attemptId,
+        stale: c.stale || !!c.candidate || roles[c.role]?.attemptId !== c.attemptId,
       })) ?? [],
     candidates: [],
     calls: 0,
@@ -470,6 +490,15 @@ export function retryRequest(run: Run, body: Retry) {
     )
     const original = input.team!.roles[body.role]!
     const next = body.assignment
+    // Changing a model is not consent to change the tool budget, the check
+    // schedule or the scope of diagnostic data returned to that model.
+    for(const field of ['localSteps','localCheck','localDetail'] as const){
+      ensure(next[field]===undefined||next[field]===original[field],'RETRY_TOOL_POLICY_CHANGED')
+    }
+    if(original.localSteps){
+      ensure(['ollama','lmstudio'].includes(next.provider)&&!!next.model&&
+        !requiresLocalInference(input),'RETRY_TOOL_POLICY_CHANGED')
+    }
     const effort = next.effort ?? original.effort
     const outputTokens = next.outputTokens ?? original.outputTokens
     // A remote or older client may send just the new model. Never interpret
@@ -480,6 +509,7 @@ export function retryRequest(run: Run, body: Retry) {
       ensure(!next.hooks || hashBody(original.hooks) === hashBody(next.hooks), 'POLICY_CHANGED', 409)
     input.team!.roles[body.role] = {
       ...next, required: role.required, effort, outputTokens,
+      localSteps:original.localSteps,localCheck:original.localCheck,localDetail:original.localDetail,
       hooks: original.hooks?.length ? original.hooks : next.hooks,
       skills: next.skills ?? original.skills,
       readPaths: original.readPaths, sendPaths: original.sendPaths, writePaths: original.writePaths,
@@ -501,39 +531,25 @@ export function comment(store: Store, run: Run, b: ReturnType<typeof canvasLineC
   )
   ensure(!looksSecret(b.text) && run.team.comments.length < 64, 'COMMENT_REJECTED', 400)
   const path = approvedPath(b.path)
-  let file = false,
-    old = 0,
-    next = 0,
-    match = false,
-    inHunk = false
-  for (const line of r.patch.split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      inHunk = false
-      file = false
-      continue
-    }
-    if (!inHunk && line.startsWith(b.side === 'old' ? '--- ' : '+++ ')) {
-      file = line.slice(4).split('\t')[0].slice(2) === path
-      continue
-    }
-    const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
-    if (m) {
-      old = Number(m[1])
-      next = Number(m[2])
-      inHunk = true
-      continue
-    }
-    if (!file || !inHunk || ![' ', '-', '+'].includes(line[0])) continue
-    if (line[0] !== '+') {
-      if (b.side === 'old' && b.line === old) match = true
-      old++
-    }
-    if (line[0] !== '-') {
-      if (b.side === 'new' && b.line === next) match = true
-      next++
-    }
-  }
-  ensure(match, 'LINE_NOT_FOUND')
-  run.team.comments.push({ ...b, id: randomUUID() })
+  const note={...b,path,id:randomUUID()}
+  ensure(patchLine(r.patch,note),'LINE_NOT_FOUND')
+  requireCandidateNote(store,run,note)
+  run.team.comments.push(note)
   return store.updateTeam(run.id, { team: run.team, state: run.state, phase: 'line_comment' })
+}
+
+export function changeComment(store:Store,run:Run,b:ReturnType<typeof resolveComment.parse>) {
+  const team=run.team
+  ensure(team&&run.stateVersion===b.stateVersion&&!run.collected&&!run.receiptId&&
+    (view(run).allowedActions.includes(run.input.graph?'canvas_comment':'comment')||
+      run.state==='superseded'),'STALE_RUN')
+  const note=team.comments.find(x=>x.id===b.comment)
+  ensure(note&&!note.stale&&!!note.resolvedAt!==b.resolved,'STALE_PATCH')
+  const author=team.roles[note.role]
+  ensure(author?.attemptId===note.attemptId&&author.patchHash===note.patchHash&&author.patch&&
+    sha(author.patch)===note.patchHash&&patchLine(author.patch,note),'STALE_PATCH')
+  requireCandidateNote(store,run,note)
+  if(b.resolved)note.resolvedAt=new Date().toISOString()
+  else delete note.resolvedAt
+  return store.updateTeam(run.id,{team,state:run.state,phase:b.resolved?'comment_resolved':'comment_reopened'})
 }

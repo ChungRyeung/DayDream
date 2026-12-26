@@ -1,6 +1,7 @@
 import { conditionResult } from './graph.js'
+import { roleAttempts } from './attempts.js'
 import { impact, replayOrigin, rerunInspector } from './rerun-impact.js'
-import { e, checked, opt, kv, button, fold, json } from './ui.js'
+import { e, checked, opt, kv, button, fold, json, sharedReplay } from './ui.js'
 import { find, ofKind, title, rolesKO, nodeId, joinsKO, repairKO, opKO } from './canvas-model.js'
 
 import { mayRerun } from './canvas-reply.js'
@@ -15,9 +16,14 @@ const checkbox = (key, id, label, on = false) =>
 const values = (box, name) => [...box.querySelectorAll('[name="' + name + '"]:checked')].map((el) => el.value)
 const actions = ['Check', 'Condition', 'Retry', 'Human']
 
-export function rerunPanel(graph, parentId, from, inspector='') {
+const intentName=mode=>mode==='replace'?'기존 실행 대체':'독립 비교 실행'
+export function rerunPanel(graph, parentId, from, inspector='', choose=false, mode) {
   return `<p>선택한 노드와 그 결과를 쓰는 후속 작업을 다시 계산합니다. 모델이나 지시를 수정한 뒤 실행 검토에서 재사용 범위를 확인하세요.</p>
    ${kv('기준 실행', parentId, true)}
+   ${choose?`<fieldset><legend>기존 검토 처리</legend>
+     <label><input type="radio" name="cv-retry-intent" value="replace"${checked(mode==='replace')}> 기존 실행 대체 · 새 실행을 시작할 때 기존 승인과 준비 요청을 닫습니다.</label>
+     <label><input type="radio" name="cv-retry-intent" value="compare"${checked(mode==='compare')}> 독립 비교 실행 · 기존 검토를 그대로 둡니다.</label>
+     <p class="note">초안을 편집하는 동안에는 기존 검토가 유지됩니다. 다른 화면에서 먼저 처리하면 다시 선택해야 합니다.</p></fieldset>`:''}
    <div class="cv-checklist">${graph.nodes.map((n) => checkbox('again', n.id, aName(graph, n.id), from.includes(n.id))).join('')}</div>
    ${inspector}
    <p class="note">새 실행을 만듭니다. 이전 실행의 승인, 적용, 검사 권한은 가져오지 않습니다.</p>`
@@ -26,7 +32,7 @@ export function rerunBanner(s) {
   if (!s.rerun || s.run) return ''
   const base=s.rerunOrigin?.id===s.rerun.parentId?s.rerunOrigin:null
   const expected=impact(s.graph,base,s.rerun.from)
-  return `<div class="cv-inset cv-replay"><span>부분 재실행 · ${e(s.rerun.from.map((id) => title(find(s.graph, id))).join(', '))} · 영향 예상 ${expected.size}개</span>
+  return `<div class="cv-inset cv-replay"><span>${intentName(s.rerun.intent)} · ${e(s.rerun.from.map((id) => title(find(s.graph, id))).join(', '))} · 영향 예상 ${expected.size}개</span>
     ${cb('rerun', '대상 변경 · 영향 비교') + cb('full-run', '전체 실행으로 전환', '', '', 'plain tiny')}</div>`
 }
 export function rerunSelection(s, app, start, chosen) {
@@ -36,14 +42,17 @@ export function rerunSelection(s, app, start, chosen) {
   const initial=s.graph
   const base=s.run?replayOrigin(s.run):s.rerunOrigin?.id===parentId?s.rerunOrigin:null
   const inspector=rerunInspector(initial,base,s.profiles)
+  const choose=['waiting_approval','waiting_selection','review_blocked'].includes(base?.state)
   let read
-  app.dialog('부분 재실행', rerunPanel(s.graph, parentId, from, inspector.html), '초안에서 편집', () => {
+  app.dialog('부분 재실행', rerunPanel(s.graph, parentId, from, inspector.html,choose,s.rerun?.intent), '초안에서 편집', () => {
     if(initial!==s.graph || (s.run && (s.run.id!==parentId || s.run.stateVersion!==base?.version || !mayRerun(s.run))))
       throw Error('실행 상태나 배선이 바뀌었습니다. 다시 선택하세요.')
     const {working,fields,from:ids}=read()
     if (!ids.length) throw Error('다시 계산할 노드를 선택하세요.')
+    const intent=choose?app.modal.querySelector('[name="cv-retry-intent"]:checked')?.value:'compare'
+    if(!intent)throw Error('기존 실행 대체 또는 독립 비교 실행을 선택하세요.')
     app.modal.close()
-    start({ parentId, from: ids },{base,working,fields})
+    start({ parentId, from: ids, intent, stateVersion:base?.version },{base,working,fields})
   })
   read=inspector.connect(app.modal)
 }
@@ -54,6 +63,8 @@ export function replayPlan(s, plan, routing) {
   const expected=basis && impact(g,basis,s.rerun.from)
   return `<section class="card"><h3>부분 재실행</h3>
     ${kv('기준 실행', s.rerun.parentId, true)}
+    ${s.rerun.intent?kv('재실행 방식',intentName(s.rerun.intent)):''}
+    ${s.rerun.intent==='replace'?'<p class="ask">시작과 함께 이전 검토를 닫습니다. 이전 결정 창에서는 승인할 수 없습니다.</p>':''}
     ${kv('선택한 노드', list(g, s.rerun.from))}
     ${kv(
       '다시 호출할 후보',
@@ -63,6 +74,8 @@ export function replayPlan(s, plan, routing) {
       ),
     )}
     ${kv('결과 재사용', list(g, plan.reuse))}
+    ${kv('호출 절감 예상','기본 배정 '+(plan.avoidedCalls??plan.reuse?.length??0)+'회 · 분기와 추가 호출에 따라 달라질 수 있습니다.')}
+    ${sharedReplay(plan)}
     ${expected?fold('노드별 예상과 실행 계획 비교',g.nodes.filter(n=>n.kind==='Agent').map(n=>{
       const disposition=routing.skipped.has(n.id)?'조건 제외':plan.reuse?.includes(n.id)?'재사용':
         plan.rerun?.includes(n.id)?'다시 요청':'배정 대기'
@@ -157,9 +170,11 @@ export function roleEvidence(r) {
 }
 export function attemptEvidence(r, n) {
   const role = r.team?.roles[n.id]
-  const prior = (r.team?.attempts || []).filter((x) => x.id === n.id)
+  const prior = roleAttempts(r,n.id).filter(x=>x.attemptId!==role?.attemptId)
   return `${role?.sourceAttempt ? kv('재사용한 시도', role.sourceAttempt, true) : ''}
-     ${prior.map((p, i) => fold('이전 시도 ' + (i + 1) + ' · ' + String(p.attemptId).slice(0, 9), json(p))).join('')}`
+     ${prior.map((p, i) => fold('이전 시도 ' + (i + 1) + ' · ' + String(p.attemptId).slice(0, 9),
+       button('cv','참여 창에서 이 회차 보기','history','tiny','data-cv="attempt-log" data-id="'+e(n.id)+
+         '" data-key="'+e(p.attemptId)+'" data-checkpoint="'+e(r.id)+'"')+json(p))).join('')}`
 }
 
 function memoryText(m) {

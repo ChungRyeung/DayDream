@@ -1,7 +1,9 @@
-import { isPaid, e, tasks, split, errorText, button, ib, json, fold, providers } from './ui.js'
+import { isPaid, e, tasks, split, errorText, button, ib, json, fold, providers, writeControl } from './ui.js'
 import { confirmTeamAnswer, dependentChoices } from './consult.js'
 import {
   catalogNote,
+  connectionScope,
+  runnerSettings,
   fresh,
   normalize,
   detected,
@@ -17,7 +19,7 @@ import {
 } from './launch.js'
 import { intent, pendingCard, rememberPending, forgetPending, originalRequest } from './pc-outbox.js'
 import { rail, aside, focus, lifecycleView, effectTitle } from './views.js'
-import { inspector } from './inspector.js'
+import { inspector, historyFocus } from './inspector.js'
 import { runAction, roleSkills } from './actions.js'
 
 import { canvasEditor } from './canvas.js'
@@ -27,10 +29,12 @@ import { backupPanel } from './backup-policy.js'
 import { botPanel } from './bots.js'
 import { createStudio } from './studio.js'
 import { ttyHeaders, ttyPicker } from './tty-picker.js'
-import { recentEvents, watchChanges } from './run-events.js'
+import { recentEvents, watchChanges, readSnapshot, lockExpiredDecision } from './run-events.js'
+import { roleAttempts } from './attempts.js'
+import { candidateAuthors } from './candidate-gate.js'
 import { workbench } from './workbench.js'
 import { memoryNew } from './canvas-advanced.js'
-import { mayRerun } from './canvas-reply.js'
+import { mayRerun,needsRulePlan } from './canvas-reply.js'
 import { installUsageReminders } from './usage-report.js'
 import { usageDashboard } from './usage-dashboard.js'
 import { swarmPanel } from './swarm-panel.js'
@@ -53,6 +57,7 @@ const shell = $('#shell'),
 const s = {
   runs: [],
   questions: [],
+  diffFiles: new Map(),
   pending: [],
   run: null,
   d: fresh(),
@@ -75,10 +80,10 @@ const s = {
   freeze: false,
 }
 let features = new Set()
-let stream, appliedCursor = 0, recent = []
+let stream, appliedCursor = 0, recent = [], dashboardTimer, clockTimer
 let token = sessionStorage.canvasToken,
   busy = false,
-  polling = false,
+  polling = 0,
   revision = 0,
   detailId = 0,
   cacheKey = '',
@@ -90,28 +95,84 @@ const toast = (msg) => {
   timer = setTimeout(() => (notice.textContent = ''), 4000)
 }
 function signedOut() {
+  sessionStorage.removeItem('canvasToken')
+  token = null
+  revision++
+  detailId++
+  clearInterval(dashboardTimer)
+  clearInterval(clockTimer)
   $('#dd-commands').close()
   usage.close()
   desk.close()
   forgetPending()
   stream?.abort()
   studio.reset()
-  sessionStorage.removeItem('canvasToken')
-  token = null
+  s.drafts.clear()
+  Object.assign(s,{runs:[],questions:[],pending:[],run:null,detail:{},d:fresh(),editNotices:null,
+    freeze:false,frozenRun:undefined,historyAttempt:undefined})
+  s.diffFiles.clear()
+  selections.clear()
+  recent = []
   shell.hidden = true
   editor.hide()
   modal.close()
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close()
+  notice.textContent = ''
   banner.hidden = true
   $('#auth').hidden = false
-  $('#auth-text').innerHTML =
-    '이 PC에서 DayDream을 연결하세요. 프로젝트 루트에서 데몬을 시작한 뒤 새 링크를 열어 주세요.<pre>.\\daydream.cmd up\n.\\daydream.cmd ui</pre>로그인 링크는 한 번만 사용할 수 있습니다.'
+  $('#auth-text').innerHTML = document.documentElement.lang==='en'
+    ? 'Start DayDream on this PC and open a fresh link from the project directory.<pre>.\\daydream.cmd up\n.\\daydream.cmd ui</pre>Each sign-in link can only be used once.'
+    : '이 PC에서 DayDream을 연결하세요. 프로젝트 루트에서 데몬을 시작한 뒤 새 링크를 열어 주세요.<pre>.\\daydream.cmd up\n.\\daydream.cmd ui</pre>로그인 링크는 한 번만 사용할 수 있습니다.'
 }
 function offline(message) {
+  if (!token) return
   s.offline = !!message
   banner.hidden = !message
-  banner.textContent = message ?? ''
+  if (!message) return
+  const en = document.documentElement.lang === 'en'
+  const retry = document.createElement('button')
+  retry.type = 'button'
+  retry.className = 'tiny'
+  retry.textContent = en ? 'Refresh status' : '상태 다시 확인'
+  retry.onclick = async () => {
+    if (busy || !token || modal.open) return
+    retry.disabled = true
+    try { await refresh(true) } finally { retry.disabled = false }
+  }
+  banner.replaceChildren(en ? 'Connection lost. Check pending requests before trying again. ' : message+' ', retry)
+}
+// Track the exact request, including batch work whose child ID changes.
+// Never re-send an application or stop when the connection is uncertain.
+function watchWrite(path, key) {
+  if(!/^\/(runs\/[^/]+\/apply|receipts\/[^/]+\/(undo|recover)|files\/apply|file-groups\/(apply|resume|undo))$/.test(path))
+    return
+  const footer=modal.querySelector('.modal-foot')
+  if(!modal.open||!footer)return
+  const area=document.createElement('section')
+  area.setAttribute('role','status')
+  area.hidden=true
+  footer.before(area)
+  let timer, previous
+  const update=async()=>{
+    if(!area.isConnected)return
+    try {
+      const row=(await get('/writes')).find(item=>item.request===key)
+      const html=writeControl(row)
+      if(html!==previous) {
+        area.innerHTML=html
+        area.hidden=!html
+        previous=html
+      }
+    } catch {
+      // The original write and its receipt remain authoritative.
+    }
+    if(area.isConnected)timer=setTimeout(update,750)
+  }
+  timer=setTimeout(update,250)
+  return ()=>{clearTimeout(timer);area.remove()}
 }
 async function request(path, body, record = false, interactive = [], retry) {
+  if (!token) throw Error('LOCAL_AUTH_REQUIRED')
   if (record && s.offline) throw Error('연결 상태와 이전 요청을 먼저 확인하세요.')
   const headers = { 'X-Canvas': token, ...ttyHeaders(path, body, interactive) }
   const key = retry?.key ?? crypto.randomUUID()
@@ -130,6 +191,7 @@ async function request(path, body, record = false, interactive = [], retry) {
     headers['X-Canvas-Recorded'] = '1'
   }
   let response, value
+  const stopWatch=body&&watchWrite(path,key)
   try {
     response = await fetch('/api' + path, {
       method: body ? 'POST' : 'GET',
@@ -137,14 +199,21 @@ async function request(path, body, record = false, interactive = [], retry) {
       headers,
       cache: 'no-store',
       redirect: 'error',
+      // Never time out or retry an approval, model submission or other mutation here.
+      signal: path==='/studio/read' ? AbortSignal.timeout(10000) :
+        !body && /^\/(?:runs\/(?:snapshot|[^/]+\/decision-state)|ui\/(?:questions|outbox|edit-notices)|health|lifecycle|backups\/notice|requests\/)/.test(path) ?
+          AbortSignal.timeout(20000) : undefined,
       body: serialized,
     })
-    value = await response.json()
+    if (response.status !== 401) value = await response.json()
   } catch {
-    offline('연결이 끊겼습니다. 기록을 다시 확인하고 있습니다.')
+    if (body && path!=='/studio/read') offline('연결이 끊겼습니다. 기록을 다시 확인하고 있습니다.')
     throw Error('OFFLINE')
+  } finally {
+    stopWatch?.()
   }
-  if (response.status === 401) signedOut()
+  if (response.status === 401 && token) signedOut()
+  if (!token) throw Error('LOCAL_AUTH_REQUIRED')
   if (journal && response.status < 500 && response.status !== 401) {
     if (value?.error === 'RETRY_UNPROVEN') throw Error('요청 상태가 변경되었습니다. 미확인 요청을 다시 여세요.')
     forgetPending(key)
@@ -218,6 +287,12 @@ const editor = canvasEditor($('#canvas'), {
   previewDraft,
   openStudio: (role) => studio.open(true,role),
   showParticipant: (role)=>studio.showRole(role),
+  historyOf:(id,role)=>s.run?.id===id&&s.role===role?s.historyAttempt:undefined,
+  showAttempt:(id,role,attempt)=>{
+    if(!id||id!==s.run?.id)return
+    studio.showRole(role)
+    viewAttempt(id,role,attempt)
+  },
   pick: (id,role) => {
     if(id!==s.run?.id)return
     rememberRole(role)
@@ -247,6 +322,13 @@ const studio = createStudio({
   runs: () => s.runs,
   current: () => s.run,
   selection: () => editor.isOpen() ? editor.selection() : s.role,
+  viewAttempt,
+  viewed:(id,key)=>{
+    if(!id||s.run?.id!==id||s.role!==key||(!s.freeze&&!s.historyAttempt))return
+    const run=s.frozenRun||s.run
+    const actor=roleAttempts(run,key).find(x=>x.attemptId===(s.historyAttempt||run.team?.roles[key]?.attemptId))
+    return {actor,run,frozen:s.freeze,events:s.detail.events,transfers:s.detail.transfers}
+  },
   drafting: () => (editor.isOpen() && !editor.runId()) || (!s.run && hasDraft()),
   pick: (id,role) => {
     if (!s.runs.some(r=>r.id===id)) return
@@ -261,7 +343,14 @@ const studio = createStudio({
       editor.follow(s.run,role)
     }
   },
-  events: data => {editor.events(data);desk.sync()},
+  events: data => {
+    editor.events(data)
+    desk.sync()
+    if(!s.freeze&&(s.tab===1||s.historyAttempt)&&s.run?.id===data.runId&&s.detail.transferRevision!==data.revision){
+      s.detail={...s.detail,transfers:data.events,transferRevision:data.revision}
+      render($('#pane'),inspector(s))
+    }
+  },
   dock: on => {
     if(!on) dockDetails(false)
     editor.dock(on)
@@ -287,7 +376,7 @@ const visibleRole=()=>{
   return run&&role&&Object.hasOwn(tasks(run),role)?role:''
 }
 const activeDir=()=>(editor.workspace()??s.run?.input?.dir??s.d.dir??'').trim()
-async function jump(id,role){
+async function jump(id,role,attempt){
   const run=s.runs.find(r=>r.id===id)
   if(!run||run.sessionState==='deleted'||run.collected)throw Error('실행 기록을 열 수 없습니다.')
   if(run.id!==s.run?.id)select(id)
@@ -302,6 +391,10 @@ async function jump(id,role){
   paint()
   if(run.team)studio.showRole(role||s.role)
   else studio.hide()
+  if(attempt&&role&&run.team?.roles[role]){
+    showDetails(1)
+    viewAttempt(id,role,attempt)
+  }
   desk.sync()
   if(innerWidth<1250)desk.closeIfClean()
 }
@@ -312,7 +405,7 @@ function showDetails(tab=1){
     studio.hide()
     editor.hide()
     sessionStorage.acCanvas='focus'
-    chooseRole(s.role,tab)
+    chooseRole(s.role,tab,s.diffMode,true)
     paint()
   }
 }
@@ -359,6 +452,7 @@ const desk=workbench($('#workbench'),{
   async rerun(id,role){
     await jump(id,role)
     const r=s.run
+    if(r?.input.graph&&needsRulePlan(r)&&!mayRerun(r))return editor.rulePlan(r,role)
     if(!r?.input.graph||!mayRerun(r)){
       if(r?.state==='unknown'&&r.input.graph&&!r.input.automation&&!r.input.localInference&&!r.collected&&!r.receiptId){
         if(window.confirm('원래 요청의 접수 여부를 확인할 수 없습니다. 원본과 기록을 먼저 확인하세요. 새 초안을 열고 다시 실행하면 추가 사용량이 발생할 수 있습니다.')){
@@ -413,7 +507,7 @@ function dockDetails(on,tab=s.tab){
   if(pane.parentElement!==host)host.append(pane)
   document.body.classList.toggle('dd-details',on)
   if(on && s.run){
-    chooseRole(s.role,tab)
+    chooseRole(s.role,tab,s.diffMode,true)
     paint()
     requestAnimationFrame(()=>editor.center())
   }
@@ -436,10 +530,55 @@ async function mutate(path, body, message = '요청을 처리했습니다.', ope
   if (open && interactive.length && path === '/runs' && result?.id) studio.open(true)
   return result
 }
-function dialog(title, html, action, fn, css = 'primary') {
+let decisionWatch
+async function currentDecision(watch) {
+  if (!watch) return true
+  if (decisionWatch !== watch || !modal.open || modal.dataset.obsolete) return false
+  if (watch.reading) return watch.reading
+  const {run,action} = watch
+  watch.reading = (async () => {
+    let status
+    try {
+      status = await get('/runs/'+run.id+'/decision-state')
+    } catch {
+      if (watch === decisionWatch && modal.open)
+        watch.notice.textContent = '현재 상태를 조회할 수 없어 결정을 보류했습니다. 연결 뒤 다시 시도하세요.'
+      return false
+    }
+    if (watch !== decisionWatch || !modal.open) return false
+    if (status.id !== run.id || s.run?.id !== run.id || status.stateVersion !== run.stateVersion ||
+        status.attemptId !== run.attemptId || status.state !== run.state ||
+        !status.allowedActions.includes(action) || status.generation !== run.review?.generation ||
+        status.reviewHash !== run.review?.reviewHash || status.tool !== run.tool?.id ||
+        status.hook !== run.hookRequest?.id || status.receiptId !== run.receiptId ||
+        (watch.receiptVersion!==undefined && status.receiptVersion!==watch.receiptVersion)) {
+      modal.dataset.obsolete = '1'
+      watch.notice.textContent = '다른 화면에서 처리했거나 요청이 바뀌었습니다. 창을 닫고 최신 실행을 확인하세요.'
+      for (const button of modal.querySelectorAll('[data-act=submit],[data-act=deny-tool],[data-act=confirm-kept]')) button.disabled = true
+      return false
+    }
+    watch.notice.textContent = ''
+    return !lockExpiredDecision(modal)
+  })()
+  try { return await watch.reading } finally { watch.reading = null }
+}
+function dialog(title, html, action, fn, css = 'primary', expires, binding) {
+  if (!token) return
+  decisionWatch = undefined
+  delete modal.dataset.obsolete
   submit = fn
+  if (expires && action) modal.dataset.expires = expires
+  else delete modal.dataset.expires
   modal.innerHTML = `<header class="bar"><h2 id="modal-heading">${e(title)}</h2>${ib('close', '창 닫기', 'close')}</header><div class="scroll modal-body">${html}</div><footer class="modal-foot"><span id="failure" class="bad" role="alert"></span><div class="actions">${button('close', action ? '취소' : '닫기')}${action ? button('submit', action, '', css) : ''}</div></footer>`
   if (!modal.open) modal.showModal()
+  if (binding) {
+    const notice = document.createElement('span')
+    notice.className = 'bad'
+    notice.setAttribute('role','alert')
+    modal.querySelector('.modal-foot').prepend(notice)
+    decisionWatch = {...binding,notice}
+  }
+  lockExpiredDecision(modal)
   modal.querySelector('[autofocus],button[data-act=close]')?.focus()
   modal.querySelector('[autofocus]')?.focus()
 }
@@ -501,13 +640,13 @@ function paint() {
   shell.classList.toggle('no-pane', s.hidden)
   render($('#rail'), rail(s))
   render($('#side'), aside(s))
-  render($('#main'), s.run ? focus(s) : compose(s.d))
-  if(s.run?.team)paintSwarm($('#focus-swarm'),{run:s.run,selected:s.role,compact:true})
+  render($('#main'), s.run ? (s.historyAttempt?historyFocus(s):focus(s)) : compose(s.d))
+  if(s.run?.team&&!s.historyAttempt)paintSwarm($('#focus-swarm'),{run:s.run,selected:s.role,compact:true})
   render($('#pane'), s.run ? inspector(s) : launchPane(s.d, s.mobile))
   if (s.run) {
-    const { role, tab, mode, diffMode } = s
-    selections.set(s.run.id, { role, tab, mode, diffMode })
-    sessionStorage.canvasView = JSON.stringify({ id: s.run.id, role, tab, mode, diffMode })
+    const { role, tab, mode, diffMode, historyAttempt } = s
+    selections.set(s.run.id, { role, tab, mode, diffMode, historyAttempt })
+    sessionStorage.canvasView = JSON.stringify({ id: s.run.id, role, tab, mode, diffMode, historyAttempt })
   }
   updateTime()
   editor.sync(s.run)
@@ -518,33 +657,74 @@ function paint() {
 async function detail() {
   const r = s.run,
     tab = s.tab
+  const historical=!!s.historyAttempt
   if (s.freeze && tab === 1) return
-  const key = [r.id, r.stateVersion, r.latestCursor, s.role, tab,s.diffMode].join('/')
+  const key = [r.id, r.stateVersion, r.latestCursor, s.role, tab,s.diffMode,s.historyAttempt].join('/')
   if (cacheKey === key) return
   cacheKey = key
   const ticket = ++detailId
   const path = '/runs/' + r.id + '/'
   let data = {}
   try {
-    if (tab === 0) {
+    if (historical) {
+      // No current Git, approval or hook scans when reading an older attempt.
+      const [events, live, context]=await Promise.all([
+        recentEvents(get,r,recent),
+        studio.live()?.runId===r.id ? studio.live() : awaitLive(path),
+        tab>=3 ? get(path+'context') : undefined,
+      ])
+      data.events=events
+      if(live?.runId===r.id){
+        data.transfers=live.events
+        data.transferRevision=live.revision
+      }
+      if(context?.runId===r.id)data.context=context
+    } else if (tab === 0) {
       const scope=s.diffMode
       if (['staged','unstaged','all'].includes(scope)) {
         try { data.git=await get(path+'git/'+scope) } catch(err){data.gitError=errorText(err.message)}
       }
-      if (r.patchHash) data.patch = (await get(path + 'diff')).patch
-      if (r.review && r.state === 'waiting_approval') data.final = await get(path + 'final')
-    } else if (tab === 1) data.events = await recentEvents(get, r, recent)
+      if (r.patchHash) {
+        const proposal = await get(path+'diff')
+        if (proposal.patchHash!==r.patchHash) throw Error('STALE_SELECTION')
+        data.patch = proposal.patch
+      }
+      if (r.review && r.state === 'waiting_approval') {
+        const final = await get(path+'final')
+        if (final.stateVersion!==r.stateVersion || final.reviewHash!==r.review.reviewHash ||
+            final.generation!==r.review.generation) throw Error('STALE_APPROVAL')
+        data.final = final
+      }
+    } else if (tab === 1) {
+      const [events,live]=await Promise.all([
+        recentEvents(get, r, recent),
+        r.team&&(studio.live()||awaitLive(path)),
+      ])
+      data.events=events
+      if(live?.runId===r.id){
+        data.transfers=live.events
+        data.transferRevision=live.revision
+      }
+    }
     else if (tab === 5) data.hooks = await get(path + 'hooks')
     else data.context = await get(path + 'context')
   } catch (err) {
     data.error = errorText(err.message)
   }
-  if (ticket !== detailId || s.run?.id !== r.id || s.run.stateVersion !== r.stateVersion || s.tab !== tab)
+  if (ticket !== detailId || s.run?.id !== r.id || s.run.stateVersion !== r.stateVersion || s.tab !== tab || cacheKey!==key)
     return
   if (data.error) cacheKey = ''
   if (data.events) recent = data.events
+  if ((tab===1||historical)&&s.detail.transferRevision>(data.transferRevision??-1)) {
+    data.transfers=s.detail.transfers
+    data.transferRevision=s.detail.transferRevision
+  }
   s.detail = data
   render($('#pane'), inspector(s))
+  if(historical)studio.sync()
+}
+async function awaitLive(path) {
+  try { return await get(path+'live') } catch { return undefined }
 }
 function select(id) {
   const run = s.runs.find((x) => x.id === id)
@@ -553,6 +733,7 @@ function select(id) {
   s.section = 'main'
   s.hidden = !s.mobile && localStorage.canvasPane === 'hidden'
   s.freeze = false
+  s.frozenRun = s.historyAttempt = undefined
   s.mode = 0
   s.diffMode = 'role'
   s.tab = run?.patchHash ? 0 : 1
@@ -569,7 +750,7 @@ function select(id) {
     if (previous && roles[previous.role]) Object.assign(s, previous)
     else if (sessionStorage.canvasView) {
       try {
-        const { id, role, tab, mode, diffMode } = JSON.parse(sessionStorage.canvasView)
+        const { id, role, tab, mode, diffMode, historyAttempt } = JSON.parse(sessionStorage.canvasView)
         if (
           id === run.id &&
           Object.hasOwn(roles, role) &&
@@ -579,26 +760,29 @@ function select(id) {
           [0, 1, 2].includes(mode) &&
           ['role', 'candidate', 'collected', 'final','staged','unstaged','all','run'].includes(diffMode)
         )
-          Object.assign(s, { role, tab, mode, diffMode })
+          Object.assign(s, { role, tab, mode, diffMode, historyAttempt })
       } catch {
         sessionStorage.removeItem('canvasView')
       }
     }
+    if(run.collected||run.sessionState==='deleted'||
+      !run.team?.attempts?.some(a=>a.id===s.role&&a.attemptId===s.historyAttempt))s.historyAttempt=undefined
   }
 }
-async function readDashboard() {
+async function readDashboard(full = false) {
   let backupNotice=s.backupNotice
   if(Date.now()>=nextBackupNotice&&features.has('backup')){
     nextBackupNotice=Date.now()+60000
     try {backupNotice=await get('/backups/notice')}catch { /* optional advisory */ }
   }
-  const [{ runs, cursor }, questions, pending, lifecycle] = await Promise.all([
-    get('/runs/snapshot'),
+  const previous = full ? null : {runs:s.runs,cursor:s.cursor,snapshotEpoch:s.snapshotEpoch}
+  const [snapshot, questions, pending, lifecycle] = await Promise.all([
+    readSnapshot(get,previous),
     features.has('personal_bots') ? get('/ui/questions') : [],
     features.has('web_outbox') ? get('/ui/outbox') : [],
     features.has('pc_lifecycle') ? get('/lifecycle').catch(()=>s.lifecycle) : undefined,
   ])
-  return { runs, cursor, questions, pending, backupNotice,lifecycle }
+  return { ...snapshot, questions, pending, backupNotice,lifecycle }
 }
 async function subscribe() {
   let wake
@@ -612,10 +796,11 @@ async function subscribe() {
           void refresh()
         }, 100)
       }, stream.signal)
-    } catch {
+    } catch (err) {
+      if (err.message === 'LOCAL_AUTH_REQUIRED' && token) signedOut()
       // Recover a missing or invalid cursor from a fresh, authenticated snapshot.
     }
-    if (!token) return
+    if (!token) { clearTimeout(wake);return }
     await new Promise((resolve) => setTimeout(resolve, 1800))
     await refresh()
   }
@@ -625,13 +810,17 @@ async function showOutbox() {
   dialog('미확인 요청', s.pending.map((row) => pendingCard(row)).join('') || '<p>확인할 요청이 없습니다.</p>')
 }
 async function refresh(force = false) {
+  if (!force && token && modal.open && decisionWatch && !busy && !document.hidden) {
+    await currentDecision(decisionWatch)
+    return
+  }
   if (!token || (!force && (polling || busy || document.hidden || modal.open))) return
   const now = ++revision
-  polling = true
+  polling = now
   try {
-    const dashboard = await readDashboard()
+    const dashboard = await readDashboard(force || s.offline)
     const { runs } = dashboard
-    if (now !== revision) return
+    if (now !== revision || !token) return
     const wasOffline = s.offline
     let editNoticeChanged=false
     if(features.has('web_outbox')){
@@ -647,8 +836,19 @@ async function refresh(force = false) {
     const next=dashboard.lifecycle?.items?.[0]
     if(s.lifecycle && dashboard.lifecycle?.notify && next && next.id!==before)
       toast(effectTitle(next)+' · '+next.paths+'개 경로 · PC 적용 정책과 기록')
+    const replaced = s.snapshotEpoch && dashboard.snapshotEpoch!==s.snapshotEpoch
+    if (replaced) {
+      recent = []
+      selections.clear()
+      s.diffFiles.clear()
+      cacheKey = ''
+      detailId++
+      stream?.abort()
+    }
+    const botChanged = s.run && JSON.stringify(s.questions.filter(q=>q.runId===s.run.id)) !==
+      JSON.stringify(dashboard.questions.filter(q=>q.runId===s.run.id))
     Object.assign(s, dashboard)
-    let changed = force || wasOffline || editNoticeChanged
+    let changed = force || wasOffline || editNoticeChanged || replaced || botChanged
     if (s.run) {
       const run = runs.find((x) => x.id === s.run.id)
       if (!run) {
@@ -656,11 +856,15 @@ async function refresh(force = false) {
         select()
         changed = true
       } else if (
-        run.stateVersion !== s.run.stateVersion ||
+        replaced || run.stateVersion !== s.run.stateVersion ||
         run.latestCursor !== s.run.latestCursor ||
         String(run.allowedActions) !== String(s.run.allowedActions)
       ) {
-        if (!s.freeze) s.detail = {}
+        if (replaced || run.collected || run.sessionState==='deleted') {
+          s.freeze=false
+          s.historyAttempt=s.frozenRun=undefined
+        }
+        if (!s.freeze && (s.tab!==1 || replaced || run.collected || run.sessionState==='deleted')) s.detail = {}
         s.run = run
         changed = true
       }
@@ -676,6 +880,7 @@ async function refresh(force = false) {
       } catch (err) {
         if (err.message !== 'REQUEST_NOT_FOUND') throw err
       }
+      if (now !== revision || !token || modal.open) return
       if (result) {
         sessionStorage.removeItem('canvasPending')
         if (result.run) select(result.run.id)
@@ -707,24 +912,55 @@ async function refresh(force = false) {
   } catch (err) {
     if (now === revision && token) offline('실행 기록을 불러올 수 없습니다. ' + errorText(err.message))
   } finally {
-    polling = false
+    if (polling === now) polling = 0
   }
 }
 function openPane() {
   s.hidden = false
   s.section = s.mobile ? 'pane' : 'main'
 }
-function chooseRole(role, tab = 0, mode = 'role') {
+function chooseCandidate(candidate) {
+  const authors = candidateAuthors(s.run,candidate)
+  const owner = authors.find(a=>a.id===candidate) || authors.find(a=>a.nodeRole==='code'||a.id==='code') || authors[0]
+  if (!owner) throw Error('후보에 연결된 담당자가 없습니다. 실행 상태를 확인하세요.')
+  chooseRole(owner.id,0,'candidate')
+}
+function chooseRole(role, tab = 0, mode = 'role', keepAttempt = false) {
+  const preserve=keepAttempt&&s.historyAttempt&&(!role||role===s.role)
   if (role) s.role = role === 'C+T' ? 'code' : role
   s.tab = tab
   s.diffMode = mode
-  s.detail = {}
+  s.detail = preserve ? {events:s.detail.events, transfers:s.detail.transfers, transferRevision:s.detail.transferRevision} : {}
   s.freeze = false
+  s.frozenRun = undefined
+  if(!preserve)s.historyAttempt = undefined
   cacheKey = ''
   detailId++
   openPane()
 }
+function viewAttempt(id,role,attempt,tab=1) {
+  if(!id||id!==s.run?.id||!s.run.team?.roles?.[role])return
+  if(attempt&&!roleAttempts(s.run,role).some(x=>x.attemptId===attempt))
+    return toast('회차 기록을 찾을 수 없습니다. 새로고침 후 다시 확인하세요.')
+  s.tab=tab
+  s.role=role
+  s.diffMode='role'
+  s.historyAttempt=attempt&&attempt!==s.run.team.roles[role].attemptId?attempt:undefined
+  s.frozenRun=undefined
+  s.freeze=false
+  const live=studio.live()
+  s.detail={events:recent.filter(row=>row.runId===id),transfers:live?.runId===id?live.events:undefined}
+  cacheKey=''
+  detailId++
+  if(editor.isOpen()&&editor.runId()===id)editor.follow(s.run,role)
+  if(s.historyAttempt&&document.body.classList.contains('dd-split')&&!document.body.classList.contains('dd-details'))
+    dockDetails(true,tab)
+  paint()
+  studio.follow(id,role)
+  if(s.hidden||s.mobile&&s.section!=='pane')void detail()
+}
 function updateTime() {
+  lockExpiredDecision(modal)
   for (const el of document.querySelectorAll('[data-deadline]')) {
     const left = Math.max(0, Date.parse(el.dataset.deadline) - Date.now())
     el.textContent = left ? (left / 1000).toFixed(1) + '초 남음' : '철회 기한 종료'
@@ -756,6 +992,7 @@ async function probe(d, show) {
     dialog(
       '제공자 연결 상태',
       keyControls(refs) +
+      runnerSettings(result.optionalRunners,d) +
       '<article class="card"><b>작업본 격리 · 독립 사본</b><p>승인된 파일만 별도로 구성합니다. 원본 저장소와 연결되는 Git worktree는 사용하지 않습니다.</p><p>' +
         (result.project?.privateWorktree
           ? '비공개 worktree 준비가 켜져 있습니다. 선택한 파일 중 .gitattributes가 있으면 독립 복사로 진행합니다. 임시 worktree는 AI 호출 전에 해제합니다.'
@@ -764,7 +1001,7 @@ async function probe(d, show) {
         result.profiles
           .map(
             (p) =>
-              `<article class="card"><div class="row"><b>${e(providers[p.provider] || p.provider)}</b><span class="${p.available ? 'ok' : 'ask'}">${p.available ? (isPaid(p.provider) ? '별도 과금 · 인증 미검증' : '사용 가능') : '확인 필요'}</span></div><p>${e(p.reasons.map(errorText).join(' · '))}</p><p class="note">${p.lastReply ? '마지막 응답 · ' + e([p.lastReply.version, p.lastReply.model, p.lastReply.kind, new Date(p.lastReply.at).toLocaleString('ko-KR')].filter(Boolean).join(' · ')) : '이 프로필에서 확인한 응답 기록이 없습니다.'}</p>${catalogNote(p)}${p.models?.length ? '<p class="note">'+e(p.models.join(' · '))+'</p>' : ''}${fold('모델과 연결 정보', json(p))}</article>`,
+              `<article class="card"><div class="row"><b>${e(providers[p.provider] || p.provider)}</b><span class="${p.available ? 'ok' : 'ask'}">${p.available ? (isPaid(p.provider) ? '별도 과금 · 인증 미검증' : '사용 가능') : '확인 필요'}</span></div><p>${e(p.reasons.map(errorText).join(' · '))}</p>${connectionScope(p)}<p class="note">${p.lastReply ? '마지막 응답 · ' + e([p.lastReply.version, p.lastReply.model, p.lastReply.kind, new Date(p.lastReply.at).toLocaleString('ko-KR')].filter(Boolean).join(' · ')) : '이 프로필에서 확인한 응답 기록이 없습니다.'}</p>${catalogNote(p)}${p.models?.length ? '<p class="note">'+e(p.models.join(' · '))+'</p>' : ''}${fold('모델과 연결 정보', json({version:p.version,mode:p.mode,models:p.models,modelSource:p.modelSource,support:p.support,resume:p.resume,capabilities:p.capabilities,localOnlyVerified:p.localOnlyVerified}))}</article>`,
           )
           .join(''),
     )
@@ -823,6 +1060,7 @@ async function previewDraft(d, reference) {
       return result
     },
   )
+  picker.bind(modal)
 }
 async function dispatch(el) {
   const { act, id, key, role, tab, mode, path } = el.dataset
@@ -854,10 +1092,35 @@ async function dispatch(el) {
       return
     }
     case 'live-role':
+      if(s.freeze||s.historyAttempt)viewAttempt(s.run?.id,s.role)
       if(!$('#studio').hidden)return studio.follow(s.run?.id,s.role)
       return studio.open(true,s.role)
+    case 'present-attempt':
+      return viewAttempt(s.run?.id,s.role,undefined,s.tab)
+    case 'history-detail':
+      if(!s.historyAttempt||s.historyAttempt!==id)throw Error('회차 기록을 다시 선택하세요.')
+      return showDetails(s.tab)
+    case 'inbox-node': {
+      const r = s.run, q = r?.team?.human?.[role]
+      if (r?.id!==id || !q || q.questionId!==el.dataset.question || q.answer ||
+          r.state!=='running' || Date.parse(q.expiresAt)<=Date.now()) throw Error('STALE_QUESTION')
+      await editor.open(r)
+      editor.chooseNode(role)
+      return
+    }
+    case 'inbox-role': {
+      const r = s.run, x = r && tasks(r)[role]
+      if (r?.id!==id || !x || x.questionId!==el.dataset.question) throw Error('STALE_QUESTION')
+      if (r.team) return jump(id,role)
+      chooseRole(role,1)
+      paint()
+      $('#follow')?.focus()
+      return
+    }
     case 'answer-live': {
       const run=s.run, agent=run?.team?.roles[role]
+      if (el.dataset.question && (id!==run?.id || agent?.questionId!==el.dataset.question))
+        throw Error('STALE_QUESTION')
       if(!agent?.questionId)return
       const url='/runs/'+run.id+'/live'
       const current=await get(url)
@@ -892,7 +1155,7 @@ async function dispatch(el) {
         s.drafts.delete(draft)
         modal.close()
         toast('답변을 접수했습니다. 다음 호출의 배정 상태는 협업 흐름에서 볼 수 있습니다.')
-      })
+      }, 'primary', q.expiresAt)
       $('#qa-reply').oninput=ev=>s.drafts.set(draft,ev.target.value)
       return
     }
@@ -1086,9 +1349,7 @@ async function dispatch(el) {
       row.focus({preventScroll:true})
       row.scrollIntoView({block:'center'})
       if(!s.mobile) {
-        const owner=role==='combined'?Object.keys(tasks(s.run)).find(k=>tasks(s.run)[k].nodeRole==='code'):
-          role==='C+T'?'code':role
-        chooseRole(owner,0,'candidate')
+        chooseCandidate(role)
         paint()
         const current=[...document.querySelectorAll('[data-act="first-error"]')].find(b=>b.dataset.role===role)
           ?.closest('.candidate')?.querySelector('[data-failed-case]')
@@ -1102,16 +1363,10 @@ async function dispatch(el) {
       return
     }
     case 'candidate':
-      chooseRole(
-        role === 'combined'
-          ? Object.keys(tasks(s.run)).find((k) => tasks(s.run)[k].nodeRole === 'code')
-          : role==='C+T'?'code':role,
-        0,
-        'candidate',
-      )
+      chooseCandidate(role)
       break
     case 'tab':
-      chooseRole(role, Number(tab), role ? 'role' : s.diffMode)
+      chooseRole(role, Number(tab), role ? 'role' : s.diffMode, !role)
       paint()
       $('#tab-' + tab)?.focus()
       return
@@ -1124,7 +1379,11 @@ async function dispatch(el) {
       break
     case 'freeze':
       s.freeze = !s.freeze
-      if (!s.freeze) cacheKey = ''
+      s.frozenRun=s.freeze?s.run:undefined
+      if (s.freeze) {
+        detailId++
+        s.detail={...s.detail,transfers:s.detail.transfers||studio.live()?.events}
+      } else cacheKey = ''
       break
     case 'recipe':
       if (d.recipe !== key) {
@@ -1208,13 +1467,31 @@ async function dispatch(el) {
     case 'preview':
       return previewDraft(d)
     default:
-      return runAction(s, el, { select, paint, dialog, get, post, mutate, toast, replan:editor.replan })
+      return runAction(s, el, { select, paint, dialog, get, post, mutate, toast, replan:editor.replan,rulePlan:editor.rulePlan })
   }
   paint()
 }
 document.addEventListener('click', async (ev) => {
+  // This one action must remain available during a blocking Apply/Undo.
+  // Its own operation UUID cannot target an earlier or a later round.
+  const stop=ev.target.closest('button[data-write-stop]')
+  if(stop&&modal.contains(stop)){
+    if(stop.disabled)return
+    stop.disabled=true
+    try {
+      await request('/writes/'+encodeURIComponent(stop.dataset.writeStop)+'/stop',{},true)
+      stop.textContent=document.documentElement.lang==='en'?'Stop requested':'중단 요청 접수'
+    }catch(err){
+      if(stop.isConnected){
+        stop.disabled=err.message==='WRITE_FINISHED'
+        $('#failure').textContent=errorText(err.message)
+      }
+    }
+    return
+  }
   const el = ev.target.closest('button[data-act]')
   if (!el || busy) return
+  if (['submit','deny-tool'].includes(el.dataset.act) && lockExpiredDecision(modal)) return
   busy = true
   revision++
   document.body.setAttribute('aria-busy', 'true')
@@ -1224,6 +1501,8 @@ document.addEventListener('click', async (ev) => {
   }, 500)
   try {
     if (modal.open) $('#failure').textContent = ''
+    if (modal.contains(el) && ['submit','deny-tool','confirm-kept'].includes(el.dataset.act) && decisionWatch &&
+        !(await currentDecision(decisionWatch))) return
     await dispatch(el)
   } catch (err) {
     const msg = errorText(err.message)
@@ -1241,8 +1520,14 @@ modal.addEventListener('cancel', (event) => {
   if (busy) event.preventDefault()
 })
 modal.addEventListener('close', () => {
+  if (modal.open) return
   submit = null
+  const timed = modal.dataset.expires || decisionWatch
+  decisionWatch = undefined
+  delete modal.dataset.obsolete
+  delete modal.dataset.expires
   modal.replaceChildren()
+  if (timed) void refresh()
 })
 document.addEventListener('input', (ev) => {
   const el = ev.target
@@ -1307,6 +1592,19 @@ document.addEventListener('input', (ev) => {
   if (el.matches('select,[type=checkbox]')) paint()
 })
 document.addEventListener('change', (ev) => {
+  if (ev.target.id === 'diff-file' && s.run && s.tab===0) {
+    const {scope} = ev.target.dataset
+    s.diffFiles.delete(scope)
+    if (ev.target.value) s.diffFiles.set(scope,ev.target.value)
+    if (s.diffFiles.size>80) s.diffFiles.delete(s.diffFiles.keys().next().value)
+    render($('#pane'),inspector(s))
+    $('#diff-file')?.focus({preventScroll:true})
+    return
+  }
+  if (ev.target.id === 'log-attempt') {
+    viewAttempt(s.run?.id,s.role,ev.target.value,s.tab)
+    return
+  }
   if (ev.target.id === 'role') {
     chooseRole(ev.target.value, s.tab)
       if(document.body.classList.contains('dd-details')){
@@ -1383,8 +1681,8 @@ async function boot() {
     shell.hidden = false
     $('#auth').hidden = true
     if (sessionStorage.canvasPending) void refresh(true)
-    setInterval(refresh, 2200)
-    setInterval(updateTime, 250)
+    dashboardTimer = setInterval(refresh, 2200)
+    clockTimer = setInterval(updateTime, 250)
     const page = sessionStorage.acCanvas
     if(initialView==='swarm'&&features.has('canvas')&&!page){
       await editor.previewSwarm()
@@ -1400,8 +1698,16 @@ async function boot() {
     if(initialView==='usage'&&features.has('focus'))document.querySelector('[data-usage-dashboard]')?.click()
   } catch (err) {
     if (!token) return signedOut()
-    $('#auth-text').textContent =
-      '연결할 수 없습니다. 데몬을 확인한 뒤 새로고침하세요. ' + errorText(err.message)
+    const en = document.documentElement.lang === 'en'
+    const reload = document.createElement('button')
+    reload.type = 'button'
+    reload.textContent = en ? 'Retry connection' : '다시 연결'
+    // The one-use ticket has already been removed from the URL. Reuse the
+    // browser session and reload state without replaying the original action.
+    reload.onclick = () => location.reload()
+    $('#auth-text').replaceChildren(
+      (en ? 'Check the local daemon. ' : 'PC에서 데몬이 실행 중인지 확인하세요. ') + errorText(err.message) + ' ', reload,
+    )
   }
 }
 void boot()

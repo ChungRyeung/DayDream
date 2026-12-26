@@ -1,6 +1,7 @@
 import { makeNode, template, defaultInstruction } from './graph.js'
 import { split, isPaid } from './ui.js'
 import { changeScope } from './canvas-model.js'
+import { canonicalCost, matchesAgents } from './cost-policy.js'
 
 // Copy editable fields only. Never import grants, route tokens, history or hashes.
 export function draftGraph(d) {
@@ -23,6 +24,9 @@ export function draftGraph(d) {
     if(isPaid(d.roles.single.provider)||d.roles.single.provider==='manual'||d.roles.single.nativeCodex||
       d.checkpoint||d.restorePoint||d.lineEdit||d.localSteps||d.costPlan)
       throw Error('단일 실행 전용 권한·파일 작업·비용 계획은 집중 화면에서 검토하세요. 기존 초안을 유지합니다.')
+  }
+  // Regular composer drafts may still contain fields from a previous single run.
+  if(single||d.fromFixedTeam){
     for(const [field,key] of [['create','newPaths'],['remove','removePaths'],['moves','renamePaths']]){
       const paths=String(d[key]||'').split(/\r?\n/).map(p=>p.trim()).filter(Boolean)
       if(paths.length)node('workspace').config[field]=paths
@@ -73,5 +77,11 @@ export function draftGraph(d) {
     }
   }
   changeScope(graph,d.recipe==='local-to-review'?'read_only':d.scope)
+  if(d.fromFixedTeam&&d.costPlan){
+    const plan=canonicalCost(d.costPlan)
+    for(const row of plan.rates)row.id=({code:'fix',test:'spec'})[row.id]||row.id
+    if(!matchesAgents(plan,graph.nodes))throw Error('COST_PLAN_CHANGED')
+    graph.costPlan=canonicalCost(plan)
+  }
   return graph
 }

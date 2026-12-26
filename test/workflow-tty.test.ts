@@ -298,6 +298,37 @@ test('closing a terminal releases its claim, and late permission checks cannot i
   await api('close', h2)
 })
 
+test('a previous lease cannot place or submit after rejoining the same workflow CLI in the same tab',async t=>{
+  const {begin,connect,api,writes,tty,procs}=await fixture(t)
+  let wait: (()=>Promise<void>) | undefined
+  const {attach,answer}=begin(request({beforeSend:async()=>{await wait?.()}}))
+  const h=await connect(attach)
+  for(const name of ['place','input']){
+    const entered=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>()
+    wait=async()=>{entered.resolve();await resume.promise}
+    const body=name==='place'?h:{...h,sequence:1,data:'\r'}
+    const prior=api(name,body,404)
+    await entered.promise
+    const count=writes.length
+    try {
+      const {lease}=await api('park',h)
+      procs[0].onData(Buffer.from(name))
+      const rejoined=await api('reattach',{...attach,lease})
+      assert.equal(rejoined.id,h.id)
+      assert.equal(rejoined.replayThrough,name==='place'?1:2)
+    } finally {wait=undefined;resume.resolve()}
+    assert.equal((await prior).error,'TERMINAL_GONE')
+    assert.equal(writes.length,count)
+    assert.equal(tty.snapshot(true).turns[0].submitted,false)
+    await api(name,body)
+  }
+  assert.equal(procs.length,1)
+  assert.equal(writes.at(-1)?.toString(),'\r')
+  assert.equal(tty.snapshot(true).turns[0].submitted,true)
+  await api('adopt',{...h,text:JSON.stringify(result)})
+  assert.equal((await answer).summary,result.summary)
+})
+
 test('an in-flight reissue cancels the exact request, waits for a known completion, strips private progress and cannot race twice', async (t) => {
   const { tty, r, runId, post, consoleRoute } = await fixture(t)
   const req = request(),

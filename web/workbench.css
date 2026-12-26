@@ -6,7 +6,7 @@
 .desk-edge:hover,.desk-edge:focus-visible {background:var(--primary)}
 .desk-head {display:flex;align-items:center;gap:4px;padding:12px 14px 8px}
 .desk-head>div {flex:1;min-width:0}
-.desk-head span {font-size:11px;color:var(--meta)}
+.desk-head span {font-size:var(--dd-caption, 12px);color:var(--meta)}
 .desk-head strong {display:block;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .desk-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;overflow:auto;padding:4px 10px 10px;border-bottom:1px solid var(--line);scrollbar-width:thin}
 .desk-tabs button {flex:1 0 auto;padding:6px;font-size:12px;border:1px solid transparent;border-radius:7px;color:var(--secondary);background:transparent}
@@ -69,8 +69,8 @@
 #studio [data-desk],#canvas [data-desk] {flex-shrink:0;white-space:nowrap}
 .dd-split #cv-head [data-desk=board] {order:-3}
 .dd-readout {display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-width:0}
-.dd-readout button {border:1px solid var(--line);font-size:11px;min-height:24px;padding:3px 7px}
-#studio .part-meter {max-width:39%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:11px;padding:3px 6px;min-height:23px}
+.dd-readout button {border:1px solid var(--line);font-size:var(--dd-caption, 12px);min-height:var(--dd-control, 24px);padding:3px 7px}
+#studio .part-meter {max-width:39%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:var(--dd-caption, 12px);padding:3px 6px;min-height:var(--dd-control, 24px)}
 #studio .st-tabs {overflow-x:auto;scrollbar-width:thin}
 #studio .st-tabs>div:first-child{flex-shrink:0}
 body:has(#workbench:not([hidden])) #notice:not(:empty) {z-index:48}

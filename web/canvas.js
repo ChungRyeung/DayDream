@@ -1,4 +1,5 @@
 import { draftGraph } from './draft-graph.js'
+import {needsRulePlan} from './canvas-reply.js'
 import {swarmPanel} from './swarm-panel.js'
 import {rosterDialog} from './swarm-health.js'
 import {swarmTemplate,attachChild,reparent} from './swarm-builder.js'
@@ -35,6 +36,7 @@ import {
   W,
   connect,
   endpoint,
+  duplicateNodes,
   removeNode,
   switchMode,
   clearRedGreen,
@@ -106,7 +108,7 @@ export function canvasEditor(root, app) {
   }
   const catalog = [...kinds, ...advancedKinds]
   const manageMemory = memoryManager(s, app, commit)
-  let defaults, place, lastEntry, previousDraft
+  let defaults, place, lastEntry, previousDraft, quickTarget
   const undoLimit = 60
   const narrow = () => matchMedia('(max-width: 899px)').matches
   const isOpen = () => !root.hidden
@@ -137,12 +139,25 @@ export function canvasEditor(root, app) {
     select(id) {
       choose(id)
     },
+    selectMany(ids) {
+      if (!editable()) return
+      if (!ids.length) return ui.clear()
+      s.group = [...new Set(ids)]
+      s.selected = s.group.at(-1)
+      s.panel = true
+      s.tab = 'node'
+      clearPick()
+      closeMenu()
+      paint(true)
+      $('#cv-surface').focus({preventScroll:true})
+    },
     group(id) {
       if (!editable()) return
       const prior = s.group?.length ? s.group : s.selected && s.selected !== id ? [s.selected] : []
       const next = prior.includes(id) ? prior.filter((x) => x !== id) : [...prior, id]
       choose(next.at(-1) || id)
       s.group = next
+      if(next.length>1)s.panel=true
       if (!next.length) s.selected = ''
       paint(true)
     },
@@ -163,7 +178,21 @@ export function canvasEditor(root, app) {
       paint()
     },
     move(id, p) {
-      commit((g) => Object.assign(find(g, id), p), id)
+      const n = find(s.graph,id)
+      if (!n || !editable()) return
+      const ids = s.group.includes(id) ? s.group : [id]
+      if (!s.group.includes(id)) s.group = []
+      const dx = p.x - n.x, dy = p.y - n.y
+      if (ids.some(key=>{
+        const t = find(s.graph,key)
+        return !t || Math.abs(t.x+dx)>1000000 || Math.abs(t.y+dy)>1000000
+      })) return paint(true)
+      commit(g=>{
+        for (const node of g.nodes) if (ids.includes(node.id)) {
+          node.x += dx
+          node.y += dy
+        }
+      }, id)
     },
     connectPins: safe((a, b) =>
       link(a.side === 'outputs' ? a.ref : b.ref, a.side === 'inputs' ? a.ref : b.ref),
@@ -193,6 +222,7 @@ export function canvasEditor(root, app) {
     const before = document.activeElement,
       ref = before && root.contains(before) ? { ...before.dataset } : null
     s.light = app.light()
+    s.historyAttempt=s.run&&app.historyOf?.(s.run.id,s.selected)
     s.analysis = analyze(s.graph)
     s.group = s.group?.filter((id) => find(s.graph, id)) || []
     root.classList.toggle('cv-collapsed', !s.panel)
@@ -258,6 +288,7 @@ export function canvasEditor(root, app) {
       toast('노드는 최대 64개, 배선은 최대 256개입니다.')
       return
     }
+    lastEntry = null
     s.undo.push(s.graph)
     if (s.undo.length > undoLimit) s.undo.shift()
     s.redo = []
@@ -271,9 +302,11 @@ export function canvasEditor(root, app) {
     changed()
     closeMenu()
     paint(keep)
+    return true
   }
   function travel(undo) {
     if (!editable()) return
+    lastEntry = null
     const source = undo ? s.undo : s.redo,
       target = undo ? s.redo : s.undo
     if (!source.length) return
@@ -320,12 +353,35 @@ export function canvasEditor(root, app) {
     if (name) choose(name)
   }
   function duplicate() {
+    if (!editable()) return
     const n = active()
+    if (!n) return
+    const ids = s.group?.includes(n.id) ? s.group : [n.id]
+    if (s.graph.fragments?.some(pin=>Object.values(pin.members).some(id=>ids.includes(id))))
+      return toast('고정된 하위 흐름은 하위 흐름 메뉴에서 복제하세요.')
+    if (ids.length>1) {
+      let created
+      const ok = commit(g=>{created = duplicateNodes(g,ids)})
+      if (!created) return toast('복제할 영역이 부족합니다. 노드를 정렬한 뒤 다시 시도하세요.')
+      if (ok) {
+        ui.selectMany(created)
+        stage.reveal(active())
+        toast('선택과 내부 배선을 복제했습니다. 외부 연결과 새 역할의 비용 설정을 확인하세요.')
+      }
+      return
+    }
     if (n) add(n.kind, { x: n.x + W / 2 + 50, y: n.y + size(n).h * 1.5 + 28 }, n)
   }
   function remove() {
+    if (!editable()) return
     if (s.edge != null) commit((g) => g.edges.splice(s.edge, 1))
-    else if (active()) commit((g) => removeNode(g, s.selected), '')
+    else if (active()) {
+      const ids = s.group.includes(s.selected) ? s.group : [s.selected]
+      if (ids.includes(s.graph.stopAt)) return toast('선택 출력 제한을 먼저 해제하세요.')
+      if (s.graph.fragments?.some(pin=>Object.values(pin.members).some(id=>ids.includes(id))))
+        return toast('하위 흐름의 고정을 먼저 해제하세요.')
+      commit(g=>ids.forEach(id=>removeNode(g,id)), '')
+    }
   }
   function load(graph, record = null, run = null) {
     if (!validateShape(graph)) throw Error('저장한 워크플로우의 형식을 확인하세요.')
@@ -500,6 +556,7 @@ export function canvasEditor(root, app) {
     s.record = value
     s.initial = value.graph
     if (s.graph === draft) s.graph = value.graph
+    lastEntry = null
     changed()
     sessionStorage.acCanvasId = value.id
     if (clone) {
@@ -511,6 +568,7 @@ export function canvasEditor(root, app) {
     toast(value.name + ' · v' + value.version + ' 저장됨')
   }
   async function reviewPlan(answers, handoff=false, target) {
+    if(target&&s.rerunOrigin?.ruleVersion)throw Error('공통 지시를 사용할 때는 재실행 검토를 여세요. 별도 실행은 전체 실행 전환 후 선택하세요.')
     const draft=s.graph
     const graph=target?projectOutput(draft,target):copy(draft)
     if(target){
@@ -563,12 +621,14 @@ export function canvasEditor(root, app) {
     dialog(
       target ? '선택한 출력까지 실행 검토' : handoff ? '휴대폰 공유 실행 최종 검토' : '워크플로우 실행 검토',
       (s.workTicket?'<p class="note">프로젝트 업무에 이 실행을 연결합니다. 전송 범위와 비용을 확인하세요.</p>':'') + focus + transfer + picker.html + preview(graph, plan, target?{graph}:s, answers, app.usageRuns?.()),
-      handoff ? '공개하고 PC에서 실행' : '확인하고 실행',
+      handoff ? '공개하고 PC에서 실행' : body.rerun?.intent==='replace'?'기존 검토를 닫고 실행':'확인하고 실행',
       async () => {
         if(s.graph!==draft)throw Error('PLAN_CHANGED')
-        if(!handoff && modal.querySelector('[data-mobile-handoff]')?.checked)
-          return reviewPlan(answers,true)
         const interactive = picker.selected(modal)
+        if(!handoff && modal.querySelector('[data-mobile-handoff]')?.checked) {
+          if(interactive.length)throw Error('참여 CLI 선택을 해제한 뒤 휴대폰 공유를 선택하세요.')
+          return reviewPlan(answers,true)
+        }
         if(body.workTicket){
           await post('/project-board/draft',{...body.workTicket,dir:ws.dir})
           if(s.graph!==draft)throw Error('PLAN_CHANGED')
@@ -585,6 +645,57 @@ export function canvasEditor(root, app) {
         if (interactive.length) app.openStudio(interactive[0].split('/')[1] || interactive[0])
       },
     )
+    picker.bind?.(modal)
+  }
+  async function rulePlan(run,focus,fixed){
+    if(!needsRulePlan(run))throw Error('PLAN_CHANGED')
+    const graph=fixed?draftGraph(fixed):copy(run.input.graph)
+    const live=await get('/runs/'+run.id+'/live')
+    const rules=live.sharedRules
+    if(live.runId!==run.id||!rules?.length||rules.length!==run.team.instructionVersion)
+      throw Error('공통 지시 기록을 불러올 수 없습니다. 기존 실행을 다시 열어 주세요.')
+    const agents=graph.nodes.filter(n=>n.kind==='Agent')
+    const source=id=>fixed?({fix:'code',spec:'test'}[id]||id):id
+    const targets=rules.map((_,i)=>agents.filter(n=>{
+      const scope=live.sharedScopes?.[i]
+      return run.team.roles[source(n.id)]&&(!scope||scope.includes(source(n.id)))
+    }))
+    const original=s.graph
+    const html=rules.map((rule,i)=>`<section class="card">
+      <label>공통 지시 v${i+1}<textarea rows="3" data-rule-text="${i}" maxlength="4096">${e(rule)}</textarea></label>
+      <div class="cv-checklist">${targets[i].map(n=>{
+        const r=run.team.roles[source(n.id)]
+        return `<label><input type="checkbox" data-rule="${i}" value="${e(n.id)}"> ${e([n.id,r.provider,r.model||'기본 모델'].join(' · '))}</label>`
+      }).join('')}</div></section>`).join('')
+    dialog('공통 지시와 수신자 재계획',
+      '<p>공통 지시가 바뀐 실행입니다. 기존 결과와 승인, 질문 답변을 재사용하지 않고 새 실행을 준비합니다.</p>'+
+      '<p class="ask">원래 범위 안에서 선택한 역할에만 지시를 추가합니다. 초안을 저장하거나 공유하면 지시문도 포함됩니다. 모델과 파일 범위는 실행 전에 다시 확인하세요.</p>'+
+      (fixed?'<p>고정 팀을 편집 가능한 캔버스로 변환합니다. 예산과 검사 조건을 다시 확인하세요.</p>':'')+html+
+      '<label><input type="checkbox" data-rule-confirm>선택하지 않은 지시는 제외하고 새 초안으로 열기</label>',
+      '새 초안 만들기',async()=>{
+        if(!modal.querySelector('[data-rule-confirm]').checked)throw Error('지시와 수신 범위를 확인하세요.')
+        const draft=copy(graph)
+        for(const [i,nodes] of targets.entries()){
+          const rule=modal.querySelector('[data-rule-text="'+i+'"]').value.trim()
+          const picked=new Set([...modal.querySelectorAll('[data-rule="'+i+'"]:checked')].map(el=>el.value))
+          for(const n of nodes)if(picked.has(n.id)){
+            const c=find(draft,n.id).config
+            if(!rule)throw Error('선택한 역할에 전달할 지시를 입력하세요.')
+            c.instruction=[c.instruction,rule].filter(Boolean).join('\n')
+            if(c.instruction.length>8192)throw Error(n.id+' 지시문이 8,192자를 초과합니다.')
+          }
+        }
+        const current=await get('/runs/'+run.id)
+        if(s.graph!==original||current.stateVersion!==run.stateVersion||
+          current.team?.instructionHash!==run.team.instructionHash||!needsRulePlan(current))throw Error('PLAN_CHANGED')
+        modal.close()
+        return replace(()=>{
+          load(draft)
+          s.dirty=true
+          choose(agents.find(n=>source(n.id)===focus)?.id||agents[0]?.id)
+          toast('새 초안에서 역할 지시와 배선을 확인한 뒤 실행 검토를 여세요.')
+        })
+      })
   }
   function beginRerun(rerun, changes) {
     const pick = () => {
@@ -648,6 +759,22 @@ export function canvasEditor(root, app) {
     if (el.dataset.revision && el.dataset.revision !== String(app.current()?.stateVersion))
       throw Error('실행 상태가 바뀌었습니다. 최신 기록을 열고 다시 선택하세요.')
     switch (cv) {
+      case 'quick': {
+        const saved = quickTarget
+        quickTarget = null
+        modal.close()
+        if (!saved || !isOpen() || saved.runId!==s.run?.id || saved.graph!==s.graph ||
+            !find(s.graph,saved.id)) throw Error('노드를 다시 선택하세요.')
+        if (key==='group') return ui.group(saved.id)
+        clearPick()
+        if (!s.group?.includes(saved.id) || key==='node' || key==='links') choose(saved.id)
+        if (key==='links') return selectedTab('links')
+        if (key==='participant' && s.run && Object.hasOwn(s.run.team?.roles??{},saved.id))
+          return app.showParticipant(saved.id)
+        if (key==='duplicate') return duplicate()
+        if (key==='remove') return remove()
+        return
+      }
       case 'swarm-roster': {
         if(!editable())return
         const initial=s.graph
@@ -708,6 +835,11 @@ export function canvasEditor(root, app) {
         if (!s.run?.input?.graph) return
         if (app.current()?.id === s.run.id) s.run = app.current()
         return dialog('노드별 체크포인트', checkpointBoard(s.run))
+      case 'attempt-log':
+        if(!s.run||!s.run.team?.attempts.some(actor=>actor.id===id&&actor.attemptId===key))
+          throw Error('회차 기록을 다시 선택하세요.')
+        choose(id,true)
+        return app.showAttempt(s.run.id,id,key)
       case 'checkpoint-node':
         if (!s.run || !find(s.graph, id)) throw Error('노드를 다시 선택하세요.')
         modal.close()
@@ -826,12 +958,12 @@ export function canvasEditor(root, app) {
       }
       case 'human-answer': {
         const run=s.run,q=run?.team?.human?.[id]
-        if(!q||q.answer)throw Error('STALE_QUESTION')
+        if(!q||q.answer||run.state!=='running'||Date.parse(q.expiresAt)<=Date.now())throw Error('STALE_QUESTION')
         return dialog('실행 중 질문',questionsMarkup(run.input.graph,id),'답변하고 계속',async()=>{
           const answer=readAnswers(modal)[id]
           if(!answer||answer.length>1024)throw Error('답변은 1~1,024자로 입력하세요.')
           await mutate('/runs/'+run.id+'/human',{node:id,questionId:q.questionId,answer},'답변을 전달했습니다.',true)
-        })
+        },'primary',q.expiresAt)
       }
       case 'corrections': {
         const {corrections}=await import('./corrections.js')
@@ -870,9 +1002,12 @@ export function canvasEditor(root, app) {
           },
         )
       }
+      case 'rule-plan':
+        return rulePlan(s.run,id)
       case 'rerun':
         return rerunSelection(s, app, beginRerun, id)
       case 'full-run':
+        if(s.rerunOrigin?.ruleVersion&&!window.confirm('전체 실행으로 바꾸면 공통 지시와 이전 결과를 가져오지 않습니다. 기존 검토는 유지됩니다. 전환할까요?'))return
         s.rerun = null
         s.rerunOrigin=null
         return paint(true)
@@ -1229,7 +1364,61 @@ export function canvasEditor(root, app) {
     ev.dataTransfer.setData('application/x-agent-canvas', kind)
     ev.dataTransfer.effectAllowed = 'copy'
   })
+  // Navigate by role without entering the terminal's input stream. A card
+  // receives focus first so no keystroke is sent when the user switches panes.
+  function navigateRole(ev) {
+    if (!isOpen() || !s.graph || !s.run || isBusy() || ev.isComposing || ev.defaultPrevented ||
+        ev.ctrlKey || ev.metaKey || ev.altKey || document.querySelector('dialog[open]') ||
+        ev.target.closest?.('input,textarea,select,[contenteditable],.xterm,#workbench')) return false
+    const card = ev.target.closest?.('#studio [data-part-role]')
+    if (!root.contains(ev.target) && !card) return false
+    const switchPane = ev.key === 'F6'
+    if (!switchPane && !['[',']'].includes(ev.key)) return false
+    if (ev.target.closest?.('#cv-detail,#pane,#cv-palette')) return false
+    const roles = s.graph.nodes.filter(n=>n.kind==='Agent' && Object.hasOwn(s.run.team?.roles||{},n.id))
+    if (!roles.length) return false
+    const id = card?.dataset.partRole || ev.target.closest?.('.cv-node')?.dataset.node || s.selected
+    const i = roles.findIndex(n=>n.id===id)
+    const next = switchPane ? Math.max(i,0) : ev.key===']' ? (i+1)%roles.length :
+      i<=0 ? roles.length-1 : i-1
+    const target = roles[next].id, originRun = s.run.id
+    const toCard = switchPane ? !card : !!card
+    ev.preventDefault()
+    ev.stopImmediatePropagation()
+    choose(target,true)
+    if (toCard) app.showParticipant(target)
+    requestAnimationFrame(()=>{
+      if (!isOpen() || s.run?.id!==originRun || s.selected!==target || document.querySelector('dialog[open]')) return
+      const selector = toCard ? '#studio [data-part-role]' : '#cv-nodes .cv-node-head'
+      const focus = [...document.querySelectorAll(selector)].find(n=>
+        (toCard ? n.dataset.partRole : n.dataset.id)===target && !n.hidden)
+      if (!focus || focus.closest('[inert]')) return
+      focus.focus({preventScroll:true})
+      if (toCard) focus.scrollIntoView({block:'nearest',inline:'nearest'})
+      else stage.reveal(active(),true)
+    })
+    return true
+  }
+  function quickMenu(ev) {
+    if (modal.open || isBusy() || stage.dragging() || !isOpen() || !s.graph) return
+    const id = ev.target.closest('[data-node]')?.dataset.node || s.selected
+    const n = find(s.graph,id)
+    if (!n && !editable()) return
+    ev.preventDefault()
+    if (!n) return showPalette()
+    const grouped = s.group.includes(id)
+    const group = grouped && s.group.length>1 ? s.group.length+'개 ' : ''
+    const item = (key,label,icon) => cb('quick',label,icon,'wide',`data-key="${key}"`)
+    quickTarget = {graph:s.graph,runId:s.run?.id,id}
+    dialog((n.label || id)+' · 노드 작업',
+      item('node',s.run?'노드 결과':'노드 설정','panel')+item('links','입력과 출력 배선','link')+
+      (s.run ? (Object.hasOwn(s.run.team?.roles??{},id)?item('participant','참여 CLI와 질문','terminal'):'') :
+        item('group',grouped?'선택에서 제외':'선택에 추가','layers')+
+        item('duplicate',group+'복제','copy')+item('remove',group+'삭제','trash')))
+  }
+  $('#cv-surface').addEventListener('contextmenu',quickMenu)
   function hotkeys(ev) {
+    if(navigateRole(ev))return
     if(ev.target.closest?.('#usage-dashboard'))return
     if(ev.target.closest?.('#workbench'))return
     if (document.body.classList.contains('studio-open') && (!s.docked || !root.contains(ev.target))) return
@@ -1240,6 +1429,10 @@ export function canvasEditor(root, app) {
     if (key === 'escape') {
       ev.stopImmediatePropagation()
       clearPick()
+      if (s.group.length) {
+        s.group = []
+        s.selected = ''
+      }
       closeMenu()
       if (narrow()) s.panel = false
       paint(true)
@@ -1252,12 +1445,30 @@ export function canvasEditor(root, app) {
       return
     }
     if (input && !(ctrl && key === 's')) return
+    if (!ctrl && !ev.altKey && ev.target.closest('#cv-surface')) {
+      if ((ev.shiftKey && key==='f10') || key==='contextmenu') return quickMenu(ev)
+      if (key==='home' || key==='end') {
+        ev.preventDefault()
+        const nodes = [...root.querySelectorAll('.cv-node-head')]
+        nodes.at(key==='home'?0:-1)?.focus({preventScroll:true})
+        return
+      }
+      if (key===' ' && ev.shiftKey && editable() && ev.target.closest('.cv-node-head')) {
+        ev.preventDefault()
+        return ui.group(ev.target.closest('[data-node]').dataset.node)
+      }
+    }
     if (ctrl && key === 's') {
       ev.preventDefault()
       $('[data-cv="save"]')?.click()
       return
     }
     const pan = key.startsWith('arrow')
+    if (ctrl && key === 'a' && editable() && ev.target.closest('#cv-surface')) {
+      ev.preventDefault()
+      ui.selectMany(s.graph.nodes.map(n=>n.id))
+      return
+    }
     if (ctrl && !['z', 'y', 'd'].includes(key)) return
     if (ctrl) {
       ev.preventDefault()
@@ -1270,7 +1481,7 @@ export function canvasEditor(root, app) {
       const move = ev.shiftKey ? 40 : 8
       const dx = key === 'arrowleft' ? -move : key === 'arrowright' ? move : 0
       const dy = key === 'arrowup' ? -move : key === 'arrowdown' ? move : 0
-      const n = active()
+      const n = find(s.graph,ev.target.closest('.cv-node')?.dataset.node) || active()
       if (n && editable() && (ev.target.closest('.cv-node') || ev.target.id === 'cv-surface')) {
         ui.move(n.id, { x: n.x + dx, y: n.y + dy })
         stage.reveal(active())
@@ -1306,6 +1517,7 @@ export function canvasEditor(root, app) {
   function sync(run) {
     if (!isOpen() || !s.graph || stage.dragging()) return
     if (s.light !== app.light()) paint(true)
+    if(s.run&&s.historyAttempt!==app.historyOf?.(s.run.id,s.selected))paint(true)
     if (
       !s.run ||
       run?.id !== s.run.id ||
@@ -1375,9 +1587,11 @@ export function canvasEditor(root, app) {
         else stage.fitAll(true)
       })
     },
-    replan:run=>replace(()=>{
+    rulePlan,
+    replan:(run,fixed)=>replace(()=>{
       previousDraft=null
-      load(copy(run.input.graph))
+      load(fixed?draftGraph(fixed):copy(run.input.graph))
+      if (run.manualSelection?.requested && run.state==='cancelled') s.dirty=true
       toast('기존 흐름을 새 초안으로 열었습니다. 훅과 전송 범위를 확인한 뒤 새 계획을 작성하세요.')
     }),
     workspace: () => (isOpen() && s.graph ? ofKind(s.graph, 'Workspace')?.config.dir : undefined),

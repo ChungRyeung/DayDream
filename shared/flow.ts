@@ -20,7 +20,12 @@ export const flowInput = z.strictObject({
   }).optional(),
   answers: z.record(z.string().max(40), z.string().trim().min(1).max(2048)).optional(),
   rerun: z
-    .strictObject({ parentId: z.uuid(), from: z.array(z.string().min(1).max(40)).min(1).max(64) })
+    .strictObject({
+      parentId: z.uuid(),
+      from: z.array(z.string().min(1).max(40)).min(1).max(64),
+      intent: z.enum(['compare','replace']).optional(),
+      stateVersion: z.number().int().positive().optional(),
+    })
     .optional(),
   reply: z
     .strictObject({

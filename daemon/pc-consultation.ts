@@ -9,7 +9,7 @@ type Reader=(req:FastifyRequest)=>string
 type Scope={scope:string;expires:number}
 type Room=Scope&{ref:string;run:string;node:string;question:string;model:string;answers:string[]
   state:'pending'|'ready'|'failed'|'complete';stop:AbortController;signal:AbortSignal
-  next?:(question?:string)=>void;finish?:(usage:unknown)=>void}
+  next?:(question?:string)=>void;finish?:((usage:unknown)=>void)&{sent:()=>void}}
 const common={node:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),question:id,ref:id}
 const body=z.discriminatedUnion('action',[
   z.strictObject({...common,action:z.literal('read')}),
@@ -51,12 +51,12 @@ export function registerConsultation(app:FastifyInstance,engine:Engine,key:Reade
         if(turn===0)return first
         if(turn!==s.answers.length)throw new Error('STALE_QUESTION')
         return new Promise<string|undefined>(resolve=>{s.next=resolve;s.state='ready'})
-      },async()=>assertLive(s),text=>{
+      },async()=>{assertLive(s);s.finish?.sent()},(text,usage)=>{
         assertLive(s)
         const answer=text.replace(/[\r\n\t]+/g,' ').trim()
         if(!answer||!safe(answer)||answer.length>8192)throw new Error('BRIEF_UNSAFE')
         s.answers.push(answer)
-        s.finish?.(undefined)
+        s.finish?.(usage)
         s.finish=undefined
       },s.signal)
       s.state='complete'

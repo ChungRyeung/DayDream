@@ -57,6 +57,12 @@
 .tty-picker .note + .note {
   margin-top: 5px;
 }
+.tty-groups { display:flex; flex-wrap:wrap; gap:6px; margin-block:8px }
+.tty-picker [data-tty-summary], .tty-feed, .tty-option [data-route] {
+  display:block; font-size:12px; margin-top:4px; color:var(--secondary); overflow-wrap:anywhere
+}
+.tty-picker [data-mode=manual] { color:var(--primary); font-weight:650 }
+.tty-picker [data-mode=conflict] { color:var(--bad); font-weight:700 }
 @media (max-width: 500px) {
   .tty-option {
     grid-template-columns: auto minmax(0, 1fr);

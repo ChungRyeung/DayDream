@@ -72,6 +72,70 @@ export function ttyHeaders(path, body, ids = []) {
 }
 
 const validSource=v=>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v)
+// This is a preview of declared input wiring. Conditional execution and the
+// final forwarding decision are still owned by the plan and the daemon.
+function wiring(body, id) {
+  const graph = body.graph
+  if (!Array.isArray(graph?.edges) || !Array.isArray(graph.nodes)) return ''
+  const nodes = new Map(graph.nodes.map(n => [n.id, n]))
+  const upstream = new Set()
+  for (const {from, to} of graph.edges) {
+    if (typeof from!=='string' || typeof to!=='string') continue
+    if (to.slice(0,to.lastIndexOf('.')) !== id) continue
+    const source = from.slice(0,from.lastIndexOf('.'))
+    const n = nodes.get(source)
+    if (n && !['Input','Workspace','Settings'].includes(n.kind))
+      upstream.add((n.label || source) + ' · ' + from.slice(from.lastIndexOf('.')+1))
+  }
+  return upstream.size ? `<small class="tty-feed"><span>연결 입력</span> ← ${e([...upstream].join(' / '))}</small>` : ''
+}
+
+function bindPicker(modal, roles) {
+  const panel = modal.querySelector('.tty-picker')
+  if (!panel) return
+  const boxes = [...panel.querySelectorAll('[data-tty-role]')]
+  const providersByRole = new Map(roles.map(r => [r.id, r.provider]))
+  const status = panel.querySelector('[data-tty-summary]')
+  const labels = new Map([...panel.querySelectorAll('[data-route]')].map(el => [el.dataset.route,el]))
+  function update() {
+    const modes = new Map()
+    for (const el of panel.querySelectorAll('input[type=checkbox]:checked')) {
+      const {ttyRole, steerRole, archiveRole, questionRole} = el.dataset
+      const id = ttyRole || steerRole || archiveRole || questionRole
+      if (!id) continue
+      modes.set(id, modes.has(id) ? 'conflict' : ttyRole ? 'manual' : steerRole ? 'steer' : 'save')
+    }
+    const english = panel.ownerDocument.documentElement.lang === 'en'
+    const text = english
+      ? {auto:'Automatic',manual:'Live CLI',steer:'Codex steering',save:'Codex history',conflict:'Conflicting modes'}
+      : {auto:'자동 진행',manual:'직접 참여',steer:'Codex 턴 개입',save:'Codex 대화 저장',conflict:'중복 선택'}
+    const counts = {auto:0,manual:0,steer:0,save:0,conflict:0}
+    for (const [id,el] of labels) {
+      const mode = modes.get(id) || 'auto'
+      el.dataset.mode = mode
+      el.textContent = text[mode]
+      counts[mode]++
+    }
+    status.textContent = Object.keys(counts).filter(k => counts[k]).map(k => text[k]+' '+counts[k]).join(' · ')
+  }
+  panel.addEventListener('change',update)
+  panel.addEventListener('click',event=>{
+    const button = event.target.closest('button[data-tty-group]')
+    if (!button) return
+    const target = button.dataset.ttyGroup
+    for (const box of boxes) {
+      const provider = providersByRole.get(box.dataset.ttyRole)
+      // Leave explicit history/steering choices intact. Conflicts are shown
+      // immediately and the existing selection check refuses submission.
+      if (target === 'none') box.checked = false
+      else if (target === 'all' || provider === target ||
+        (target === 'accounts' && ['codex','claude'].includes(provider))) box.checked = true
+    }
+    update()
+  })
+  update()
+}
+
 export function ttyPicker(path, body, plan) {
   const allowed = recipients(path, body)
   const roles = (plan.roles || []).filter(
@@ -110,19 +174,29 @@ export function ttyPicker(path, body, plan) {
          <p>한 번 재개를 시도한 연결은 다시 쓰지 않습니다. 독립 리뷰와 자동화, 부분 재실행은 제외합니다. 임시 대화, 질문 전용 저장, 직접 조작과 중복 선택할 수 없습니다. 저장 중 동적 도구는 꺼지며 추가 지시나 질문으로 끝난 호출은 다음 실행에 연결하지 않습니다.</p>
          </details>`}`:''}`
     : ''
+  const group = (key,name) => `<button type="button" class="tiny" data-tty-group="${e(key)}">${e(name)}</button>`
+  const kinds = new Set(roles.map(r=>r.provider))
+  const shortcuts = roles.length > 1 ? `<div class="tty-groups" role="group" aria-label="참여 CLI 일괄 선택">
+    ${kinds.has('codex') && kinds.has('claude') && kinds.has('ollama') ? group('accounts','Codex + Claude Code') : ''}
+    ${kinds.size>1 ? [...kinds].map(k=>group(k,providers[k])).join('') : ''}
+    ${group('all','모두 참여') + group('none','직접 참여 해제')}
+    </div>` : ''
   const rows = roles.map(({ id, provider, model }) => {
     const { name } = allowed.get(id)
     return `<label class="tty-option">
       <input type="checkbox" autocomplete="off" data-tty-role="${e(id)}">
-      <span><b>${e(name)}</b>${name === id ? '' : ` <code>${e(id)}</code>`}</span>
-      <span>${e(providers[provider])}${model ? ' · ' + e(model) : ''}</span>
+      <span><b>${e(name)}</b>${name === id ? '' : ` <code>${e(id)}</code>`}${wiring(body,id)}</span>
+      <span>${e(providers[provider])}${model ? ' · ' + e(model) : ''}<small data-route="${e(id)}"></small></span>
     </label>`
   })
   return {
+    bind(modal) { if (eligible.size) bindPicker(modal,roles) },
     html: rows.length
       ? `<fieldset class="tty-picker">
       <legend>${icon('terminal', 16)} 참여 CLI <small>선택 사항 · 이번 실행만</small></legend>
       <p>선택한 역할은 라이브 스튜디오에서 직접 조작하는 공식 CLI로 실행합니다. 나머지 역할은 기존 방식으로 자동 실행합니다.</p>
+      ${shortcuts}
+      <output data-tty-summary aria-live="polite" aria-atomic="true"></output>
       <div class="tty-choices">${rows.join('')}</div>
       <p class="note">본인 계정으로 인증과 권한을 직접 확인하세요. 작업은 Enter로 보내고, 응답을 선택해 채택해야 다음 단계로 넘어갑니다. 대기 한도는 15분이며 분기·반복 기한이 더 이르면 그 기한을 따릅니다.</p>
       <p class="note">리뷰에 참여하면 공식 자동 검토를 한 번 더 실행하므로 추가 호출이 필요합니다. 원본 적용에는 별도 승인이 필요합니다.</p>

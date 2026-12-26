@@ -858,6 +858,30 @@ export function settingsMode(config,field){
   const general=config.inheritance??'inherit'
   return field==='hooks'&&general==='empty'?'replace':general
 }
+// Shared by the PC planner and draft comparison. Required hooks survive
+// clearing the optional settings, even for an entirely empty node override.
+export function effectiveSettings(graph,n){
+  const rank={project:0,recipe:1,linked:2}
+  const sources=graph.edges.filter(e=>e.to===n.id+'.settings')
+    .map(e=>e.from.split('.')[0]).sort()
+    .map(id=>graph.nodes.find(x=>x.id===id)).filter(s=>s?.kind==='Settings')
+    .sort((a,b)=>rank[a.config.settingsLayer??'linked']-rank[b.config.settingsLayer??'linked'])
+  const inherit=n.config.inheritance??'inherit'
+  const mode=field=>settingsMode(n.config,field)
+  const contributors=field=>sources.filter(s=>
+    mode(field)==='inherit'||(field==='hooks'&&!s.config.optionalHooks))
+  const shared=key=>[...new Set([
+    ...contributors(key).flatMap(s=>s.config[key]??[]),
+    ...(mode(key)==='empty'?[]:n.config[key]??[]),
+  ])]
+  const sourceModel=sources.filter(s=>s.config.modelDefault?.startsWith(n.config.provider+'=')).at(-1)
+  function fieldsFrom(s){
+    const fields=['skills','hooks','memoryIds','context'].filter(k=>contributors(k).includes(s)&&!!s.config[k]?.length)
+    if(sourceModel===s&&n.config.modelMode==='inherit')fields.push('model')
+    return fields
+  }
+  return {sources,inherit,mode,contributors,shared,sourceModel,fieldsFrom}
+}
 export function deliveredPaths(c,workspace){
   const allowed = [...workspaceCode(workspace),...workspaceTests(workspace)].map(slash)
   const local = c.readPaths?.length ? c.readPaths.map(slash) : allowed

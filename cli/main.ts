@@ -1,16 +1,17 @@
 import { isPaid, paidByProfile, paidProfiles } from '../shared/contracts.ts'
-import { reviewWave } from '../web/review-merge.js'
+import { toolAccess } from '../shared/contracts.ts'
 import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as pause } from 'node:timers/promises'
 import {
   active,
+  canReviseTurn,
   assignment,
   clean,
   prepareInput,
   retryInput,
-  lineComment,
+  pcLineComment,canvasLineComment,
   roleId,
   teamInput,
   version,
@@ -25,6 +26,7 @@ import {
   type ReceiptView,
 } from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
+import { candidateLineAuthors } from '../web/candidate-gate.js'
 import { acknowledge, connect, pending, up } from './client.ts'
 import { launchUi } from './ui.ts'
 import { teamControl } from './team-control.ts'
@@ -97,7 +99,8 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
     [--max-calls 횟수] [--timeout-sec 초] [--max-cost-usd 금액] [--preview | --confirm 지문 | --send]
   .\\daydream.cmd proceed <실행 ID>           최소 성공 수를 충족한 뒤 남은 후보 중단 요청
   .\\daydream.cmd diff <실행 ID> [역할 | --role 역할 | --candidate 후보]   checks <실행 ID> [--candidate 후보]
-  .\\daydream.cmd comment <실행 ID> --role 역할 --file 파일 --line 번호 [--side old|new] "검토 의견"
+  .\\daydream.cmd comment <실행 ID> --role 작성자 [--candidate 후보] --file 파일 --line 번호 [--side old|new] "검토 의견"
+  .\\daydream.cmd comment <실행 ID> --resolve-note 메모ID | --reopen-note 메모ID
   .\\daydream.cmd retry <실행 ID> --role 역할 [--memo 지시] [--assignment AI] [--answer-id 질문ID] [--watch]
   .\\daydream.cmd ls [--all] [--watch]      .\\daydream.cmd request <요청 키>
   .\\daydream.cmd watch <실행 ID>            .\\daydream.cmd cancel <실행 ID>
@@ -105,10 +108,12 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
   .\\daydream.cmd context <세션 ID> --pin "규칙" [--hours 24] | --forget 기억ID | --exclude 자료 | --reset
   .\\daydream.cmd send <세션 ID> "추가 지시" [--next] [--send] [--watch]
     --next       현재 응답 뒤에 순서대로 전달할 지시 예약 (최대 8개)
+    --revise     검사·적용 준비 중인 결과를 만료하고 지시를 변경해 새 턴 시작
     --source-turn 실행ID   같은 세션에서 이전 지시 원문을 선택해 다시 첨부
   .\\daydream.cmd context <세션 ID> --withdraw 요청키   전송 대기 중인 지시 취소
   .\\daydream.cmd answer <질문 ID> "답변" [--send] [--watch]
   .\\daydream.cmd live <실행 ID> [answer|shared|defer <질문 ID>]    팀·캔버스 진행과 응답
+  .\\daydream.cmd live <실행 ID> revise <범위 번호>    검사 중 지시 변경 · live의 checkRevision.options 순서
   .\\daydream.cmd isolate <실행 ID> shell|agent [--role 역할] [--file 경로]    편집 사본의 오프라인 격리 실행
   .\\daydream.cmd isolate <실행 ID> agent --role 역할 --workflow [--file 경로]    PC에서 로컬 역할 인계·격리·제출
   .\\daydream.cmd consult <실행 ID> gemini --model 모델 [--file 경로]    조직용 CLI 상담·이어서 질문
@@ -122,6 +127,8 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
   .\\daydream.cmd files list | files inspect <파일 영수증 ID>
   .\\daydream.cmd worktree list | worktree release <실행 ID> [--preview]    중단된 비공개 Git 작업본 정리
   .\\daydream.cmd files undo|recover|keep <파일 영수증 ID> [--preview]
+  .\\daydream.cmd writes                       적용·복구 중인 작업과 operation ID
+  .\\daydream.cmd writes stop <operation ID>   이번 작업만 안전하게 중단 요청
     파일 쓰기는 PC 대화형 승인 또는 --confirm <계획 지문>이 필요합니다.
   .\\daydream.cmd pause <실행 ID> | resume <실행 ID>
   .\\daydream.cmd open <실행 ID> [single] [--shell | --code]   직접 편집권이 있는 수동 사본
@@ -143,6 +150,7 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
     첫 프로젝트 등록 검토 후 --project-confirm 지문으로 등록만 수행
   .\\daydream.cmd database resume --confirm 지문   전환 중단 시 현재 DB 유지
   .\\daydream.cmd database recover <영수증 ID> [--keep-current] [--confirm 지문]
+    코드 UUID, file-UUID, batch-UUID 지원. 묶음은 자식 복구 후 일시 정지하며 --keep-current로 종료합니다.
   .\\daydream.cmd skill-root list --dir 작업폴더
   .\\daydream.cmd skill-root add|remove 검색폴더 --dir 작업폴더 [--preview | --confirm 지문]
   .\\daydream.cmd export <실행 ID> --kind backup --receipt <영수증 ID> --to <새 .json 파일>
@@ -183,7 +191,8 @@ function describeTeam(run: Run) {
     [
       run.input.recipe,
       run.input.scope,
-      '호출 ' + t.calls + '/' + t.maxCalls,
+      '배정 ' + t.calls + '/' + t.maxCalls,
+      ...(t.usageTotal?['전송 '+t.usageTotal.sent+' · 응답 대기 '+t.usageTotal.pending+' · 예약 '+t.usageTotal.reserved+' · 미전송 '+t.usageTotal.unsent]:[]),
       '최소 성공 ' + t.minSuccess,
       '대기 ' + t.waitMs + 'ms',
     ].join(' · '),
@@ -226,6 +235,9 @@ function describeTeam(run: Run) {
         .join(' · '),
     )
     if (r.summary) lines.push('  ' + r.summary)
+    if(r.attemptUsage)lines.push('  시도 전송 '+r.attemptUsage.sent+'회 · 입력 '+(r.attemptUsage.input_tokens??'—')+
+      ' · 출력 '+(r.attemptUsage.output_tokens??'—')+' · 역할 누계 '+(r.roleUsage?.sent??r.attemptUsage.sent)+'회')
+    if(t.instructionHash&&r.question)lines.push('  공통 지시와 수신자를 유지합니다. 대상을 바꾸려면 PC에서 다시 계획하세요.')
     if (r.question && run.input.graph)
       lines.push('  ' + r.question + '\n  .\\daydream.cmd tui에서 실행을 선택한 뒤 Ctrl+B e로 답변 검토 · 제한된 작업은 PC 웹 캔버스에서 확인하세요.')
     else if (r.question)
@@ -249,6 +261,7 @@ function describeTeam(run: Run) {
       [
         c.id === t.selected ? '선택' : '후보',
         c.id,
+        c.usageTotal?'작성 전송 '+c.usageTotal.sent+'회 · 입력 '+(c.usageTotal.input_tokens??'—')+' · 출력 '+(c.usageTotal.output_tokens??'—'):undefined,
         c.state,
         c.reason,
         c.check.status,
@@ -284,7 +297,7 @@ function describeTeam(run: Run) {
     for (const finding of r.findings) lines.push('  ' + JSON.stringify(finding))
   }
   for (const c of t.comments)
-    lines.push([c.stale ? '지난 의견' : '의견', c.role, c.path, c.side, c.line, c.text].join(' · '))
+    lines.push([c.stale ? '지난 의견' : c.resolvedAt?'해결됨':'의견',c.id,c.candidate?.id,c.role,c.path,c.side,c.line,c.text].filter(Boolean).join(' · '))
   if (t.canProceed && ['running', 'waiting_tool_approval'].includes(run.state))
     lines.push('느린 후보 중단 후 계속  .\\daydream.cmd proceed ' + run.id)
   console.log(clean(lines.join('\n')))
@@ -328,7 +341,7 @@ function brief(run: Run) {
   if (run.patchHash) console.log('패치 확인  .\\daydream.cmd diff ' + run.id)
   if (run.state === 'waiting_tool_approval')
     console.log(
-      (run.tool?.stage === 'review' ? '추가 리뷰 전송 허용 또는 거절' : '검사 허용 또는 거절') +
+      (run.tool?.command[0]==='paid.node'?'유료 API 승인 · PC에서 검토 / 거절 --deny':run.tool?.stage === 'review' ? '추가 리뷰 전송 허용 또는 거절' : '검사 허용 또는 거절') +
         '  .\\daydream.cmd decide ' +
         run.tool?.id,
     )
@@ -396,6 +409,8 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       candidate: { type: 'string' },
       role: { type: 'string' },
       memo: { type: 'string' },
+      'resolve-note': { type:'string' },
+      'reopen-note': { type:'string' },
       line: { type: 'string' },
       side: { type: 'string' },
       assignment: { type: 'string' },
@@ -436,6 +451,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       'cancel-runs': { type: 'boolean' },
       revoke: { type: 'boolean' },
       next: { type: 'boolean' },
+      revise: { type: 'boolean' },
       create: { type: 'string', multiple: true },
       remove: { type: 'string', multiple: true },
       move: { type: 'string', multiple: true },
@@ -494,7 +510,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     if(!arg||!['inspect','resume','recover'].includes(arg)||
        Object.keys(v).some(k=>!['json','keep-current','confirm'].includes(k))||
        (arg!=='recover'&&(rest.length||v['keep-current']))||
-       (arg==='recover'&&(rest.length!==1||!id.safeParse(rest[0]).success))||
+       (arg==='recover'&&(rest.length!==1||!id.safeParse(rest[0].replace(/^(?:file|batch)-/,'')).success))||
        (arg==='inspect'&&v.confirm!==undefined)||(arg==='resume'&&!v.confirm))
       throw Error('INVALID_COMMAND')
     const {recoveryOnly}=await import('../daemon/recovery-only.ts')
@@ -516,6 +532,13 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       if(!await confirm('이 시도의 비공개 Git 작업본과 소유권이 확인된 임시 복사본을 정리할까요?'))return
     }
     return print(await send(url,{confirm:plan.fingerprint}))
+  }
+  if(cmd==='writes'){
+    if(Object.keys(v).some(k=>k!=='json') ||
+      (arg===undefined?rest.length!==0:arg!=='stop'||rest.length!==1||!id.safeParse(rest[0]).success))
+      throw Error('INVALID_COMMAND')
+    const {api,send}=await getClient()
+    return print(arg==='stop'?await send('/writes/'+id.parse(rest[0])+'/stop',{}):await api('/writes'))
   }
   if(cmd==='files'){
     if(!arg||!['binary','move','remove','list','inspect','undo','recover','keep'].includes(arg)||
@@ -660,7 +683,8 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   const path = (runId: string) => '/runs/' + id.parse(runId)
   if (cmd === 'live') {
     invalid(Object.keys(v).some(k=>k!=='json') || (rest.length &&
-      (rest.length!==2 || !['answer','shared','defer'].includes(rest[0]) || !id.safeParse(rest[1]).success)))
+      (rest.length!==2 || (rest[0]==='revise' ? !/^[1-9]\d*$/.test(rest[1]) :
+        !['answer','shared','defer'].includes(rest[0]) || !id.safeParse(rest[1]).success))))
     const target = path(arg)
     return teamControl(await getClient(),target,rest,prompt,confirm,print)
   }
@@ -676,6 +700,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   invalid(!isTeam && teamOpts.some((value) => value !== undefined))
   invalid(cmd !== 'watch' && v.submission !== undefined)
   invalid(v.withdraw !== undefined && (cmd !== 'context' || !id.safeParse(v.withdraw).success))
+  invalid(v.revise && (cmd !== 'send' || v.next))
   invalid(
     v['source-turn'] !== undefined && (cmd !== 'send' || v.next || !id.safeParse(v['source-turn']).success),
   )
@@ -684,9 +709,9 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   invalid(cmd !== 'prepare' && v['all-groups'])
   invalid(cmd !== 'prepare' && cmd !== 'undo' && v.group)
   invalid(v.group && v['all-groups'])
-  invalid(v.candidate !== undefined && !['prepare', 'approve', 'diff', 'checks', 'hooks'].includes(cmd))
+  invalid(v.candidate !== undefined && !['prepare', 'approve', 'diff', 'checks', 'hooks','comment'].includes(cmd))
   invalid(v.role !== undefined && !['retry', 'comment', 'diff', 'hooks'].includes(cmd))
-  invalid(v.role !== undefined && v.candidate !== undefined)
+  invalid(cmd!=='comment' && v.role !== undefined && v.candidate !== undefined)
   invalid((v.assignment !== undefined || v['answer-id'] !== undefined) && cmd !== 'retry')
   invalid((v.line !== undefined || v.side !== undefined) && cmd !== 'comment')
   invalid(v.memo !== undefined && !['retry', 'comment'].includes(cmd))
@@ -729,8 +754,12 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   if (cmd === 'diff')
     invalid(rest.length > 1 || (rest.length && (v.candidate !== undefined || v.role !== undefined)))
   if (cmd === 'diff' && rest.length) invalid(rest[0] !== 'C+T' && !validNode(rest[0]))
-  if (cmd === 'comment' || cmd === 'retry') roleId.parse(v.role)
-  if (cmd === 'comment') invalid(v.file?.length !== 1 || !v.line || (rest.length && v.memo !== undefined))
+  if (cmd === 'retry') roleId.parse(v.role)
+  const noteId=v['resolve-note']??v['reopen-note']
+  if(noteId!==undefined)invalid(cmd!=='comment'||!id.safeParse(noteId).success||rest.length||
+    (v['resolve-note']!==undefined&&v['reopen-note']!==undefined)||
+    Object.keys(v).some(flag=>!['resolve-note','reopen-note','json','preview'].includes(flag)))
+  else if (cmd === 'comment') invalid(!v.role || v.file?.length !== 1 || !v.line || (rest.length && v.memo !== undefined))
   if (cmd === 'ui') {
     invalid((v.usage&&v.swarm)||Object.keys(v).some((key) => !['json', 'no-open','usage','swarm'].includes(key)))
     return launchUi(!!v['no-open'], !!v.json,v.usage?'usage':v.swarm?'swarm':undefined)
@@ -1157,9 +1186,14 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     if (v['local-only'] && !r.route?.localOnly) throw new Error('LOCAL_ONLY_REQUIRED')
     if (!r.hostSessionId) throw new Error('SESSION_NOT_FOUND')
     const target = '/sessions/' + r.hostSessionId
+    if (v.revise) {
+      if (!canReviseTurn(r)) throw new Error('STALE_TURN')
+      console.error(clean('이전 검사와 승인 만료 · 지시 변경 후 재작업 · '+(r.changed??[]).join(', ')))
+    }
     const body = {
       parentId: r.id,
       stateVersion: r.stateVersion,
+      reviseVersion: v.revise ? r.instructionVersion ?? r.turn ?? 1 : undefined,
       goal,
       allowSend: true,
       questionId: cmd === 'answer' ? arg : undefined,
@@ -1378,12 +1412,22 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   }
   if (cmd === 'comment') {
     const run = await api<Run>(path(arg))
-    const role = roleId.parse(v.role)
+    if(noteId) {
+      const note=run.team?.comments.find(n=>n.id===noteId)
+      if(!note||note.stale)throw Error('STALE_PATCH')
+      const body={stateVersion:run.stateVersion,comment:noteId,resolved:!!v['resolve-note']}
+      if(v.preview)return print({...body,note})
+      return show(await send<Run>(path(arg)+'/comments/status',body))
+    }
+    const role = run.input.graph ? v.role! : roleId.parse(v.role)
     const attempt = run.team?.roles[role]
     if (!attempt?.patchHash) throw new Error('PATCH_NOT_AVAILABLE')
-    const body = lineComment.parse({
+    const candidate=run.team?.candidates.find(c=>c.id===v.candidate)
+    if(v.candidate&&!candidate)throw Error('STALE_PATCH')
+    const body = (run.input.graph?canvasLineComment:pcLineComment).parse({
       stateVersion: run.stateVersion,
       role,
+      candidate:candidate?{id:candidate.id,attemptId:candidate.attemptId,patchHash:candidate.patchHash}:undefined,
       attemptId: attempt.attemptId,
       patchHash: attempt.patchHash,
       path: fileName(v.file![0]),
@@ -1391,6 +1435,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       line: Number(v.line),
       text: v.memo ?? rest.join(' '),
     })
+    if(candidate&&!candidateLineAuthors(run,candidate,body).some(a=>a.id===role))throw Error('LINE_AUTHOR_CHANGED')
     if (v.preview) return print(body)
     return show(await send<Run>(path(arg) + '/comments', body))
   }
@@ -1735,19 +1780,13 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     const r = decisionRun!
     const tool = r.tool
     if (!tool || r.state !== 'waiting_tool_approval') throw new Error('STALE_DECISION')
-    if (tool.command[0]==='paid.node' && !v.deny)
+    const access=toolAccess(r,'cli')
+    if (!access.deny)throw new Error('STALE_DECISION')
+    if (!access.allow && !v.deny && !v.preview)
       throw new Error('PC 화면에서 유료 API 전송 검토를 열고 실제 전송 본문과 비용을 확인하세요.')
-    const reviewTransfer = tool.stage === 'review'
-    const recipients = reviewTransfer
-      ? Object.values(r.team?.roles ?? {})
-          .filter((role) =>
-            r.input.graph
-              ? ((role.nodeRole === 'review' && /\.(final|finalChecks)$/.test(role.target ?? '')) ||
-                  (role.nodeRole==='plan' && reviewWave(r.input.graph,role.id)===3))
-              : ['review', 'coverage'].includes(role.id),
-          )
-          .map((role) => ({ role: role.id, provider: role.provider, model: role.model }))
-      : undefined
+    const reviewTransfer = tool.stage === 'review' && tool.command[0]!=='paid.node'
+    const recipients=tool.recipients
+    const scope={access,cwd:tool.cwd,permission:tool.permission,argsHash:tool.argsHash,policyVersion:tool.policyVersion}
     if (v.preview)
       return print({
         runId: r.id,
@@ -1755,6 +1794,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
         stage: tool.stage,
         command: tool.command,
         recipients,
+        ...scope,
         patch: tool.reviewPatch,
         sensitive: tool.sensitive,
         expiresAt: tool.expiresAt,
@@ -1764,14 +1804,15 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     console.error(
       clean(
         [
-          reviewTransfer
-            ? '허용하면 최종 병합본의 파일 전체와 검사 결과를 검토 역할에 전송합니다.'
-            : tool.stage === 'final'
+          JSON.stringify(scope),
+          !access.allow?'유료 전송 검토는 PC에서만 가능합니다.':reviewTransfer
+            ? '추가 변경을 포함해 각 역할에 표시된 검토 자료를 전송합니다.'
+            : tool.localDraft?'표시한 역할의 임시 사본에서 이번 도구 한 번만 실행합니다.':tool.stage === 'final'
               ? '최종 병합본과 관련 입력을 새 사본에서 검사합니다.'
               : r.input.graph?.nodes.some((n) => n.kind === 'Check' && n.config.redGreen)
-                ? '한 번 허용하면 기준본, 테스트 추가본, 구현 통합본, 전체 회귀를 최대 네 번 검사합니다. 자동 수정 후에는 다시 묻습니다.'
+                ? '기준본, 테스트 추가본, 구현 통합본, 전체 회귀를 최대 '+tool.cwd?.length+'회 검사합니다. 자동 수정 후에는 다시 묻습니다.'
                 : '한 번 허용하면 기준본과 후보본에서 각각 검사합니다.',
-          reviewTransfer
+          !access.allow?'거절만 가능합니다.':reviewTransfer
             ? '수신자  ' + JSON.stringify(recipients)
             : '신뢰하는 프로젝트와 검토한 코드만 실행하세요. Node 권한 제한은 완전한 OS 격리를 제공하지 않습니다.',
           r.input.dir,
@@ -1881,6 +1922,7 @@ const tips: Record<string, string> = {
   RECOVERY_READER_REQUIRED: '호환되는 판독기가 필요합니다. 데몬을 중지하고 database inspect로 형식을 확인하세요.',
   UNSUPPORTED_DATABASE: '현재 빌드가 지원하지 않는 DB입니다. database inspect로 필요한 판독기 버전을 확인하세요.',
   TRANSFER_AMBIGUOUS: '활성 DB와 전환 기록의 일치를 확인할 수 없어 복구 전용 상태를 유지합니다.',
+  FILE_RECOVERY_REQUIRED: '이전된 코드 또는 파일 작업이 중단되어 있습니다. database inspect로 확인하고 database recover로 코드·파일 영수증을 먼저 처리한 뒤 묶음을 처리하세요.',
   UI_OPEN_FAILED: '터미널에 표시한 주소를 이 PC의 브라우저에서 60초 안에 여세요.',
   LOCAL_ONLY_REQUIRED: '--local-only는 Ollama 또는 LM Studio의 확인된 로컬 모델만 사용할 수 있습니다.',
   LOCAL_ONLY_UNVERIFIED: '서버의 클라우드 차단과 로컬 모델 파일을 확인하세요.',
@@ -1947,6 +1989,9 @@ const tips: Record<string, string> = {
   UNSAFE_FILE_ATTRIBUTES: '별도 권한이나 특수 속성이 있는 대상은 자동 교체하지 않습니다.',
   GROUP_REQUIRED: '--partial 및 --group <그룹 ID>를 함께 지정하세요.',
   STALE_APPROVAL: '최종본을 다시 준비한 후 검토하세요.',
+  LINE_AUTHOR_CHANGED: '해당 줄과 선택한 작성자의 변경이 일치하지 않습니다. --candidate와 --role을 확인하세요.',
+  STALE_PATCH: '메모나 변경안이 갱신됐습니다. 현재 회차의 변경 내용을 확인하세요.',
+  LINE_NOT_FOUND: '이 패치에 일치하는 파일과 줄이 없습니다.',
   UNDO_CONFLICT:
     '적용 후 원본이 바뀌었습니다. 전체 Undo를 중단했습니다. 영수증에서 안전한 그룹을 선택하세요.',
   DAEMON_OFFLINE: '먼저 .\\daydream.cmd up 을 실행하세요.',

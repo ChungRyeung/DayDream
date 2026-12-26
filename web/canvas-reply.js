@@ -11,7 +11,9 @@ const canRepeat = new Set([
   'undone',
   'cancelled',
 ])
-export const mayRerun = (r) => !r.collected && !r.input?.automation?.botId && canRepeat.has(r.state)
+const canDraft = r => !r.collected && !r.input?.automation?.botId && canRepeat.has(r.state)
+export const mayRerun = (r) => canDraft(r)&&(!r.team?.instructionHash||(!r.input?.automation&&!r.input?.localInference))
+export const needsRulePlan = r => !!r?.team?.instructionHash && canDraft(r) && !r.input?.automation && !r.input?.localInference
 export const mayAnswer = (r, x) =>
   mayRerun(r) &&
   !r.receiptId &&

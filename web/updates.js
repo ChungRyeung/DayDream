@@ -1,6 +1,6 @@
 import { e, clock } from './ui.js'
 
-const releases = 'https://github.com/ChungRyeung/DayDream/releases/latest'
+const releases = 'https://github.com/ChungRyeung/DayDream/releases/tag/v'
 export async function showUpdates({ get, post, dialog, modal, toast, localOnly }) {
   const en = document.documentElement.lang === 'en'
   const t = (kr, eng) => (en ? eng : kr)
@@ -32,7 +32,11 @@ export async function showUpdates({ get, post, dialog, modal, toast, localOnly }
       const token = modal.querySelector('[data-update-check]')
       const reply = await post('/updates/check', { consent: 'github-latest-once', localOnly: false })
       if (!modal.open || !token?.isConnected || restricted()) return
-      if (reply.status === 'unavailable')
+      if (
+        !['available', 'ahead', 'current'].includes(reply.status) ||
+        typeof reply.latest !== 'string' ||
+        !/^\d{1,7}\.\d{1,7}\.\d{1,7}$/.test(reply.latest)
+      )
         return dialog(
           check,
           head +
@@ -57,7 +61,7 @@ export async function showUpdates({ get, post, dialog, modal, toast, localOnly }
       dialog(
         title,
         head +
-          `<p><a href="${releases}" target="_blank" rel="noopener noreferrer">${t('공식 릴리스', 'Official release')} · v${e(reply.latest)} ↗</a></p>
+          `<p><a href="${releases}${reply.latest}" target="_blank" rel="noopener noreferrer">${t('공식 릴리스', 'Official release')} · v${e(reply.latest)} ↗</a></p>
         <p class="note">${en ? new Date(reply.at).toLocaleString('en') : e(clock(reply.at)) + ' 조회'}${reply.cached ? t(' · 이전 결과', ' · cached') : ''}</p>` +
           (reply.status === 'available' ? steps : ''),
       )

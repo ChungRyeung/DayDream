@@ -29,7 +29,10 @@ export function handoffs(live, runId, selected, roles) {
   const focus = roles.get(selected)
   const relevant = (live.events || []).filter((x) => {
     if (!['send', 'check', 'reply', 'instruct', 'advice'].includes(x.kind)) return false
-    if (x.role === selected && x.attempt && focus?.attempt && x.attempt !== focus.attempt) return false
+    const attempt=x.roleAttempt||x.attempt
+    if (x.role === selected && attempt && focus?.attempt && attempt !== focus.attempt) return false
+    const sender=x.fromAttempts?.find(item=>item.role===selected)
+    if (sender&&focus?.attempt&&sender.attempt!==focus.attempt) return false
     return x.to === selected || x.role === selected || x.from?.includes(selected)
   })
   return relevant
@@ -139,7 +142,7 @@ export function createLiveLayout({ root, cards, linked, pick, relayout, zoomed, 
     queue = []
     for (const [key, { model, node }] of cards) {
       const slot = linked.get(model.turn?.call)
-      const note = intervention(model, slot)
+      const note = cards.get(key).readOnly?'':intervention(model, slot)
       if (note) queue.push(key)
       node.classList.toggle('part-alert', !!note)
       node.classList.toggle('part-float', key === floating && !zoomed())
@@ -157,7 +160,7 @@ export function createLiveLayout({ root, cards, linked, pick, relayout, zoomed, 
     const agents = new Map(
       [...cards].map(([id, c]) => [id, { name: c.model.role.name, attempt: c.model.agent.attemptId }]),
     )
-    const items = handoffs(live, id, selected, agents)
+    const items = cards.get(selected)?.readOnly?[]:handoffs(live, id, selected, agents)
     path.hidden = !items.length
     if (selected !== prev) path.open = false
     if (items.length) {
@@ -184,7 +187,7 @@ export function createLiveLayout({ root, cards, linked, pick, relayout, zoomed, 
     const slot = linked.get(currentTurn?.call)
     const lease =
       currentTurn?.interactive && currentTurn.attached && !slot?.id ? saved?.(currentTurn.call) : null
-    const method = continuation(currentTurn, slot, lease)
+    const method = card.readOnly?undefined:continuation(currentTurn, slot, lease)
     const resume = key('continue')
     resume.hidden = !method
     if (method) {
@@ -230,6 +233,7 @@ export function createLiveLayout({ root, cards, linked, pick, relayout, zoomed, 
     switch (btn.dataset.liveTile) {
       case 'continue': {
         const target = cards.get(selected)
+        if(target?.readOnly)return
         const turn = target?.model.turn
         if (!turn || turn.call !== btn.dataset.call) return
         const slot = linked.get(turn.call)

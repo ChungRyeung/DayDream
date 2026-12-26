@@ -92,6 +92,32 @@ function byType(rules) {
   return reports.length?fold('업무 유형별 사용량과 추정 비용',reports.join('')+
     note('현재 규칙 유형으로 보관 기록을 분류합니다. 재사용 역할은 제외합니다. 동시 처리 시간은 역할별로 합산하며 비용은 사용자가 지정한 단가로 계산합니다.')):''
 }
+function scopeSummary(bot) {
+  if (!bot.rules.length) return ''
+  const enabled = bot.rules.filter(r => r.enabled)
+  const active = bot.paused || bot.inferenceBlocked ? [] : enabled
+  const external = active.filter(r => r.config.kind === 'event')
+  const prechecks = active.filter(r => ['tests','failed_tests','registered'].includes(r.config.precheck))
+  const memory = active.filter(r => r.config.kind === 'memory' || r.config.useMemory)
+  const entries = bot.rules.flatMap(r => r.logs)
+  const waiting = entries.filter(x => x.status === 'queued' || x.status === 'pending').length
+  const unknown = entries.filter(x => x.status === 'unknown')
+  const latest = unknown.filter(x => x.runId).sort((a,b) => b.at.localeCompare(a.at))[0]
+  return `<section class="bt-card">
+    ${heading('현재 봇의 무인 실행 범위')}
+    ${actions(chip('timer','활성 ' + active.length + ' / 설정상 켜짐 ' + enabled.length) +
+       chip('branch','외부 이벤트 ' + external.length) + chip('list','자동 사전 검사 ' + prechecks.length) +
+       chip('file','기억 사용 ' + memory.length))}
+    ${note('최근 보관 기록 기준 · 대기 및 처리 중 ' + waiting + '건 · 결과 미확인 ' + unknown.length + '건')}
+    ${unknown.length ? note('재실행 전에 이전 실행과 실제 작업 폴더를 확인하세요. 응답이 없더라도 일부 작업은 이미 실행됐을 수 있습니다.', 'ask') : ''}
+    ${latest ? act('open-run','최근 미확인 실행 열기','next','tiny',latest.runId) : ''}
+    ${external.length ? fold('외부 이벤트 수신 범위', external.map(({config:c,name}) =>
+      note(name + ' · ' + timing(c) + ' · ' +
+        (c.eventType === 'bitbucket_pr' ? '서명 웹훅 전용' : 'GitHub 주기 조회 · 설정 시 서명 웹훅도 수신'))).join('') +
+      note('설정된 대상입니다. 실제 연결 상태는 각 규칙의 조회·발동 기록에서 확인하세요.'),true) : ''}
+    ${note('캔버스 규칙 전체 중지와 별개로 동작합니다. 이 봇의 발동을 막으려면 봇을 중지하거나 해당 규칙을 끄세요. 이미 시작된 실행은 상세 화면에서 확인하세요.')}
+  </section>`
+}
 function ruleCard(r, b) {
   const c = r.config
   const ready = r.enabled && !b.paused && !b.inferenceBlocked
@@ -157,6 +183,7 @@ export function rules(b) {
         : '일정, GitHub와 Bitbucket 이벤트, 읽기 전용 둘러보기와 기억 정리를 설정할 수 있습니다.',
     ) +
     (b.resourceLimits?note('PC 전체 봇 작업 '+b.resourceLimits.total+'개 · 봇마다 '+b.resourceLimits.perBot+'개까지 동시 배정'):'')+
+    scopeSummary(b)+
     byType(b.rules)+
     (b.rules.map((r) => ruleCard(r, b)).join('') ||
       `<div class="bt-empty">${icon('timer', 28)}<h3>자동화할 업무를 선택하세요</h3>
@@ -266,6 +293,9 @@ export function reviewRule(b, c, p) {
  ${c.wonPerHour===undefined?'':note('역할별 누적 시간당 추정 원가 '+c.wonPerHour+'원')}
  ${actions(p.nextSlots.map((s) => chip('timer', date(s, c.timeZone))).join(''))}
  ${p.source ? note('연결 계정 · ' + p.source.login + ' / ' + p.source.repo) : ''}
+ ${c.kind === 'event' ? note(c.eventType === 'bitbucket_pr'
+   ? '서명된 새 PR 이벤트를 받습니다. 모델은 이 PC에서 실행하며 외부 이벤트 수신에는 별도 웹훅 설정이 필요합니다.'
+   : '이벤트 조회는 GitHub와 통신합니다. 모델은 이 PC에서 실행합니다. 같은 규칙의 동일 이벤트는 조회와 웹훅으로 함께 도착해도 한 번만 대기열에 등록합니다.', 'ask') : ''}
  ${note('모델 · ' + p.models.join(' · '))}
  ${
    p.details

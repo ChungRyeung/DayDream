@@ -4,7 +4,7 @@ import Fastify, { type FastifyRequest } from 'fastify'
 import { createRequire } from 'node:module'
 import { features, supported, isolation } from './edition.ts'
 const optionalModule = createRequire(import.meta.url)
-import { timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { arch, release, tmpdir } from 'node:os'
@@ -42,7 +42,7 @@ import { registerLiveControl } from './live-control.ts'
 import { registerStudio } from './studio.ts'
 import { registerProjectBoard } from './project-board.ts'
 import { registerProjectWorkspace } from './project-workspace.ts'
-import { registerUsageReport } from './usage-report.ts'
+import { registerUsageReport,projectUsageTotals } from './usage-report.ts'
 import { registerUsageConnections } from './usage-connections.ts'
 import { registerUpdates } from './updates.ts'
 import { registerReviewSeries } from './review-series.ts'
@@ -128,6 +128,15 @@ export async function diagnose(
     edition: features.edition,
     profiles: readings,
     resources,
+    // Configuration presence only. Never send executable paths, image
+    // identifiers, credentials, or launch an external test to populate this.
+    ...(features.pc && !options.provider ? { optionalRunners: {
+      pytest: !!process.env.DAYDREAM_PYTEST_PYTHON?.trim(),
+      vitest: !!process.env.DAYDREAM_VITEST_CLI?.trim(),
+      docker: !!process.env.DAYDREAM_OFFLINE_DOCKER_EXE?.trim(),
+      pytestImage: !!process.env.DAYDREAM_OFFLINE_PYTEST_IMAGE?.trim(),
+      vitestImage: !!process.env.DAYDREAM_OFFLINE_VITEST_IMAGE?.trim(),
+    } } : {}),
     codex: readings.find((p) => p.provider === 'codex'),
     scopes: ['proposal_only', 'applicable', 'read_only'],
     effects: await prepareEffects().then(() => 'compiled', codeOf),
@@ -316,6 +325,8 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
             name: bot(store, item.botId).name,
             runId: item.runId,
             createdAt: item.createdAt,
+            version: item.version,
+            hasQuestion: !!item.question,
             deadline: item.question?.deadline,
           },
         ]
@@ -344,13 +355,42 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
     return {...project,registration:features.pc?projectFor(project.root,store)?.revision??0:undefined}
   })
   app.post('/api/preview', async (req) => inspectInput(home, selection.parse(req.body)))
-  app.get('/api/runs', async () => store.list().map(view))
+  const displayRun=(run:Parameters<typeof view>[0])=>view(projectUsageTotals(store,run))
+  app.get('/api/runs', async () => store.list().map(displayRun))
   if(features.pc)app.get('/api/lifecycle',async()=>pcLifecycle(store))
-  app.get('/api/runs/snapshot', async () => ({
-    runs: store.list().map(view),
-    cursor: store.eventHighWater(),
-  }))
-  app.get('/api/runs/:id', async (req) => view(store.get(param(req))))
+  // A new server always invalidates incremental reads, even after restoring an
+  // older database whose global cursor happens to match a tab's previous one.
+  const snapshotEpoch = randomUUID()
+  app.get('/api/runs/snapshot', async (req) => {
+    const { since, epoch } = req.query as { since?: unknown; epoch?: unknown }
+    const cursor = store.eventHighWater()
+    const at = Date.now()
+    if (typeof since === 'string' && /^(0|[1-9]\d{0,15})$/.test(since) && epoch === snapshotEpoch) {
+      const base = Number(since)
+      if (Number.isSafeInteger(base) && base <= cursor) {
+        // Every run mutation appends an event in the same transaction. One
+        // bounded page is enough for a delta or we send a complete snapshot.
+        const events = base === cursor ? [] : store.events(undefined, base)
+        if (base === cursor || events.at(-1)?.globalId === cursor) {
+          const ids = new Set(events.map((row) => row.runId))
+          const created = events.filter((row) => row.seq === 1).map((row) => row.runId).reverse()
+          const changes = [...ids].map((id) => displayRun(store.get(id)))
+          return { cursor, at, epoch: snapshotEpoch, base, created, changes }
+        }
+      }
+    }
+    return { runs: store.list().map(displayRun), cursor, at, epoch: snapshotEpoch }
+  })
+  app.get('/api/runs/:id', async (req) => displayRun(store.get(param(req))))
+  // Keep an open confirmation current without re-sending the user's patch or
+  // polling the filesystem. The mutation still checks all of its own bindings.
+  app.get('/api/runs/:id/decision-state', async (req) => {
+    const r = view(store.get(param(req)))
+    return {id:r.id, stateVersion:r.stateVersion, attemptId:r.attemptId,
+      receiptId:r.receiptId, receiptVersion:r.receiptId ? engine.writer.receipt(r.receiptId).version : undefined,
+      allowedActions:r.allowedActions, state:r.state, generation:r.review?.generation,
+      reviewHash:r.review?.reviewHash, tool:r.tool?.id, hook:r.hookRequest?.id}
+  })
   if (features.pc)
     app.post('/api/runs/:id/steer', async (req) =>
       view(await steerNative(store, param(req), key(req), req.body)),
@@ -377,6 +417,33 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
     )
     if (fresh) engine.signalCancel(runId)
     return view(store.get(runId))
+  })
+  if (features.pc && features.canvas) app.post('/api/runs/:id/selection-replan', async req => {
+    const runId=param(req),body=cancel.extend({attempt:id}).parse(req.body)
+    const slot=engine.slots.get(runId)
+    const {fresh}=store.claim(key(req),'selection-replan',runId,body,()=>{
+      const run=store.get(runId)
+      const selection=run.manualSelection
+      if (!slot?.team || engine.stopped || slot.controller.signal.aborted ||
+          !selection || body.attempt!==selection.attempt || run.stateVersion!==body.stateVersion ||
+          !view(run).allowedActions.includes('selection-replan')) throw new Problem(409,'STALE_RUN')
+      const live=slot.team.live.view(run)
+      if (!live.controllable || live.paused || live.pausing || live.consulting ||
+          live.console.armed.length || live.console.pendingNative.length ||
+          live.console.turns.some(turn=>turn.interactive||turn.editing||turn.changing||turn.steering))
+        throw new Problem(409,'LIVE_CONTROL_DENIED')
+      return store.step(runId,{
+        state:'cancelling',phase:'selection_replan_requested',
+        manualSelection:{...selection,requested:true},generation:(run.generation??0)+1,
+        tool:undefined,hookRequest:undefined,review:undefined,decisionHash:undefined,
+      })
+    })
+    if (fresh) engine.signalCancel(runId)
+    await slot?.done
+    const stopped=view(store.get(runId))
+    if (engine.stopped || !stopped.allowedActions.includes('selection-draft'))
+      throw new Problem(409,'REWORK_BLOCKED')
+    return stopped
   })
   app.get('/api/tool-requests/:id', async (req) => {
     const toolId = param(req)
@@ -491,6 +558,10 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
         if (r.input.scope === 'applicable') engine.writer.registry.check(r.input.dir)
         return store.updateTeam(runId, {
           team: r.team,
+          manualSelection:{
+            candidate:selectionForTeam.candidate.id,attempt:selectionForTeam.candidate.attemptId,
+            canDraft:!!features.canvas,
+          },
           state: 'preparing',
           phase: 'prepare_requested',
           review: undefined,
@@ -523,6 +594,11 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
       await verifyResources(r, store)
     }
     return engine.writer.apply(key(req), runId, approveInput.parse(req.body))
+  })
+  app.get('/api/writes', async () => engine.writer.writes.list())
+  app.post('/api/writes/:id/stop', async (req) => {
+    leaseSchema.strictObject({}).parse(req.body)
+    return engine.writer.writes.cancel(key(req), param(req))
   })
   app.get('/api/receipts/:id', async (req) => engine.writer.receipt(param(req)))
   app.get('/api/receipts/:id/inspect', async (req) => engine.writer.observe(param(req)))

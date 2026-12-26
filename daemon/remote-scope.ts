@@ -100,6 +100,9 @@ type Publication = { id: string; version: number; pin: string; routes: Record<st
 type Access = {
   epoch: string
   flows: Record<string, Publication>
+  // A saved version can be withdrawn and published again without changing
+  // its id. Keep a revision for that version, even while it is hidden.
+  flowRevisions?: Record<string, string>
   runs: Record<string, { grant: string; flow?: string; explicit?: true }>
 }
 const ref = (id: string, version: number) => id + '/' + version
@@ -179,7 +182,7 @@ export class RemoteScope {
       const f = getFlow(this.store, id, version)
       if (!publishable(f)) return []
       const info = flowInfo(f)
-      return [{ ...info, project: label(basename(info.project)) }]
+      return [{ ...info, project: label(basename(info.project)), publication: a.flowRevisions?.[ref(id,version)] }]
     })
   }
   pcList() {
@@ -209,6 +212,11 @@ export class RemoteScope {
       }))
     return { flows, runs }
   }
+  private withdrawFlow(a: Access, key: string) {
+    if (!a.flows[key]) return
+    ;(a.flowRevisions ??= {})[key] = randomUUID()
+    delete a.flows[key]
+  }
   private revise(a: Access) {
     // Removing an ancestor must not resurrect descendants on a later re-share.
     let removed
@@ -221,7 +229,7 @@ export class RemoteScope {
         }
       }
       for (const [key,p] of Object.entries(a.flows)) if(!this.publicationVisible(p,a)){
-        delete a.flows[key]
+        this.withdrawFlow(a,key)
         removed=true
       }
     } while(removed)
@@ -247,7 +255,7 @@ export class RemoteScope {
     const key = ref(id, version)
     if (!shared) {
       const a = this.access()
-      delete a.flows[key]
+      this.withdrawFlow(a,key)
       for (const [id, r] of Object.entries(a.runs)) if (r.flow === key) delete a.runs[id]
       this.revise(a)
       return
@@ -273,6 +281,8 @@ export class RemoteScope {
     const routes = Object.fromEntries(plan.summary.roles.map((r) => [r.id, routeHash(r)]))
     const memory=planMemory(plan)
     if(!this.sourcesVisible(memory,a))denied()
+    // Replacing a publication also invalidates earlier confirmation screens.
+    this.withdrawFlow(a,key)
     a.flows[key] = { id, version, pin: projectPin(plan), routes, memory }
     this.revise(a)
   }

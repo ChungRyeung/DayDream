@@ -3,6 +3,10 @@
   "version": "0.24.0",
   "private": true,
   "type": "module",
+  "daydreamReader": {
+    "schemas": [1, 2],
+    "protection": 1
+  },
   "packageManager": "pnpm@11.25.0",
   "engines": {
     "node": ">=26.13.0 <27"
@@ -14,6 +18,9 @@
     "transfer": "node tools/transfer.ts",
     "format": "prettier --write \"{cli,daemon,shared,test,tools}/**/*.ts\"",
     "test": "node --test --test-concurrency=3 test/*.test.ts web/tests/*.test.js",
+    "stability": "node tools/stability.mjs",
+    "benchmark:compare": "node tools/compare-benchmarks.mjs",
+    "release:candidate": "node tools/release.mjs --candidate",
     "typecheck": "tsc --noEmit",
     "release": "node tools/release.mjs"
   },

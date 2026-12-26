@@ -1,5 +1,5 @@
 import {e,compact,stamp,badge,tasks,providers,roleName,kv,errorText,label as statusLabel,filename} from './ui.js'
-import {mayRerun} from './canvas-reply.js'
+import {mayRerun,needsRulePlan} from './canvas-reply.js'
 import {mountDelegations} from './subtasks.js'
 import {usageBadge} from './usage-report.js'
 const states={connected:'참여 CLI 시작',prepared:'입력 준비',submitted:'Enter 전달',adopted:'결과 채택',gap:'출력 일부 누락',parked:'CLI 보관',reattached:'재연결',closed:'프로세스 종료'}
@@ -63,7 +63,7 @@ function historyMarkup(ctx,r,info,live){
     <button class="tiny" data-history-action="review">함께 검토</button></div>
     <div class="dd-lineage">${rows.map(({run:q,depth})=>`<button type="button" class="dd-leaf depth-${Math.min(depth,4)}"
     data-visit="${e(q.id)}" aria-pressed="${q.id===r.id}">
-      <small>${depth?'↳ '+(q.input.rerun?'부분 재실행':'후속 실행'):'기준 실행'} · ${compact(q.id)} · ${stamp(q.createdAt)}</small>
+      <small>${depth?'↳ '+(q.input.rerun?.intent==='replace'?'대체 실행':q.input.rerun?.intent==='compare'?'독립 비교':q.input.rerun?'부분 재실행':'후속 실행'):'기준 실행'} · ${compact(q.id)} · ${stamp(q.createdAt)}</small>
       <span>${e(q.input.goal.slice(0,60))}</span>${badge(q.state)}</button>`).join('')}</div>
     <h3>역할과 시도</h3>
     <div class="dd-role-tiles">${Object.entries(roles).map(([id,a])=>`<button data-visit="${e(r.id)}" data-node="${e(id)}" aria-pressed="${id===selected}">
@@ -90,8 +90,8 @@ function historyMarkup(ctx,r,info,live){
     <div class="dd-readout">
     <button data-history-action="details">기록·검사</button><button data-history-action="diff">변경 보기</button>
     <button data-history-action="result">${pending?'영수증·복구':'실행 상세'}</button>
-    ${r.input.graph&&!r.input.automation&&!r.input.localInference&&!pending&&(mayRerun(r)||restart)?
-      `<button data-history-action="rerun">${restart?'새 초안 검토':'부분 재실행 검토'}</button>`:''}</div>`
+    ${r.input.graph&&!r.input.automation&&!r.input.localInference&&!pending&&(mayRerun(r)||needsRulePlan(r)||restart)?
+      `<button data-history-action="rerun">${restart?'새 초안 검토':needsRulePlan(r)?'공통 지시 유지 · 부분 재실행':'부분 재실행 검토'}</button>`:''}</div>`
 }
 export function mountHistory(root,ctx){
   root.innerHTML='<div data-history></div><div data-subtasks></div>'

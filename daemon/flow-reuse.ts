@@ -9,6 +9,7 @@ import { assertCanvas } from './flow-guard.ts'
 import { ensure } from './team-plan.ts'
 import { sealRole, sealCheck } from './team-evidence.ts'
 import { swarmTargets } from './swarm.ts'
+import { sharedPlan, checkRuleRecipients } from './rule-replay.ts'
 
 type Resolved = { id: string; provider: Provider; identity?: string; hooks: string[]; reason?: string }
 export function reusePlan(store: Store, input: RunInput, repository: string, roles: Resolved[]) {
@@ -43,6 +44,8 @@ export function reusePlan(store: Store, input: RunInput, repository: string, rol
     )
     assertCanvas(store, parent, policy())
   }
+  const sharedInstructions=parent&&sharedPlan(store,parent,input)
+  if(parent)checkRuleRecipients(parent,roles,sharedInstructions)
   const env = hashBody([
     repository,
     input.dir,
@@ -58,7 +61,7 @@ export function reusePlan(store: Store, input: RunInput, repository: string, rol
   ])
   const semanticGraph = semantic(g)
   const signatures: Record<string, string> = {}
-  const dirty = new Set(spec?.from ?? [])
+  const dirty = new Set([...(spec?.from??[]),...(sharedInstructions?.invalidate??[])])
   const reuse: string[] = [],
     rerun: string[] = []
   const check = g.nodes.find((n) => n.kind === 'Check')
@@ -143,5 +146,5 @@ export function reusePlan(store: Store, input: RunInput, repository: string, rol
   }
   const reuseChecks = !!reusedCandidateIds.length &&
     reusedCandidateIds.length===(check?.config.mode==='compete'?groups.length:1)
-  return { parent, reuseChecks, reusedCandidateIds, signatures, reuse, rerun }
+  return { parent, reuseChecks, reusedCandidateIds, signatures, reuse, rerun, sharedInstructions }
 }

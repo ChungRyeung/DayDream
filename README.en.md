@@ -27,6 +27,8 @@ Run `.\install-daydream.cmd --check` in the extracted folder for a dependency re
 
 See the [desktop guide](docs/desktop-24.md), [usage notes](docs/usage-planning.md) and [Windows setup guide](docs/windows-install.md).
 
+The [unreleased feature guide](docs/release-candidate.md#english) covers live CLI selection, canvas group editing, partial Undo, phone receipts and Windows version switching. See [v1.0 release readiness](docs/v1-readiness.md#english-summary) for outstanding hardware and provider checks and the [v2.4 design comparison in Korean](docs/design-gap-review.md) for implementation priorities.
+
 | I want to… | Start here |
 |---|---|
 | Assign coding and test writing to different models | [Connect models](#connect-models) → [Fix the shipping bug](#your-first-workflow) |

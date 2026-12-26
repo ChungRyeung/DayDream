@@ -26,44 +26,10 @@ import { can, activeCandidate, checkInfo } from './views.js'
 import { nodeContext, sessionHistory } from './context-timeline.js'
 import { pointPanel } from './session-points.js'
 import { localScope } from './launch.js'
+import { roleAttempts, attemptRows } from './attempts.js'
 
-function parseDiff(text) {
-  const files = []
-  let file, old, next
-  for (const line of text.split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      file = { header: line, lines: [] }
-      files.push(file)
-      old = next = undefined
-      continue
-    }
-    if (!file) continue
-    if (old === undefined && (line.startsWith('--- ') || line.startsWith('+++ '))) {
-      const side = line[0] === '-' ? 'old' : 'new'
-      const path = line.slice(4).split('\t')[0]
-      if (path !== '/dev/null') file[side] = path.slice(2)
-      continue
-    }
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
-    if (hunk) {
-      old = Number(hunk[1])
-      next = Number(hunk[2])
-      file.lines.push({ text: line })
-      continue
-    }
-    if (old == null || !['+', '-', ' '].includes(line[0])) {
-      if (line) file.lines.push({ text: line })
-      continue
-    }
-    const mark = line[0]
-    const row = { text: line.slice(1), mark }
-    if (mark !== '+') row.old = old++
-    if (mark !== '-') row.new = next++
-    file.lines.push(row)
-  }
-  return files
-}
-export function diff(text, editable = false, comments = []) {
+import { parseDiff } from './candidate-gate.js'
+export function diff(text, editable = false, comments = [], scope) {
   if (!text) return empty('file', '표시할 변경 내용이 없습니다.')
   const files = parseDiff(text)
   if (!files.length) return `<pre>${e(text)}</pre>`
@@ -72,37 +38,68 @@ export function diff(text, editable = false, comments = []) {
     const side = row.mark === '-' ? 'old' : 'new'
     const path = file[side],
       line = row[side]
-    const notes = comments.filter((c) => !c.stale && c.side === side && c.line === line && c.path === path)
+    const notes = comments.filter((c) => !c.stale && row[c.side]===c.line && file[c.side]===c.path)
+    const candidate = scope?.candidate
+    const anchor = candidate ? ` data-candidate="${e(candidate.id)}" data-attempt="${e(candidate.attemptId)}"` : ''
     const content = `<span class="num">${row.old ?? ''}</span><span class="num">${row.new ?? ''}</span><span class="mark">${e(row.mark)}</span><code>${e(row.text)}</code>`
     const css = 'delta ' + (row.mark === '+' ? 'added' : row.mark === '-' ? 'removed' : 'same')
     const rendered =
       editable && path && line
-        ? `<button type="button" class="${css}" data-act="comment" data-line="${line}" data-side="${side}" data-path="${e(path)}" title="${line}번 줄에 메모 추가">${content}<span class="sr">줄 메모 작성</span></button>`
+        ? `<button type="button" class="${css}" data-act="comment" data-line="${line}" data-side="${side}" data-path="${e(path)}"${anchor} title="${line}번 줄에 메모 추가">${content}<span class="sr">줄 메모 작성</span></button>`
         : `<div class="${css}">${content}</div>`
-    return rendered + notes.map((c) => `<p class="line-note">${icon('chat', 14)} ${e(c.text)}</p>`).join('')
+    return rendered + notes.map(c => {
+      const status = c.resolvedAt?'해결됨':'미해결'
+      const controls=scope?.manage&&c.id?button('comment-status',c.resolvedAt?'다시 열기':'해결','', 'tiny',
+        `data-note="${e(c.id)}" data-resolve="${c.resolvedAt?'no':'yes'}"`):''
+      return `<p class="line-note">${icon('chat',14)} <b>${e(roleName(c.role))}</b> · ${status} ${controls}<br>${e(c.text)}</p>`
+    }).join('')
   }
-  return `<div class="diff">${files.map((f) => `<details open><summary>${e(f.new || f.old || f.header)}</summary><div class="code">${f.lines.map((l) => renderLine(f, l)).join('')}</div></details>`).join('')}</div>`
+  const name = f => f.new || f.old || f.header
+  const chosen = scope?.path && files.find(f => name(f) === scope.path)
+  const select = scope && files.length>1
+    ? `<label>변경 파일<select id="diff-file" data-scope="${e(scope.id)}">
+        ${opt('','전체 파일 · '+files.length, chosen ? name(chosen) : '')}
+        ${files.map((f,i)=>opt(name(f),String(i+1)+'. '+name(f),chosen && name(chosen))).join('')}
+      </select></label>` : ''
+  return select+`<div class="diff">${(chosen?[chosen]:files).map((f) => `<details open><summary>${e(name(f))}</summary><div class="code">${f.lines.map((l) => renderLine(f, l)).join('')}</div></details>`).join('')}</div>`
 }
-function changeTab(s, r, x, data, c) {
-  let body = ''
+function diffSource(s,r,x,data,c) {
   const rolePatch = x.patch || (!r.team ? data.patch : undefined)
   const gitMode=['staged','unstaged','all'].includes(s.diffMode)
   const options = [
-    ['role', '담당 변경', rolePatch],
-    ['candidate', '통합 후보', c?.patch],
-    ['collected', '선택 결과', r.team ? data.patch : null],
-    ['final', '최종본', data.final?.patch],
-  ].filter((v) => v[2])
-  options.push(['run','이번 실행',data.patch],['staged','스테이징'],['unstaged','미스테이징'],['all','전체'])
+    ['role', '담당 변경', rolePatch, x.patchHash ?? x.targetHash ?? (!r.team ? r.patchHash : undefined), x.attemptId],
+    ['candidate', '통합 후보', c?.patch, c?.patchHash, c?.attemptId],
+    ['collected', '선택 결과', r.team ? data.patch : null, r.patchHash, r.attemptId],
+    ['final', '최종본', data.final?.patch, data.final?.finalHash, r.attemptId],
+  ].filter(v=>v[2] || v[0]===s.diffMode)
+  options.push(['run','이번 실행',data.patch,r.patchHash,r.attemptId],['staged','스테이징'],['unstaged','미스테이징'],['all','전체'])
   const picked = options.find((o) => o[0] === s.diffMode) ?? options[0]
-  if (gitMode && data.git?.mode===s.diffMode) picked[2]=data.git.patch
-  const comments = (r.team?.comments || []).filter((c) => c.role === s.role)
-  const current = comments.filter(
-    (c) => c.patchHash === x.patchHash && c.attemptId === x.attemptId && !c.stale,
-  )
-  const historic = comments.filter((c) => !current.includes(c))
-  const canvasEdit=can(r,'canvas_comment')&&['code','test'].includes(x.nodeRole)&&x.state==='completed'
-  const editable = picked?.[0] === 'role' && (can(r, 'comment')||canvasEdit)
+  if (gitMode && data.git?.mode===s.diffMode) {
+    picked[2]=data.git.patch
+    picked[3]=data.git.patchHash
+    picked[4]=r.attemptId
+  }
+  const id=[r.id,s.role,picked[0],picked[4],picked[3]||r.stateVersion].join('/')
+  return {picked,options,gitMode,scope:{id,path:s.diffFiles?.get(id)}}
+}
+function changeTab(s, r, x, data, c) {
+  let body = ''
+  const {picked,options,gitMode,scope}=diffSource(s,r,x,data,c)
+  const combined=picked[0]==='candidate'&&!!c
+  const comments=(r.team?.comments??[]).filter(n=>combined?n.candidate?.id===c.id:n.role===s.role)
+  const current=comments.filter(n=>{
+    const author=r.team.roles?.[n.role]
+    if(n.stale||author?.attemptId!==n.attemptId||author?.patchHash!==n.patchHash)return false
+    return !n.candidate||r.team.candidates.some(candidate=>candidate.id===n.candidate.id&&
+      candidate.attemptId===n.candidate.attemptId&&candidate.patchHash===n.candidate.patchHash)
+  })
+  const historic = comments.filter(n => !current.includes(n))
+  const canvasEdit=can(r,'canvas_comment')&&(combined||(['code','test'].includes(x.nodeRole)&&x.state==='completed'))
+  const editable = !s.historyAttempt&&!s.freeze&&!r.collected&&
+    (combined?!!c.patchHash&&['passed','failed'].includes(c.state):picked[0]==='role')&&
+    (can(r, 'comment')||canvasEdit)
+  scope.candidate=combined?c:undefined
+  scope.manage=editable||(!s.historyAttempt&&!s.freeze&&r.state==='superseded'&&!r.receiptId&&!r.collected)
   const cross = data.final
   if (options.length > 1)
     body += `<div class="segments wrap">${options.map(([k, t]) => button('diff-mode', t, '', k === picked[0] ? 'chosen' : '', `data-key="${k}" aria-pressed="${k === picked[0]}"`)).join('')}</div>`
@@ -110,37 +107,60 @@ function changeTab(s, r, x, data, c) {
     body += '<p class="ask">원본의 선행 변경이 있습니다. 최종본을 검토하세요.</p>'
   if (picked?.[0] === 'final' && cross)
     body += `<p>승인 세대 ${e(cross.generation)} · 만료 ${stamp(cross.expiresAt)}</p>${cross.staleReason ? badge(cross.staleReason) : ''}${checkInfo(cross.check)}`
-  if (editable)
-    body += `<div class="row wrap"><span class="note">줄을 선택해 ${e(roleName(s.role))}에 메모하세요.</span>${canvasEdit?button('corrections','메모와 리뷰로 수정 요청','refresh','tiny'):button('retry', '메모 ' + current.length + '개로 재실행', 'refresh', 'tiny', `data-role="${e(s.role)}"`)}</div>`
+  if (editable) {
+    const open=current.filter(n=>!n.resolvedAt)
+    const authors=combined?[...new Set(open.map(n=>n.role))]:[s.role]
+    const hint=combined?'줄을 선택해 해당 변경의 작성자에게 메모하세요.':'줄을 선택해 '+roleName(s.role)+'에 메모하세요.'
+    const actions=canvasEdit?button('corrections','메모와 리뷰로 수정 요청','refresh','tiny'):
+      authors.map(id=>button('retry',roleName(id)+' 수정 요청','refresh','tiny',`data-role="${e(id)}"`)).join('')
+    body += `<div class="row wrap"><span class="note">${e(hint)} · 미해결 ${open.length}건</span>${actions}</div>`
+  }
   if(gitMode)body+=`<p class="note">선택 파일의 현재 Git 상태 · 읽기 전용 · 다시 누르면 갱신</p>`
   if(gitMode && data.git?.mode!==s.diffMode)body+=`<p class="note">${e(data.gitError || '변경을 확인하는 중입니다.')}</p>`
   else if (picked?.[2])
-    body += `<div class="actions">${button('unchanged', s.collapse ? '그대로인 줄 펼치기' : '그대로인 줄 접기', '', 'tiny')}${button('gray', s.gray ? '색상 차이' : '회색조', '', 'tiny')}</div><div class="${s.collapse ? 'collapse' : ''}">${diff(picked[2], editable, picked[0] === 'role' ? current : [])}</div>`
+    body += `<div class="actions">${button('unchanged', s.collapse ? '그대로인 줄 펼치기' : '그대로인 줄 접기', '', 'tiny')}${button('gray', s.gray ? '색상 차이' : '회색조', '', 'tiny')}</div><div class="${s.collapse ? 'collapse' : ''}">${diff(picked[2], editable, combined||picked[0] === 'role' ? current : [],scope)}</div>`
   else body += empty('code', '수집된 코드 변경이 없습니다.')
   if (historic.length)
     body += fold(
       '이전 버전 메모 ' + historic.length,
-      historic.map((c) => `<p>${e(c.path)} #${e(c.line)} · ${e(c.text)}</p>`).join(''),
+      historic.map(n=>`<p>${e(n.path)} #${e(n.line)} · ${e(roleName(n.role))} · ${compact(n.attemptId)}<br>${e(n.text)}</p>`).join(''),
     )
   if (x.findings?.length) body += fold('검토 의견', json(x.findings), true)
   return body
 }
+function attemptPicker(s,r) {
+  const attempts=roleAttempts(r,s.role)
+  if(attempts.length<2||r.collected||r.sessionState==='deleted')return ''
+  return '<div class="attempt-picker"><select id="log-attempt" aria-label="실행 회차">'+
+    attempts.map((role,i)=>opt(i===attempts.length-1?'':role.attemptId,
+      '#'+(i+1)+' · '+(i===attempts.length-1?'현재':'이전')+' · '+role.state+' · '+role.attemptId.slice(0,8),s.historyAttempt||'')).join('')+
+    '</select>'+(s.historyAttempt?button('present-attempt','현재 회차','play','tiny'):'')+'</div>'
+}
 function logsTab(s, r, x, data, c) {
-  const events = data.events || []
-  return `<div class="row">${badge(s.freeze ? 'paused' : x.state)}${button('freeze', s.freeze ? '새 로그 보기' : '표시 일시정지', s.freeze ? 'play' : 'pause', 'tiny')}</div>
- ${kv('현재 단계', x.state + ' · ' + r.phase)}${kv('연결', providerName(x))}
+  const history=!!s.historyAttempt
+  const events = r.team ? attemptRows(r,x,data.events,data.transfers) : data.events || []
+  const common=r.team?data.events?.filter(row=>!row.roleUpdates?.length):[]
+  return `<div class="row">${badge(s.freeze ? 'paused' : x.state)}${button('freeze', s.freeze ? '표시 재개' : '표시 일시정지', s.freeze ? 'play' : 'pause', 'tiny')}</div>
+ ${s.freeze?'<p class="ask">로그 표시 정지 · 실제 실행은 계속됩니다.</p>':''}
+ ${kv('단계', r.team?x.state:x.state + ' · ' + r.phase)}${kv('연결', providerName(x))}
+ ${r.team?kv('역할 시도',x.attemptId,true):''}
+ ${x.attemptUsage?kv('회차 사용량','전송 '+x.attemptUsage.sent+' · 입력 '+count(x.attemptUsage.input_tokens)+' · 출력 '+count(x.attemptUsage.output_tokens)+' · 미보고 '+x.attemptUsage.unknown):''}
+ ${x.sourceAttempt?kv('재사용한 시도',x.sourceAttempt,true):''}
+ ${x.summary?fold('응답 요약','<p>'+e(x.summary)+'</p>',history):''}
+ ${history&&x.patch?fold('이 회차의 변경',diff(x.patch,false,[])):''}
  ${kv('요청 키', r.requestKey, true)}
  ${x.elapsedMs !== undefined ? kv('역할 수행', ((x.elapsedMs - (x.queueMs || 0)) / 1000).toFixed(1) + '초') : ''}
  ${x.queueMs ? kv('호출 전 대기', (x.queueMs / 1000).toFixed(1) + '초') : ''}
- ${r.team ? kv('권한 결정 대기', (r.team.waitMs / 1000).toFixed(1) + '초') : ''}
+ ${r.team&&!history ? kv('팀 권한 결정 대기', (r.team.waitMs / 1000).toFixed(1) + '초') : ''}
  ${x.reason ? `<p class="bad">${e(x.reason)}</p>` : ''}
- ${checkInfo(c?.check ?? r.check)}
+ ${history?'':checkInfo(c?.check ?? r.check)}
  <div class="row wrap">${button('project-costs','폴더 및 실행 비용','timer','tiny')}
- ${r.team?button('live-role','참여 CLI와 질문','terminal','tiny'):''}</div>
- <h3>실행 타임라인</h3>
- <ol class="logs">${events.map((ev) => `<li><time>${stamp(ev.at)}</time><span>${label(ev.phase)}</span></li>`).join('')}</ol>
+ ${r.team?button('live-role',history||s.freeze?'현재 회차의 CLI로 복귀':'참여 CLI와 질문','terminal','tiny'):''}</div>
+ <h3>${r.team?'선택한 역할과 회차':'실행 타임라인'}</h3>
+ <ol class="logs">${events.map((ev) => `<li><time>${stamp(ev.at)}</time><span>${r.team?e([ev.kind,ev.route,ev.text,ev.files?.join(' · ')].filter(Boolean).join(' · ')):label(ev.phase)}</span></li>`).join('')}</ol>
+ ${!events.length?'<p class="note">이 회차에 연결된 최근 기록이 없습니다.</p>':''}
  ${fold('기록된 이벤트 원문', json(events))}
- ${r.team?.attempts?.length ? fold('시도별 기록', json(r.team.attempts.filter((a) => a.id === s.role).map(({ id, attemptId, state, provider, model, usage, reason, elapsedMs }) => ({ id, attemptId, state, provider, model, usage, reason, elapsedMs })))) : ''}`
+ ${common?.length&&!history?fold('실행 공통 및 회차 미지정 기록',json(common)):''}`
 }
 function worktreeHistory(s,run){
   const groups=[[],[]]
@@ -222,7 +242,9 @@ function checkReferences(ctx,r,canContinue){
   const attach=canContinue&&!r.team&&ctx.memory?.head===r.id&&ctx.delivery==='completed'
   return '<h3>검사 근거와 실패 구간</h3>'+reports.slice().reverse().map(report=>{
     const {stage,role,ref,counts,sections}=report
-    const label=stage==='base'?'기준본':stage==='candidate'?'후보':'중간 검사'
+    const label=(stage==='base'?'기준본':stage==='candidate'?'후보':stage.startsWith('final.')?'최종 검사':'중간 검사')+
+      (report.instructionVersion==null?'':' · 지시 v'+report.instructionVersion+
+        (r.supersededBy||report.instructionVersion<(r.team?.instructionVersion??0)?' · 이전 결과':''))
     return '<details><summary>'+e(role)+' · '+label+' · 실패 '+counts.failed+' · '+e(size(report.bytes))+' · '+e(ref.slice(0,12))+'</summary>'+
       kv('기록 시각',stamp(report.at))+kv('참조',ref,true)+kv('검사 입력 지문',report.suite,true)+
       kv('통과 / 실패 / 생략',[counts.passed,counts.failed,counts.skipped].join(' / '))+
@@ -240,7 +262,7 @@ function contextTab(s, r, x, data) {
   const ctxPlan = ctx.context
   const digest = ctxPlan?.history?.digest
   const failure = ctx.checkpoints?.find((p) => p.failure)
-  const usage = x.usage
+  const usage = x.attemptUsage??x.usage
   const session = !!(
     r.hostSessionId &&
     mem &&
@@ -257,7 +279,7 @@ function contextTab(s, r, x, data) {
  ${checkReferences(ctx,r,session)}
  ${ctxPlan ? kv('남은 호스트 입력', size(Math.max(0, ctxPlan.limit - ctxPlan.bytes))) : ''}
  ${kv('세션', r.hostSessionId || x.sessionId || r.sessionId, true)}
- ${session ? kv('이어가기', r.input.nativeCodex?'Codex에 저장한 스레드 재개 · 이전 전송 내용 포함':'DayDream에서 허용된 자료로 새 턴 구성') : ''}
+ ${session ? kv('이어가기', mem.restriction?'이전 자료 재사용 제한':r.input.nativeCodex?'Codex에 저장한 스레드 재개 · 이전 전송 내용 포함':'DayDream에서 허용된 자료로 새 턴 구성') : ''}
  ${session && ctx.providerSessionId ? kv('CLI 실행 기록', ctx.providerSessionId, true) : ''}
  ${digest ? kv('이전 대화 ' + digest.refs.length + '건', size(digest.sourceBytes) + ' → ' + size(digest.bytes)) + fold('요약 출처와 용량', json(digest)) : ''}
  ${ctxPlan?.history?.omitted ? kv('입력 한도로 생략', ctxPlan.history.omitted + '건') : ''}
@@ -270,14 +292,16 @@ function contextTab(s, r, x, data) {
  ${fold('입력 파일', json(x.files || ctxPlan?.files || r.input.files), true)}
  ${!r.team ? fold('검사 전용', json(r.input.tests)) : ''}
  ${
-   session
+   session && mem.head!==r.id
+     ? '<h3>세션 기억</h3><p>기억 관리와 자료 제외는 최신 턴의 전달 범위를 기준으로 합니다.</p>'+button('open-context','최신 턴 열기','link','tiny',`data-id="${e(mem.head)}"`)
+     : session
      ? `<h3>세션 기억</h3>${r.input.nativeCodex?'<p>기억을 비우면 이 대화의 재개가 차단됩니다. 기존 Codex 기록은 남습니다.</p>':''}${mem.pins.map((p) => `<div class="card plain"><p>${e(p.text)}</p>${p.expired ? '만료됨' : p.expiresAt ? '만료 ' + stamp(p.expiresAt) : ''}${button('forget', '잊기', '', 'tiny', `data-id="${e(p.id)}"`)}</div>`).join('')}
  <div class="actions">${r.input.nativeCodex?'':button('pin', '규칙 고정', 'plus', 'tiny')+button('exclude', '자료 제외', '', 'tiny')}${button('reset', '기억 비우기', '', 'tiny')}</div>
  ${mem.excluded?.length ? kv('제외', mem.excluded.join(', ')) : ''}`
      : ''
  }
  ${!mem?.status || mem.status==='open' ? pointPanel(r,ctx) : ''}
- ${(!mem?.status||mem.status==='open') && r.checkpointId && r.hostSessionId && r.delivery !== 'unknown' && (r.patchHash || r.state === 'failed') ? button('fork', r.patchHash ? '체크포인트에서 분기' : '실패 직전 자료로 분기', 'branch', 'tiny') : ''}
+ ${(!mem?.status||mem.status==='open') && !mem?.restriction && !(mem?.sanitizedAt && r.turn<mem.sanitizedAt) && r.checkpointId && r.hostSessionId && r.delivery !== 'unknown' && (r.patchHash || r.state === 'failed') ? button('fork', r.patchHash ? '체크포인트에서 분기' : '실패 직전 자료로 분기', 'branch', 'tiny') : ''}
  ${fold('저장된 근거', json(ctx))}`
 }
 function skillEvidence(skill, delivery) {
@@ -326,7 +350,9 @@ function skillTab(s, r, x, data) {
 }
 function hookTab(s, r, x, data) {
   const h = data.hooks || {}
-  const events = (h.events || r.hookEvents || []).filter((y) => !y.nodeId || y.nodeId === s.role)
+  const one=roleAttempts(r,s.role).length<=1
+  const events = (h.events || r.hookEvents || []).filter((y) => !y.nodeId || (y.nodeId === s.role &&
+    (y.attemptId?y.attemptId===x.attemptId:one)))
   return `<div class="row"><h3>호스트 훅</h3>${button('refresh-detail', '지문 새로고침', 'refresh', 'tiny')}</div>${r.team&&h.trust?.key ? kv('팀 승인 지문',h.trust.key,true)+kv('동일 조건 자동 허용',h.trust.trusted?'허용':'꺼짐') : ''}
  ${(h.selected || [])
    .filter((y) => !y.nodeId || y.nodeId === s.role)
@@ -342,20 +368,110 @@ function hookTab(s, r, x, data) {
  ${h.warnings?.length ? fold('확인 필요', json(h.warnings)) : ''}
  ${button('scan', '현재 훅과 출처 확인', 'search', 'wide')}`
 }
+// Only show evidence bound to the selected attempt. A role name on its own
+// cannot identify a patch, candidate check, prompt or tool call after a retry.
+function linkedCandidates(r,x) {
+  return [...(r.team.rounds??[]),...r.team.candidates].filter(c=>c.authors?.some(a=>
+    a.id===x.id&&a.attemptId===x.attemptId&&a.patchHash===x.patchHash))
+}
+const unavailable=what=>'<p class="note">'+e(what)+' · 이 회차에 연결된 기록 미보관</p>'
+function compareAttempts(r,x,open=false){
+  const now=r.team.roles[x.id]
+  const time=a=>a.elapsedMs==null?undefined:(a.elapsedMs/1000).toFixed(1)+'초'
+  const paths=a=>a.files?.join(', ')
+  const resources=(a,k)=>a[k]?.join(', ')||'선택 없음'
+  const tokens=a=>a.attemptUsage??a.usage
+  const rows=[
+    ['상태',a=>a.verdict||a.state],['모델',providerName],['소요 시간',time],
+    ['전송',a=>a.attemptUsage?.sent],['입력 토큰',a=>tokens(a)?.input_tokens],['출력 토큰',a=>tokens(a)?.output_tokens],
+    ['작업본',a=>a.workspace],['입력 파일',paths],['스킬',a=>resources(a,'skills')],['훅',a=>resources(a,'hooks')],
+    ['입력 지문',a=>a.inputHash],['변경 지문',a=>a.patchHash||a.targetHash],['설정 지문',a=>a.resourceHash],
+  ]
+  const cells=rows.map(([name,get])=>{
+    const left=get(x),right=get(now)
+    const changed=left!=null&&right!=null&&left!==right
+    return '<tr><th scope="row">'+e(name)+(changed?'<small class="ask"> 변경</small>':'')+'</th><td>'+e(left??'—')+'</td><td>'+e(right??'—')+'</td></tr>'
+  }).join('')
+  return fold('현재 회차와 비교','<table class="attempt-comparison"><thead><tr><th>항목</th><th scope="col">이전 · '+compact(x.attemptId)+
+    '</th><th scope="col">현재 · '+compact(now.attemptId)+'</th></tr></thead><tbody>'+cells+'</tbody></table>'+
+    (now.patch?fold('현재 회차의 변경 · 읽기 전용',diff(now.patch)):'')+'<p class="note">— 표시는 미보관 또는 미보고 항목입니다.</p>',open)
+}
+export function historyFocus(s){
+  const run=s.run
+  const x=roleAttempts(run,s.role).find(a=>a.attemptId===s.historyAttempt)
+  return '<header class="bar focus-bar"><div class="inline"><span class="small-menu">'+ib('list','실행 목록','list')+'</span>'+
+    '<h1>이전 회차 · 읽기 전용</h1></div>'+ib('pane','상세 정보 열기 또는 닫기','panel')+'</header>'+
+    '<div class="scroll thread" data-scroll="history/'+e(run.id)+'/'+e(s.historyAttempt)+'"><div class="page">'+
+    '<div class="row wrap"><h2>'+e(roleName(s.role))+'</h2>'+button('present-attempt','현재 회차로 복귀','play','primary tiny')+'</div>'+
+    '<p>현재 실행은 계속됩니다. 입력과 승인은 현재 회차에서 진행하세요.</p>'+
+    '<div class="actions">'+button('studio',run.input.graph?'캔버스 · CLI 분할':'참여 CLI','terminal','tiny')+
+    tabLabels.map((name,i)=>button('tab',name,'',s.tab===i?'tiny chosen':'tiny','data-tab="'+i+'"')).join('')+'</div>'+
+    (x?kv('시도',x.attemptId,true)+kv('연결',providerName(x))+
+      (x.summary?'<p class="dd-context-text">'+e(x.summary)+'</p>':'')+compareAttempts(run,x,true):unavailable('회차'))+'</div></div>'
+}
+function historyTab(s,r,x,data){
+  const links=linkedCandidates(r,x)
+  const ctx=data.context??{}
+  const resources=ctx.team?.roles?.[x.id]?.resources
+  const proof=x.resourceHash&&resources?.fingerprint===x.resourceHash?resources:undefined
+  const matched=links.map(c=>kv('후보',c.id+' · '+c.attemptId,true)).join('')
+  if(s.tab===0){
+    const notes=(r.team.comments??[]).filter(n=>n.role===x.id&&n.attemptId===x.attemptId&&n.patchHash===x.patchHash)
+    const id=[r.id,x.id,'history',x.attemptId,x.patchHash].join('/')
+    return (x.patch?diff(x.patch,false,[],{id,path:s.diffFiles?.get(id)}):unavailable('담당 변경'))+
+      (notes.length?fold('이전 줄 메모 · '+notes.length,notes.map(n=>'<p>'+e(n.path)+' #'+e(n.line)+' · '+e(n.text)+'</p>').join('')):'')+
+      (x.findings?.length?fold('검토 의견',json(x.findings),true):'')+
+      (links.length?links.map(c=>fold('연결된 후보 · '+c.id,kv('후보 시도',c.attemptId,true)+kv('지문',c.patchHash,true)+
+        checkInfo(c.check)+(c.patch?fold('통합 변경',diff(c.patch)):''),true)).join(''):unavailable('후보와 검사'))
+  }
+  if(s.tab===1)return logsTab(s,r,x,data)
+  if(s.tab===2)return '<p class="note">실행 당시의 경로입니다. 정리된 사본은 남아 있지 않을 수 있습니다.</p>'+
+    pathInfo('원본',r.input.dir)+kv('기준',r.input.base+' · '+r.input.expectedHash,true)+
+    (pathInfo('역할 작업본',x.workspace)||unavailable('역할 작업본'))+
+    (pathInfo('제공자 폴더',x.cwd)||unavailable('제공자 폴더'))+
+    links.map(c=>pathInfo('후보 · '+c.id,c.workspace)).join('')+
+    fold('파일과 지정 범위',json({files:x.files,readPaths:x.readPaths,sendPaths:x.sendPaths,writePaths:x.writePaths}),true)
+  if(s.tab===3){
+    const localTurns=(ctx.localTurns??[]).filter(t=>t.role===x.id&&t.attempt===x.attemptId)
+    const toolReports=(ctx.toolReports??[]).filter(t=>(t.role===x.id&&t.roleAttempt===x.attemptId)||
+      links.some(c=>c.id===t.role&&c.attemptId===t.candidateAttempt))
+    const plan=(r.hostPlans??[]).find(p=>p.fingerprint===x.hostPlanHash)
+    const transfers=attemptRows(r,x,[],data.transfers).filter(t=>t.route)
+    return kv('수신자',providerName(x))+kv('입력 지문',x.inputHash,true)+kv('세션',x.sessionId,true)+
+      (plan?fold('이 회차의 기본 계획',json(plan)):'')+
+      (x.context?fold('공유된 맥락','<p class="dd-context-text">'+e(x.context)+'</p>'):'')+
+      (x.memories?.length?fold('연결한 기억',json(x.memories.map(m=>({id:m.id,source:m.source,expiresAt:m.expiresAt})))):'')+
+      (x.referenceDelivery?.attempt===x.attemptId?fold('참조 자료',json(x.referenceDelivery.sources)):'')+
+      fold('입력 파일',json(x.files),true)+
+      (transfers.length?fold('연결된 전달 내역',json(transfers),true):unavailable('전달 내역'))+matched+
+      (localTurns.length?localHistory({localTurns},x.id):'')+
+      (toolReports.length?checkReferences({toolReports},r,false):unavailable('상세 검사 기록'))
+  }
+  if(s.tab===4){
+    const delivery=x.sourceAttempt?'reused':['completed','question'].includes(x.state)?'completed':x.sessionId?'accepted':'unconfirmed'
+    return kv('선택 지문',x.resourceHash,true)+(x.skills?.length?x.skills.map(id=>{
+      const item=proof?.skills?.find(o=>o.id===id||o.name===id)
+      return '<article class="card"><b>'+e(id)+'</b>'+skillEvidence(item,delivery)+
+        (item?kv('지문',item.fingerprint,true):unavailable('스킬 버전'))+kv('호출','미확인')+'</article>'
+    }).join(''):empty('layers','선택한 스킬이 없습니다.'))
+  }
+  const events=(r.hookEvents??[]).filter(item=>item.nodeId===x.id&&item.attemptId===x.attemptId)
+  return kv('선택 지문',x.resourceHash,true)+kv('선택한 훅',x.hooks?.join(', ')||'없음')+
+    (proof?.hooks?.length?fold('당시 훅 정의와 지문',json(proof.hooks),true):x.hooks?.length?unavailable('훅 버전'):'')+
+    (events.length?fold('이 회차의 호출 순서와 결과',json(events),true):unavailable('훅 호출'))
+}
 export function inspector(s) {
-  const r = s.run,
+  const r = s.tab===1&&s.freeze&&s.frozenRun?.id===s.run.id?s.frozenRun:s.run,
     roles = tasks(r),
     key = s.role,
-    x = roles[key],
-    c = activeCandidate(s)
+    historical = s.historyAttempt,
+    x = historical?roleAttempts(r,key).find(a=>a.attemptId===historical):roles[key],
+    c = historical&&x?linkedCandidates(r,x).at(-1):activeCandidate({...s,run:r})
+  if (!x) return '<p class="note">선택한 회차를 찾을 수 없습니다.</p>'+button('live-role','현재 역할 보기','terminal','tiny')
   const data = s.detail
-  const patchId = ['staged','unstaged','all'].includes(s.diffMode)? (data.git?.mode===s.diffMode?data.git.patchHash:undefined):s.diffMode==='run'?r.patchHash:
-    s.diffMode === 'candidate'
-      ? c?.patchHash
-      : s.diffMode === 'final'
-        ? r.review?.finalHash
-        : (x.patchHash ?? x.targetHash ?? r.patchHash)
-  const id = s.diffMode === 'candidate' ? c?.attemptId : x.attemptId
+  const source = !historical&&s.tab===0 ? diffSource(s,r,x,data,c).picked : null
+  const patchId = source ? source[3] : x.patchHash ?? x.targetHash ?? (!r.team ? r.patchHash : undefined)
+  const id = source ? source[4] : x.attemptId
   const tabs = tabLabels
     .map(
       (t, n) =>
@@ -366,10 +482,11 @@ export function inspector(s) {
   return `<header class="bar"><div role="tablist" class="tabs" aria-label="실행 상세">${tabs}</div>${ib('hide-pane', '상세 닫기', 'close')}</header>
  <div class="pane-id">
  <div class="row"><select id="role" aria-label="담당자 선택">${Object.entries(roles)
-   .map(([k, v]) => opt(k, roleName(k) + ' · ' + providerName(v), key))
+   .map(([k, v]) => opt(k, roleName(k) + ' · ' + providerName(k===key?x:v), key))
    .join('')}</select>${badge(x.verdict || x.state)}</div>
- <div class="idline">실행 <code>${compact(r.id)}</code> · ${c ? e(roleName(c.id)) + ' · ' : ''}시도 <code>${compact(id)}</code> · 지문 <code>${compact(patchId || r.input.expectedHash)}</code></div></div>
- <div class="scroll pane-scroll" id="detail" role="tabpanel" aria-labelledby="tab-${s.tab}" data-scroll="${r.id}/${e(key)}/${s.tab}/${s.diffMode}" tabindex="0">
+ ${attemptPicker(s,r)}
+ <div class="idline">${historical?'<b class="ask">읽기 전용</b> · ':''}실행 <code>${compact(r.id)}</code> · ${c ? e(roleName(c.id)) + ' · ' : ''}시도 <code>${compact(id)||'—'}</code> · ${patchId?'지문':'기준'} <code>${compact(patchId || r.input.expectedHash)}</code></div></div>
+ <div class="scroll pane-scroll" id="detail" role="tabpanel" aria-labelledby="tab-${s.tab}" data-scroll="${r.id}/${e(key)}/${s.tab}/${s.diffMode}/${e(id)}" tabindex="0">
  ${data.loading ? '<p class="muted">불러오는 중…</p>' : ''}${data.error ? `<p class="bad">${e(data.error)}</p>` : ''}
- ${render(s, r, x, data, c)}</div>`
+ ${historical?compareAttempts(r,x)+historyTab(s,r,x,data):render(s, r, x, data, c)}</div>`
 }

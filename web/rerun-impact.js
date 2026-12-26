@@ -13,6 +13,7 @@ export function replayOrigin(run) {
   const trace=new Map((run.trace??[]).map(x=>[x.id,x.state]))
   return {id:run.id,version:run.stateVersion,state:run.state,graph:structuredClone(run.input.graph),
     reason:run.reason||run.check?.reason,phase:run.failurePhase,local:!!run.input.localInference||!!run.input.automation,
+    ruleVersion:run.team?.instructionHash?run.team.instructionVersion:undefined,
     roles:new Map(roles),trace}
 }
 const failed=state=>['failed','error','unknown','cancelled','review_blocked','blocked','changes_requested','unverified'].includes(state)
@@ -95,9 +96,10 @@ function modelChoices(graph,n,profiles,base) {
 }
 export function rerunInspector(graph,base,profiles=[]) {
   const agents=graph.nodes.filter(n=>n.kind==='Agent')
-  const options=agents.map(n=>pinned(graph,n.id)?[]:modelChoices(graph,n,profiles,base))
+  const options=agents.map(n=>base?.ruleVersion||pinned(graph,n.id)?[]:modelChoices(graph,n,profiles,base))
   const html=`<section class="card" data-replay-inspector>
     ${base?kv('이전 실행', [base.state,base.phase,base.reason].filter(Boolean).join(' · ')):''}
+    ${base?.ruleVersion?'<p class="ask">공통 지시 v'+e(base.ruleVersion)+'의 원래 수신 범위를 유지합니다. 역할별 후속 지시는 편집할 수 있습니다. 모델·권한·배선을 바꾸려면 공통 지시 재계획을 이용하세요.</p>':''}
     <div class="actions"><button type="button" data-replay-failed>실패·질문 노드 추가</button>
      <button type="button" data-replay-clear>선택 초기화</button></div>
     <p class="note">저장한 배선과 현재 초안을 비교합니다. 이전 질문의 공식 답변은 원래 실행에서 제출하세요. 이 화면은 새 지시와 담당을 정하는 초안입니다.</p>
@@ -110,7 +112,7 @@ export function rerunInspector(graph,base,profiles=[]) {
         return `<article class="card plain"><b>${e(title(n))} · ${e(n.id)} · ${e(rolesKO[c.role])}</b>
          ${kv('현재 배정',providerName(c))}
          ${c.instruction?fold('기존 지시','<pre>'+e(c.instruction)+'</pre>'):''}
-         <label>새 담당 모델<select data-reroute="${i}">${opt('','현재 배정 유지')}${options[i].map((row,j)=>opt(String(j),providerName(row))).join('')}</select></label>
+         <label>새 담당 모델<select data-reroute="${i}"${base?.ruleVersion?' disabled':''}>${opt('','현재 배정 유지')}${options[i].map((row,j)=>opt(String(j),providerName(row))).join('')}</select></label>
          <label>이번 초안에 추가할 지시<textarea data-replay-note="${i}" maxlength="2048" rows="2" placeholder="비밀 정보와 인증값은 제외하세요."></textarea></label></article>`
       }).join(''),false):''}
     <p class="note">조건 분기, 수신자, 새 권한과 자료 변경으로 실제 실행 범위가 달라질 수 있습니다. 실행 전 검토에서 서버가 제시한 계획이 최종 기준입니다.</p>

@@ -39,7 +39,7 @@
 }
 .ud-pace-head small, .ud-pace-foot, .ud-pace-foot small {
   color: var(--ud-muted);
-  font-size: 11px;
+  font-size: var(--dd-caption, 12px);
   line-height: 1.4;
   word-break: keep-all;
 }
@@ -78,7 +78,7 @@
 .ud-pace-svg svg[overflow="visible"] { overflow: visible; }
 .ud-pace-grid { pointer-events: none; }
 .ud-pace-grid line { stroke: var(--ud-line); }
-.ud-pace-grid text { fill: var(--ud-muted); font-size: 11px; }
+.ud-pace-grid text { fill: var(--ud-muted); font-size: var(--dd-caption, 12px); }
 .ud-pace-v { opacity: .58; }
 .ud-pace-grid [data-ud-hot] { fill: #e06060; fill-opacity: .055; }
 .ud-pace-grid [data-ud-pace-guide] {
@@ -99,7 +99,7 @@
 .ud-pace-end, .ud-pace-probe circle { stroke: var(--ud-card); stroke-width: 1.6; }
 .ud-pace-end, .ud-pace-badge { cursor: pointer; }
 .ud-pace-badge text {
-  font: 700 11px system-ui, sans-serif;
+  font: 700 var(--dd-caption, 12px) system-ui, sans-serif;
   fill: #101927;
 }
 .ud-pace-badge:focus-visible rect, .ud-pace-badge[aria-pressed="true"] rect {
@@ -131,7 +131,7 @@
   box-shadow: 0 4px 16px #0003;
 }
 .ud-pace-tip strong, .ud-pace-tip span { display: block; overflow-wrap: anywhere; }
-.ud-pace-tip span { color: var(--ud-muted); font-size: 11px; }
+.ud-pace-tip span { color: var(--ud-muted); font-size: var(--dd-caption, 12px); }
 .ud-pace-empty {
   inset: 50% auto auto 50%;
   transform: translate(-50%,-50%);
@@ -143,5 +143,5 @@
 @container (max-width: 355px) {
   .ud-pace-foot { gap: 3px; flex-direction: column; }
   .ud-pace-field { margin: 17px 4px 32px 27px; }
-  .ud-pace-head small, .ud-pace-foot small { font-size: 10px; }
+  .ud-pace-head small, .ud-pace-foot small { font-size: var(--dd-caption, 12px); }
 }

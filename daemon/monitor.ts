@@ -6,11 +6,12 @@ const key = (s: string) => s.normalize('NFC').toLowerCase()
 
 // A watch is an early warning, never an authorization to write. Only the
 // subsequent identity and byte comparison can validate a final review.
-export function monitor(root: string, paths: string[]) {
+export function monitor(root: string, paths: string[], onFileSignal?: () => void) {
   let changed = false
   const watchers: FSWatcher[] = []
   const flag = () => {
     changed = true
+    onFileSignal?.()
   }
   function listen(dir: string, recursive: boolean, match: (event: string, name: string) => boolean) {
     const watcher = watch(dir, { persistent: false, recursive }, (event, name) => {
@@ -58,6 +59,9 @@ export function monitor(root: string, paths: string[]) {
       )
     }
     for (let dir = root; ; dir = dirname(dir)) {
+      // A post-Apply listener observes only the approved destinations.
+      // Git ref changes matter to the full pre-Apply review, not this notice.
+      if (onFileSignal) break
       const git = join(dir, '.git')
       const meta = lstatSync(git, { throwIfNoEntry: false })
       if (meta) {

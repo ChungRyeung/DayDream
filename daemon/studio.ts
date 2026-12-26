@@ -43,6 +43,7 @@ const send = handle.extend({ sequence: z.number().int().positive(), data: z.stri
 const resize = handle.extend(dims)
 const read = base.extend({
   cursors: z.array(z.strictObject({ id, after: z.number().int().nonnegative() })).max(4),
+  partial: z.literal(true).optional(),
 })
 type Entry = {
   conversation?:z.infer<typeof start>['conversation']
@@ -50,6 +51,8 @@ type Entry = {
   workflowContinuity?:string
   ticket?:string
   parked?:{lease:string;expires:number}
+  leaseRevision?: number
+  lastInputDigest?: string
   id: string
   owner: string
   role: Role
@@ -110,14 +113,26 @@ function describe(s: Entry) {
   }
 }
 function frame(s: Entry, after: number) {
-  const skipped = after < (s.blocks[0]?.seq ?? 1) - 1
-  const blocks = s.blocks.filter((x) => x.seq > after).slice(0, 256)
+  const first = s.blocks[0]?.seq ?? 1
+  const skipped = after < first - 1
+  // The retained blocks have contiguous sequence numbers. Avoid scanning a
+  // full ring on each idle read, and cap a busy pane's contribution per poll.
+  const blocks: Entry['blocks'] = []
+  let bytes = 0
+  for (let i = Math.max(0, after + 1 - first); i < s.blocks.length && blocks.length < 256; i++) {
+    const block = s.blocks[i]
+    if (bytes + block.value.length > 128 * 1024) break
+    blocks.push(block)
+    bytes += block.value.length
+  }
+  const cursor = blocks.at(-1)?.seq ?? after
   return {
     ...describe(s),
     after,
     skipped,
-    cursor: blocks.at(-1)?.seq ?? after,
-    data: Buffer.concat(blocks.map((b) => b.value)).toString('base64'),
+    cursor,
+    more: cursor < s.seq,
+    data: bytes ? Buffer.concat(blocks.map((b) => b.value), bytes).toString('base64') : '',
   }
 }
 export async function terminalSpec(role: Role, connection?: Connection) {
@@ -275,6 +290,15 @@ export function registerStudio(
     s.last = Date.now()
     return s
   }
+  // Requests can still be awaiting provider checks when the operator parks the
+  // console. A reattach may reuse the same tab and id, so owner equality alone
+  // is insufficient for requests begun before that transfer.
+  function ownsLease(s: Entry, revision: number | undefined) {
+    return s.leaseRevision === revision && !s.parked && pool.get(s.id) === s
+  }
+  function checkLease(s: Entry, revision: number | undefined) {
+    if (!ownsLease(s,revision)) throw new Problem(404, 'TERMINAL_GONE')
+  }
   function stop(s: Entry) {
     s.stop.abort()
     s.pty?.close()
@@ -382,6 +406,13 @@ export function registerStudio(
       s.pty = undefined
       s.connection?.release()
       wake(s)
+      // Exited parked consoles cannot be reattached or explicitly closed. Do
+      // not keep a dead process' output and pool slot for the lease lifetime.
+      if (s.parked) {
+        pool.delete(s.id)
+        s.blocks.length=0
+        s.bytes=0
+      }
       if (cwd) await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
     }
   }
@@ -474,6 +505,7 @@ export function registerStudio(
       s.connection.preview()
     }
     const lease=randomUUID(),expires=Date.now()+(s.target?5:30)*60_000
+    s.leaseRevision=(s.leaseRevision??0)+1
     s.owner=randomUUID()
     s.parked={lease,expires}
     mark(s,'parked')
@@ -500,7 +532,7 @@ export function registerStudio(
     s.owner=b.owner
     mark(s,'reattached')
     s.last=Date.now()
-    return describe(s)
+    return {...describe(s),replayThrough:s.seq}
   })
   app.post('/api/studio/reconnect',async req=>{
     pc(req)
@@ -509,6 +541,10 @@ export function registerStudio(
     if(!s?.parked||s.target||s.parked.expires<=Date.now()||s.stop.signal.aborted||s.state!=='running')
       throw new Problem(409,'TERMINAL_GONE')
     if([...pool.values()].some(t=>!t.target&&t.owner===b.owner&&t.role===b.role))throw new Problem(409,'TTY_IN_USE')
+    if(!s.pty)throw new Problem(409,'TERMINAL_GONE')
+    s.pty.resize(b.cols,b.rows)
+    s.cols=b.cols
+    s.rows=b.rows
     s.parked=undefined
     s.owner=b.owner
     s.last=Date.now()
@@ -604,8 +640,11 @@ export function registerStudio(
     pc(req)
     const s = get(handle.parse(req.body)),
       c = linked(s)
+    const revision=s.leaseRevision
     await backend.spec(s.role, c)
+    checkLease(s,revision)
     await c.place((text) => {
+      checkLease(s,revision)
       linked(s)
       // Single-line type-in only. Never inject Return or answer a trust prompt.
       const bytes = Buffer.from(text, 'utf8')
@@ -627,7 +666,9 @@ export function registerStudio(
       s = get(b),
       c = linked(s)
     if (!s.submitted) throw new Problem(409, 'TTY_TASK_REQUIRED')
+    const revision=s.leaseRevision
     await backend.spec(s.role, c)
+    checkLease(s,revision)
     linked(s).adopt(b.text)
     mark(s,'adopted')
     return { ok: true }
@@ -635,8 +676,18 @@ export function registerStudio(
   app.post('/api/studio/read', async (req) => {
     pc(req)
     const b = read.parse(req.body)
-    const queries = b.cursors.map(({ id, after }) => ({ s: get({ id, owner: b.owner }), after }))
-    if (queries.length && queries.every(({ s, after }) => live(s) && s.seq === after)) {
+    // A long poll frequently overlaps a park or close. New clients accept
+    // a per-cursor tombstone containing only their own request identifiers.
+    const expired:{id:string;after:number;expired:true}[]=[]
+    const queries = b.cursors.flatMap(({ id, after }) => {
+      if(b.partial && pool.get(id)?.owner!==b.owner){
+        expired.push({id,after,expired:true})
+        return []
+      }
+      const s=get({ id, owner: b.owner })
+      return [{ s, after, revision:s.leaseRevision }]
+    })
+    if (!expired.length && queries.length && queries.every(({ s, after }) => live(s) && s.seq === after)) {
       if (queries.some(({ s }) => s.notify.size >= 3)) throw new Problem(429, 'TERMINAL_BUSY')
       await new Promise<void>((resolve) => {
         const finish = () => {
@@ -648,28 +699,37 @@ export function registerStudio(
         for (const { s } of queries) s.notify.add(finish)
       })
     }
-    return queries.map(({ s, after }) => {
+    return [...expired,...queries.map(({ s, after, revision }) => {
+      if (b.partial && !ownsLease(s,revision)) return {id:s.id,after,expired:true}
+      checkLease(s,revision)
       const result=frame(s,after)
       if(result.skipped)mark(s,'gap')
       return result
-    })
+    })]
   })
   app.post('/api/studio/input', async (req) => {
     pc(req)
     const b = send.parse(req.body),
       s = get(b)
     if (!s.pty || s.state !== 'running' || s.stop.signal.aborted) throw new Problem(409, 'TERMINAL_CLOSED')
-    if (b.sequence === s.input) return { sequence: s.input }
+    const revision=s.leaseRevision
+    if (b.sequence === s.input) {
+      if (hashBody(b.data)!==s.lastInputDigest) throw new Problem(409,'TERMINAL_STALE')
+      return { sequence: s.input }
+    }
     if (b.sequence !== s.input + 1) throw new Problem(409, 'TERMINAL_STALE')
     const write=()=>{
+      checkLease(s,revision)
       if (!s.pty || s.state !== 'running' || s.stop.signal.aborted || get(b)!==s || b.sequence!==s.input+1)
         throw new Problem(409,'TERMINAL_STALE')
       s.pty.write(Buffer.from(b.data, 'utf8'))
       s.input=b.sequence
+      s.lastInputDigest=hashBody(b.data)
     }
     if (s.placed && !s.submitted && b.data === '\r') {
       const c=linked(s)
       await backend.spec(s.role,c)
+      checkLease(s,revision)
       if(!c.submit)throw new Problem(409,'TTY_TASK_REQUIRED')
       await c.submit(()=>{linked(s);write()})
       s.submitted = true

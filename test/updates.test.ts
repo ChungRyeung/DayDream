@@ -1,9 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { dirname, join, sep } from 'node:path'
 import { latestVersion, registerUpdates, updateStatus } from '../daemon/updates.ts'
+import { withLocalInference } from '../daemon/provider-policy.ts'
 
 const release = {
   tag_name: 'v0.24.1',
@@ -62,6 +65,10 @@ test('update endpoint requires foreground consent, no local-only requests, and r
     assert.equal((await app.inject({ url, method: 'POST', payload })).statusCode, 403)
     for (const bad of [{}, { ...payload, localOnly: true }, { ...payload, provider: 'x' }])
       assert.equal((await app.inject({ url, method: 'POST', headers, payload: bad })).statusCode, 400)
+    const local = await withLocalInference(
+      async () => await app.inject({ url, method: 'POST', headers, payload }),
+    )
+    assert.equal(local.statusCode, 403)
     assert.equal(calls, 0)
     assert.equal((await app.inject({ url, method: 'POST', headers, payload })).json().cached, false)
     assert.equal((await app.inject({ url, method: 'POST', headers, payload })).json().cached, true)
@@ -80,6 +87,12 @@ test('installer requires an explicit decision, scopes removal and supports Windo
   assert.match(source, /File\]::Copy\(.+,\$false\)/)
   assert.match(source, /SendToRecycleBin/)
   assert.match(source, /-cne 'REMOVE'/)
+  const consent = source.indexOf("-cne 'REMOVE'")
+  const deletion = source.indexOf('::DeleteDirectory(')
+  for (const guard of ['Test-DayDreamUnchanged $install $description', 'Test-DayDreamStopped']) {
+    assert.ok(source.slice(source.indexOf('if ($Uninstall) {'), consent).includes(guard))
+    assert.ok(source.slice(consent, deletion).includes(guard))
+  }
   assert.doesNotMatch(source, /Remove-Item.*-Recurse/i)
   if (process.platform === 'win32') {
     const parsed = spawnSync(
@@ -95,3 +108,88 @@ test('installer requires an explicit decision, scopes removal and supports Windo
     assert.equal(parsed.status, 0)
   }
 })
+
+test(
+  'Windows uninstall guard detects changed code, extra folders and profiles without invoking setup or removal',
+  {
+    skip: process.platform !== 'win32',
+  },
+  (t) => {
+    const fixture = mkdtempSync(join(tmpdir(), 'daydream-inventory-'))
+    t.after(() => rmSync(fixture, { recursive: true, force: true }))
+    const manifest = JSON.parse(readFileSync(new URL('../tools/release-files.json', import.meta.url), 'utf8'))
+    for (const name of manifest) {
+      const path = join(fixture, name)
+      assert.ok(path.startsWith(fixture + sep))
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, 'fixture', { flag: 'wx' })
+    }
+    writeFileSync(join(fixture, 'tools', 'release-files.json'), JSON.stringify(manifest))
+    writeFileSync(join(fixture, 'tools', '한글 file.txt'), 'before')
+    // Load only named function definitions from the installer. No main block,
+    // shell shortcuts, real profile, installer or recycle bin is invoked.
+    const script = String.raw`
+    $ErrorActionPreference='Stop'
+    $errors=$null
+    $tokens=$null
+    $root=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path tools/installer.ps1).Path,[ref]$tokens,[ref]$errors)
+    if ($errors.Count) { throw 'Parse failure' }
+    foreach ($statement in $root.EndBlock.Statements) {
+        if ($statement -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $statement.Name -in @('Read-DayDreamJson','Test-DayDreamDirectory','Get-DayDreamInventory','Save-DayDreamInventory','Test-DayDreamUnchanged')) {
+            . ([scriptblock]::Create($statement.Extent.Text))
+        }
+    }
+    function Assert-DayDreamRefusal([string]$reason) {
+        try { Test-DayDreamUnchanged $base 'fixture' }
+        catch { if ($_.Exception.Message.Contains($reason)) { return }; throw }
+        throw 'Unrecorded content accepted'
+    }
+    $base=$env:DAYDREAM_TEST_INVENTORY
+    $setup=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path tools/setup.ps1).Path,[ref]$tokens,[ref]$errors)
+    if ($errors.Count) { throw 'Setup parse failure' }
+    foreach ($statement in $setup.EndBlock.Statements) {
+        if ($statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $statement.Name -eq 'Test-DayDreamRuntimeFiles') {
+            . ([scriptblock]::Create($statement.Extent.Text))
+        }
+    }
+    Test-DayDreamRuntimeFiles $base
+    $list=Join-Path $base 'tools/release-files.json'
+    $paths=Read-DayDreamJson $list
+    [IO.File]::WriteAllText($list,(ConvertTo-Json -InputObject ($paths+@('web/missing-runtime.js'))))
+    try { Test-DayDreamRuntimeFiles $base; throw 'Accepted a package with missing runtime modules' }
+    catch { if (-not $_.Exception.Message.Contains('missing-runtime.js')) { throw } }
+    [IO.File]::WriteAllText($list,(ConvertTo-Json -InputObject $paths))
+    $original=Get-DayDreamInventory $base
+    [IO.Directory]::CreateDirectory((Join-Path $base 'node_modules')) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $base 'tools/ac-jobwrap-bin')) | Out-Null
+    $file=Join-Path $base 'node_modules/example.js'
+    [IO.File]::WriteAllText($file,'example')
+    Save-DayDreamInventory $base 'fixture' $original
+    Test-DayDreamUnchanged $base 'fixture'
+    [IO.File]::WriteAllText((Join-Path $base 'tools/ac-jobwrap-bin/local-12345678-1234-1234-1234-123456789abc.exe'),'helper fixture')
+    Test-DayDreamUnchanged $base 'fixture'
+    [IO.File]::WriteAllText($file,'changed')
+    Assert-DayDreamRefusal 'node_modules/example.js'
+    [IO.File]::WriteAllText($file,'example')
+    $file=(Get-ChildItem -LiteralPath (Join-Path $base 'tools') -Filter '* file.txt').FullName
+    [IO.File]::WriteAllText($file,'after!')
+    Assert-DayDreamRefusal 'file.txt'
+    [IO.File]::WriteAllText($file,'before')
+    [IO.Directory]::CreateDirectory((Join-Path $base 'my project')) | Out-Null
+    Assert-DayDreamRefusal 'my project'
+    [IO.File]::WriteAllText((Join-Path $base 'my project/.ac-owner'),'fixture')
+    Assert-DayDreamRefusal 'User data detected'
+  `
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      cwd: new URL('../', import.meta.url),
+      windowsHide: true,
+      timeout: 30000,
+      encoding: 'utf8',
+      env: { ...process.env, DAYDREAM_TEST_INVENTORY: fixture },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(readFileSync(join(fixture, 'my project', '.ac-owner'), 'utf8'), 'fixture')
+    assert.ok(!readFileSync(join(fixture, '.daydream-installed'), 'utf8').includes('daydream-inventory-'))
+  },
+)

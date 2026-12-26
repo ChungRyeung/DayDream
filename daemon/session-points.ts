@@ -125,8 +125,7 @@ function checkSource(sessions:Sessions,run:Run) {
   sessions.assertOpen(run.hostSessionId!)
   const c=sessions.context(run)
   requirePoint(hashBody(c)===run.contextHash,'RESOURCE_CHANGED')
-  sessions.checkLineage(c.lineage)
-  checkPoints(sessions.store,c.sourcePoints)
+  sessions.checkSources(run.input.dir,run.hostSessionId,c)
 }
 export function listPoints(sessions:Sessions, run:Run) {
   if(!run.hostSessionId || requiresLocalInference(run.input)) return
@@ -151,7 +150,8 @@ export function listPoints(sessions:Sessions, run:Run) {
       ].filter(Boolean):[],
     }
   })
-  return { allowed,items, files:run.patchHash?handoffPaths(run.input):sessions.context(run).files.map(f=>f.path) }
+  const files=run.patchHash?handoffPaths(run.input):sessions.context(run).files.map(f=>f.path)
+  return { allowed:allowed && files.length>0 && (!complex(run.input) || files.length<=32),items,files }
 }
 export function changePoint(sessions:Sessions,run:Run,body:z.infer<typeof pointInput>){
   const session=run.hostSessionId
@@ -163,6 +163,7 @@ export function changePoint(sessions:Sessions,run:Run,body:z.infer<typeof pointI
   if(body.action==='forget') {
     requirePoint(rows.some(p=>p.id===body.pointId))
     store.save(pointNamespace,session,rows.filter(p=>p.id!==body.pointId))
+    sessions.stopDependentTurns(session,body.pointId)
     return {id:run.id}
   }
   checkSource(sessions,run)

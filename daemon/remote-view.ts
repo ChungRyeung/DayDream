@@ -1,6 +1,7 @@
-import { isPaid } from '../shared/contracts.ts'
+import { isPaid,toolAccess } from '../shared/contracts.ts'
 import { basename } from 'node:path'
-import { looksSecret, view, roleId, type Check, type Run } from '../shared/contracts.ts'
+import { looksSecret, view, roleId, type Candidate, type Check, type Run } from '../shared/contracts.ts'
+import { previewSelection } from './candidate-selection.ts'
 import { hashBody, sha } from '../shared/local.ts'
 import { policy, readPrepared, sensitivePath } from './review.ts'
 import { hasOfflineRunner } from './checks.ts'
@@ -69,6 +70,7 @@ function localTeam(r: Run, replacing?: string) {
 }
 export function retryable(r: Run, id: string) {
   const t = r.team?.roles[id]
+  if(r.team?.instructionHash||Object.values(r.team?.roles??{}).some(x=>x.localSteps))return false
   if (!t || (t.questionId && !(Date.parse(t.questionExpiresAt ?? '') > Date.now()))) return false
   if (r.input.graph) return !!t.identity && t.reason !== 'BRANCH_NOT_SELECTED' && localTeam(r)
   return roleId.safeParse(id).success && localTeam(r, id)
@@ -99,8 +101,9 @@ export function controls(scope: RemoteScope, r: Run) {
   if (r.state === 'waiting_hook_approval') pcOnly.push('저장소 훅은 PC에서 확인하세요.')
   if (r.state === 'waiting_handoff' || r.state === 'paused')
     pcOnly.push('직접 조작과 재개는 PC에서 처리하세요.')
-  if (r.state === 'waiting_tool_approval' && r.tool?.sensitive)
-    pcOnly.push('테스트 또는 실행 설정 변경은 PC에서 확인하세요.')
+  const access=toolAccess(r,'mobile')
+  if(access.reason==='paid_pc')pcOnly.push('유료 API 전송 본문과 비용은 PC에서 확인하고 승인하세요.')
+  if(access.reason==='sensitive_pc')pcOnly.push(r.tool?.stage==='review'?'최종본 전달 범위와 수신자는 PC에서 승인하세요.':'테스트 또는 실행 설정 변경은 PC에서 확인하세요.')
   if (r.state === 'waiting_tool_approval' && r.tool && Date.parse(r.tool.expiresAt) <= Date.now())
     actions.delete('decide')
   if (
@@ -135,6 +138,10 @@ export function controls(scope: RemoteScope, r: Run) {
     else if (Object.values(r.team?.roles ?? {}).some((t) => t.questionId))
       pcOnly.push('이 실행과 같은 워크플로우 버전을 PC에서 게시해야 답변을 보낼 수 있습니다.')
   }
+  if (r.team?.instructionHash && actions.delete('retry')) pcOnly.push('공통 지시와 수신자를 PC에서 다시 검토하세요.')
+  if (r.team?.instructionHash) actions.delete('comment')
+  if(Object.values(r.team?.roles??{}).some(t=>t.localSteps)&&actions.delete('retry'))
+    pcOnly.push('추가 도구 호출과 중간 검사가 포함된 역할은 PC에서 재실행하세요.')
   if (r.collected || r.receiptId) for (const a of ['prepare', 'retry', 'comment', 'answer']) actions.delete(a)
   const restrict = (action: string, condition: boolean) => {
     if (condition && actions.delete(action)) {
@@ -190,7 +197,12 @@ function waitingForHuman(r: Run) {
 import {quietReport} from './bot-state.ts'
 // Only expose counts attached to this shared run. Never query the account,
 // terminal, global usage ledger or prior runs, even when an attempt is reused.
-function roleTokens(role: { usage?: unknown; provider?: string; sourceAttempt?: string }) {
+function roleTokens(role: { usage?: unknown; provider?: string; sourceAttempt?: string;attemptUsage?:import('../shared/contracts.ts').UsageTotal }) {
+  const total=role.attemptUsage
+  if(total&&!role.sourceAttempt){
+    if(total.input_tokens==null||total.output_tokens==null)return
+    return total.input_tokens+total.output_tokens
+  }
   if (role.sourceAttempt || !role.usage || typeof role.usage !== 'object') return
   const u = role.usage as Record<string, unknown>
   const counts = [u.input_tokens, u.output_tokens]
@@ -354,6 +366,31 @@ export async function observation(scope: RemoteScope, id: string) {
     actual: rows,
   }
 }
+function mobileCandidate(scope: RemoteScope, r: Run, c: Candidate, canPrepare: boolean) {
+  const patch = diff(c.patch) ?? ''
+  let groups = c.groups
+  let selectable = false
+  if (canPrepare && patch && c.state === 'passed' && (!r.team?.winner || r.team.winner === c.id)) {
+    try {
+      const preview = previewSelection(scope.store, r, {
+        candidate: c.id, stateVersion: r.stateVersion, full: false, allGroups: true,
+      })
+      groups = preview.groups
+      selectable = preview.selectionAllowed
+    } catch {
+      // An unavailable candidate must not make the whole run unreadable.
+    }
+  }
+  const selected = r.team?.selected === c.id ? r.team.selectedGroups : undefined
+  return {
+    id: c.id, state: c.state, patch, selectable,
+    check: check(c.check), reason: text(c.reason),
+    groups: groups.map(({ id, paths, required, requires }) => ({
+      id, paths, required, selected: selected?.includes(id) ?? true,
+      requires: requires?.map(edge => edge.id),
+    })),
+  }
+}
 export async function detail(scope: RemoteScope, device: string, r: Run) {
   const { store } = scope
   const base = summary(scope, device, scope.access().epoch, r)
@@ -398,14 +435,7 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
       patchHash: t.patchHash,
     })),
     profiles: profiles(r),
-    candidates: (r.team?.candidates ?? []).map((c) => ({
-      id: c.id,
-      state: c.state,
-      patch: diff(c.patch) ?? '',
-      check: check(c.check),
-      groups: c.groups.map(({ id, paths, required, requires }) => ({ id, paths, required, requires })),
-      reason: text(c.reason),
-    })),
+    candidates: (r.team?.candidates ?? []).map(c => mobileCandidate(scope,r,c,base.allowedActions.includes('prepare'))),
     reviews: (r.team?.reviews ?? []).map((t) => ({
       roleId: t.roleId,
       summary: label(t.summary),
@@ -425,13 +455,17 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
     tool: tool
       ? {
           stage: tool.stage,
+          permission:text(tool.permission),
+          recipients:tool.recipients?.map(t=>({role:label(t.role),provider:t.provider,model:text(t.model),
+            attemptId:t.attemptId,scope:label(t.scope),target:text(t.target)})),
+          argsHash:tool.argsHash,policyVersion:tool.policyVersion,
           command:
             tool.stage !== 'review' && r.input.tests.some((p) => testRunner(p) !== 'node')
               ? ['외부 검사기 · PC에서 확인']
               : tool.command.map((c) => (c === process.execPath ? 'node' : label(c))),
           fingerprint: tool.fingerprint,
           expiresAt: tool.expiresAt,
-          sensitive: !!tool.sensitive || !!(patch && !diff(patch)),
+          sensitive: !toolAccess(r,'mobile').allow || !!(patch && !diff(patch)),
         }
       : undefined,
     rejection:

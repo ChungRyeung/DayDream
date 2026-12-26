@@ -1,6 +1,7 @@
 import {conversationPicker} from './cli-history.js'
 import { e, icon, label, providers, errorText, stamp } from './ui.js'
 import { flowModel } from './orchestration.js'
+import { attemptRows, roleAttempts } from './attempts.js'
 import { createLiveLayout, floatingHandle, layoutTools } from './live-layout.js'
 import { proposalPreview, visibleProposal } from './live-proposal.js'
 const supported = (provider) => ['codex', 'claude', 'ollama'].includes(provider)
@@ -75,8 +76,10 @@ export function participationModel(run, live) {
           !console.pendingNative?.includes(role.id) &&
           !turn
         ),
-        events: (live?.events || []).filter((x) => x.role === role.id && (!x.attempt||x.attempt===agent.attemptId)).slice(-6),
-        recent: console?.recent?.[role.id],
+        events: (live?.events || []).filter((x) => x.role === role.id &&
+          ((x.roleAttempt??x.attempt)===agent.attemptId||(!(x.roleAttempt??x.attempt)&&roleAttempts(run,role.id).length===1))).slice(-6),
+        recent: console?.recent?.[role.id]?.filter(line=>line.attempt===agent.attemptId||
+          !line.attempt&&roleAttempts(run,role.id).length===1),
       }
     })
 }
@@ -103,6 +106,35 @@ export function activity(model) {
   return out
 }
 
+// Finish already queued keystrokes before giving up the lease and disallow
+// new ones until the handoff succeeds or the original console is restored.
+export async function parkConsole(slot, request, save, close) {
+  if (!slot?.id || slot.state!=='running' || slot.parking) throw Error('TERMINAL_CLOSED')
+  const {id, epoch, term}=slot
+  const current=()=>slot.epoch===epoch && slot.id===id
+  slot.parking=true
+  if(term)term.options.disableStdin=true
+  try {
+    await slot.tail
+    if(!current()||slot.state!=='running')throw Error('TERMINAL_CLOSED')
+    const receipt=await request(id)
+    if(!current())return false
+    try {save(receipt)} finally {
+      // Park already transferred ownership. A stale close request would now
+      // target the previous owner and must not invalidate the new session.
+      slot.id=null
+      slot.parking=false
+      await close(slot)
+    }
+    return true
+  } finally {
+    if(current()){
+      slot.parking=false
+      if(term)term.options.disableStdin=slot.state!=='running'||slot.blocked||!!slot.readLost
+    }
+  }
+}
+
 export function createParticipants({
   root,
   owner,
@@ -114,6 +146,8 @@ export function createParticipants({
   toast,
   scheduleFit,
   pick,
+  viewed,
+  viewAttempt,
   canvas,
 }) {
   let current,
@@ -146,10 +180,10 @@ export function createParticipants({
   }
   textarea.addEventListener('input',preview)
   function refresh(slot) {
-    if (parked.has(slot.target.call) && ['failed', 'exited'].includes(slot.state)) {
+    if (parked.has(slot.target.call) && ['failed', 'exited', 'idle'].includes(slot.state)) {
       parked.delete(slot.target.call)
       linked.delete(slot.target.call)
-      void close(slot)
+      if(slot.state!=='idle')void close(slot)
       return
     }
     const card = cards.get(slot.role)
@@ -170,6 +204,25 @@ export function createParticipants({
     const { node, model } = card
     const { turn, role, queued, armed } = model
     const slot = linked.get(turn?.call)
+    const history=viewed?.(current.id,role.id)
+    const attempts=roleAttempts(current,role.id)
+    const selector=node.querySelector('.part-attempt')
+    selector.hidden=!history&&attempts.length<2
+    const options=attempts.map((a,index)=>{
+      const now=index===attempts.length-1
+      return '<option value="'+(now?'':e(a.attemptId))+'">#'+(index+1)+' '+(now?'현재':'이전')+'</option>'
+    }).join('')
+    if(selector.dataset.options!==options){
+      selector.innerHTML=options
+      selector.dataset.options=options
+    }
+    selector.value=history?.actor?.attemptId===model.agent.attemptId?'':history?.actor?.attemptId||''
+    card.readOnly=!!history
+    if(slot&&!!slot.historyView!==!!history){
+      slot.historyView=!!history
+      if(slot.term)slot.term.options.disableStdin=!!history||slot.state!=='running'||!!slot.blocked||!!slot.readLost||!!slot.parking
+      if(!history)scheduleFit(slot)
+    }
     const running = slot?.state === 'running',
       mount = slot?.term && (running || slot.state === 'starting')
     const pending = slot?.state === 'starting' || slot?.state === 'closing'
@@ -179,6 +232,40 @@ export function createParticipants({
     node.querySelector('header').title=role.id+' · 시도 '+node.dataset.attempt+(turn?' · 호출 '+turn.call:'')
     const head = node.querySelector('.part-heading')
     const meter=node.querySelector('.part-meter')
+    if(meter)meter.hidden=!!history
+    if(history){
+      const actor=history.actor
+      const title=history.frozen?'표시 정지':'이전 회차'
+      const info=actor?[providers[actor.provider]||actor.provider,actor.actualModel||actor.model].filter(Boolean).join(' · '):''
+      const heading='<b>'+e(role.name)+'</b><span>'+e(info)+'</span><small>'+title+'</small>'
+      head.innerHTML=heading
+      head.dataset.value=heading
+      node.dataset.status='history'
+      node.dataset.attempt=actor?.attemptId||''
+      node.dataset.call=''
+      node.querySelector('header').title=title+' · '+node.dataset.attempt
+      node.setAttribute('aria-label',role.name+' · '+title+' · 읽기 전용')
+      node.querySelector('.st-tty').hidden=true
+      const log=node.querySelector('.part-log')
+      log.hidden=false
+      const rows=actor?attemptRows(history.run,actor,history.events,history.transfers??(history.frozen?[]:snapshot?.events)):[]
+      const output='<p>'+e(actor?.summary||actor?.reason||actor?.state||'회차 기록 없음')+'</p>'+
+        rows.map(row=>'<div><time>'+stamp(row.at)+' · '+e(row.kind)+'</time>'+
+          e([row.route,row.text,row.files?.join(' · ')].filter(Boolean).join(' · '))+'</div>').join('')
+      if(card.content!==output){
+        log.innerHTML=output
+        card.content=output
+        log.scrollTop=0
+      }
+      node.querySelector('.part-detail').textContent='읽기 전용 · 현재 호출은 계속됩니다.'
+      const controls=button('present','현재 회차로 복귀','play',true)
+      if(card.actions!==controls){
+        node.querySelector('.part-actions').innerHTML=controls
+        card.actions=controls
+      }
+      if(dialog.open&&dialogTarget?.role===role.id)dialog.close()
+      return
+    }
     if(meter){
       const reading=usageBadge(current,role.id,snapshot)
       if(meter.dataset.value!==reading){
@@ -187,6 +274,8 @@ export function createParticipants({
       }
     }
     const state = headerState(model, slot)
+    const accessibleName = [role.name,role.id,providers[role.provider] || role.provider,state].join(' · ')
+    if (node.getAttribute('aria-label') !== accessibleName) node.setAttribute('aria-label',accessibleName)
     const heading = `<b>${e(role.name)}</b><span>${e(providers[role.provider] || role.provider)} ${e(turn?.model || role.model || '')}</span><small>${state}</small>`
     if (head.dataset.value !== heading) {
       head.innerHTML = heading
@@ -196,7 +285,11 @@ export function createParticipants({
     log.hidden = !!mount
     node.querySelector('.st-tty').hidden = !mount
     const detail = node.querySelector('.part-detail')
-    detail.textContent = slot?.reason
+    detail.textContent = slot?.readLost
+      ? '출력 연결 복구 중 · 입력 대기'
+      : slot?.gap && running && slot.submitted
+      ? '출력 일부가 누락됐습니다. 응답 전체를 직접 선택하거나 붙여 넣으세요.'
+      : slot?.reason
       ? explain(slot.reason)
       : turn?.changing
         ? '기존 호출을 정리하고 있습니다.'
@@ -204,7 +297,7 @@ export function createParticipants({
           ? 'PID ' +
             slot.pid +
             ' · ' +
-            (slot.submitted
+            (slot.replayThrough ? '터미널 화면을 복원하고 있습니다.' : slot.submitted
               ? turn.review ? '검토 의견을 선택하세요.' : '결과 채택으로 화면의 응답을 미리 보세요.'
               : slot.placed
                 ? '터미널에서 검토 후 Enter를 누르세요.'
@@ -266,9 +359,9 @@ export function createParticipants({
           }
         }
         if (running) {
-          if (!slot.placed) html += button('place', '작업 넣기', 'send', true)
-          else
-            html += button('adopt', turn.review ? '의견 검토' : '결과 채택', 'check', true, !slot.submitted)
+          if (!slot.placed) html += button('place', '작업 넣기', 'send', true,!!slot.readLost)
+          else if (!slot.replayThrough)
+            html += button('adopt', turn.review ? '의견 검토' : '결과 채택', 'check', true, !slot.submitted||!!slot.readLost)
           html += button('interrupt', 'Ctrl+C', 'pause') + button('detach', '연결 종료', 'stop')
           html += button('keepRole','CLI 유지 · 5분','history')
           if(turn.provider==='claude'&&slot.roleConversation&&slot.submitted&&!turn.review)
@@ -323,7 +416,8 @@ export function createParticipants({
     if (current?.id !== run?.id) {
       for (const c of [...cards.values()]) {
         const call = c.model.turn?.call
-        if (call && linked.has(call)) {
+        const session=linked.get(call)
+        if (call && session && ['running','starting'].includes(session.state)) {
           parked.set(call, c)
           cards.delete(c.model.role.id)
           c.node.remove()
@@ -381,6 +475,7 @@ export function createParticipants({
         const node = document.createElement('section')
         node.className = 'part-card'
         node.dataset.partRole = key
+        node.setAttribute('aria-keyshortcuts','F6 [ ]')
         node.tabIndex=0
         const select=event=>{
           // The workbench picks this role on click. A focus change on pointerdown
@@ -390,7 +485,7 @@ export function createParticipants({
         }
         node.addEventListener('focusin',select)
         node.addEventListener('click',select)
-        node.innerHTML = `<header><div class="part-heading"></div><button type="button" class="part-meter tiny" title="이 역할의 사용량과 한도" data-desk="usage" data-desk-role="${e(model.role.id)}"></button><button class="part-zoom" type="button" data-part-action="zoom" aria-label="${e(model.role.name)} 창 확대 또는 복원">${icon('fit', 15)}</button></header>
+        node.innerHTML = `<header><div class="part-heading"></div><select class="part-attempt" aria-label="${e(model.role.name)} 실행 회차"></select><button type="button" class="part-meter tiny" title="이 역할의 사용량과 한도" data-desk="usage" data-desk-role="${e(model.role.id)}"></button><button class="part-zoom" type="button" data-part-action="zoom" aria-label="${e(model.role.name)} 창 확대 또는 복원">${icon('fit', 15)}</button></header>
        ${floatingHandle}<div class="st-tty" hidden></div><div class="part-log"></div>
        <footer><span class="part-detail"></span><div class="part-actions"></div></footer>`
         cards.set(key, (card = { node, model }))
@@ -442,7 +537,7 @@ export function createParticipants({
         '터미널 대화는 복구되지 않습니다. 이 역할은 대기하고 새 창에서 다시 연결할 수 있습니다.',
       ],
     }[action]
-    dialogTarget = { action, role: role.id, call: turn.call, slot, runId: current.id, attempt: turn.attempt }
+    dialogTarget = { action, role: role.id, call: turn.call, slot, epoch:slot?.epoch, runId: current.id, attempt: turn.attempt }
     dialogTarget.proposal = action==='adopt'&&!review
     dialogTarget.plan = role.role==='plan'
     if (action === 'steer') dialogTarget.submission = crypto.randomUUID()
@@ -474,10 +569,12 @@ export function createParticipants({
     if (!target || confirm.disabled) return
     const { role, call, runId, slot, action, attempt } = target
     const card = cards.get(role)
+    const active=()=>dialog.open && !card?.readOnly && dialogTarget===target && current?.id===runId &&
+      cards.get(role)===card && card?.model.turn?.call===call && card.model.turn.attempt===attempt &&
+      linked.get(call)===slot && slot?.epoch===target.epoch && !slot?.parking
     confirm.disabled = true
     try {
-      if (current?.id !== runId || card?.model.turn?.call !== call || card.model.turn.attempt!==attempt || linked.get(call) !== slot)
-        throw Error('TTY_CALL_CHANGED')
+      if(!active())throw Error('TTY_CALL_CHANGED')
       if (action === 'detach') await close(slot)
       else if (action === 'steer') {
         const text = textarea.value.trim()
@@ -489,11 +586,14 @@ export function createParticipants({
       }
       else if (action === 'place') {
         await slot.tail
+        if(!active() || slot.blocked || slot.readLost || slot.state!=='running')throw Error('TTY_CALL_CHANGED')
         await post('/studio/place', { owner, id: slot.id })
+        if(!active())return
         slot.placed = true
         refresh(slot)
       } else if (action === 'adopt') {
         await slot.tail
+        if(!active() || slot.blocked || slot.readLost || !slot.submitted || slot.state!=='running')throw Error('TTY_CALL_CHANGED')
         if (!textarea.value.trim()) throw Error('선택한 응답을 확인하세요.')
         if(!card.model.turn.review && selectedProposal(textarea.value)!==textarea.value.trim()){
           textarea.value=selectedProposal(textarea.value)
@@ -517,11 +617,11 @@ export function createParticipants({
         })
       }
       if (dialogTarget === target) dialog.close()
-      if (action === 'place') slot.term?.focus()
+      if (action === 'place' && slot.epoch===target.epoch) slot.term?.focus()
     } catch (err) {
       if (dialogTarget === target) dialog.querySelector('[role=alert]').textContent = explain(err.message)
     } finally {
-      confirm.disabled = false
+      if(dialogTarget===target)confirm.disabled = false
     }
   }
   async function click(event) {
@@ -535,6 +635,8 @@ export function createParticipants({
     if (!card) return
     const { model, node } = card
     const { turn, role, agent } = model
+    if(action==='present')return viewAttempt?.(current.id,role.id)
+    if(card.readOnly&&action!=='zoom')return
     if(action==='allowExcerpt'||action==='denyExcerpt'){
       const p=turn?.excerpt
       if(!p)return
@@ -592,22 +694,18 @@ export function createParticipants({
         if(!slot?.id||!window.confirm('CLI를 종료합니다. 진행 중인 응답과 아직 저장되지 않은 내용이 유실될 수 있습니다. 같은 탭에서 15분 안에 이 호출의 공식 기록만 다시 열 수 있습니다. 실행 제한 시간은 계속 흐릅니다.'))return
         const key='daydream.role-history.'+turn.call
         sessionStorage.setItem(key,'{}')
-        const receipt=await post('/studio/pause-history',{owner,id:slot.id,consent:true})
-        sessionStorage.setItem(key,JSON.stringify(receipt))
-        slot.id=null
-        await close(slot)
-        draw(card)
+        await parkConsole(slot,id=>post('/studio/pause-history',{owner,id,consent:true}),
+          receipt=>sessionStorage.setItem(key,JSON.stringify(receipt)),close)
+        if(cards.get(role.id)===card)draw(card)
         return
       }
       case 'keepRole': {
         if(!slot?.id||!window.confirm('CLI를 계속 실행합니다. 이 탭에서 5분 안에 같은 호출에 다시 연결하세요. 작업 제한 시간은 계속 흐릅니다.'))return
         const key='daydream.role.'+turn.call
         sessionStorage.setItem(key,'{}')
-        const receipt=await post('/studio/park',{owner,id:slot.id})
-        sessionStorage.setItem(key,JSON.stringify({...receipt,expanded:expanded===role.id}))
-        slot.id=null
-        await close(slot)
-        draw(card)
+        await parkConsole(slot,id=>post('/studio/park',{owner,id}),
+          receipt=>sessionStorage.setItem(key,JSON.stringify({...receipt,expanded:expanded===role.id})),close)
+        if(cards.get(role.id)===card)draw(card)
         return
       }
       case 'rejoin':
@@ -648,14 +746,15 @@ export function createParticipants({
       case 'interrupt':
         return write(slot, '\x03')
       case 'place': {
+        const epoch=slot.epoch
         const preview = await post('/studio/preview', { owner, id: slot.id })
-        if (linked.get(turn.call) !== slot || !root.isConnected || current?.id!==target.runId || cards.get(role.id)?.model.turn?.call!==turn.call) return
+        if (slot.epoch!==epoch || slot.parking || dialog.open || root.inert || linked.get(turn.call) !== slot || !root.isConnected || current?.id!==target.runId || cards.get(role.id)?.model.turn?.call!==turn.call) return
         return ask(action, model, slot, preview.text)
       }
       case 'adopt': {
-        if (!slot?.submitted || !slot.term || slot.blocked || slot.state!=='running') return
+        if (!slot?.submitted || !slot.term || slot.blocked || slot.readLost || slot.replayThrough || slot.state!=='running') return
         const picked=slot.term.getSelection().trim()
-        const detected=!picked&&!turn.review ? visibleProposal(slot.term,role.role==='plan') : ''
+        const detected=!picked&&!turn.review&&!slot.gap ? visibleProposal(slot.term,role.role==='plan') : ''
         return ask(action,model,slot,detected||(turn.review?picked:selectedProposal(picked)),!!detected)
       }
       case 'detach':
@@ -672,6 +771,11 @@ export function createParticipants({
   })
   root.addEventListener('click', (ev) => {
     void click(ev).catch((e) => toast(explain(e.message)))
+  })
+  root.addEventListener('change',ev=>{
+    if(!ev.target.matches('.part-attempt'))return
+    const role=ev.target.closest('[data-part-role]')?.dataset.partRole
+    if(role&&cards.has(role))viewAttempt?.(current.id,role,ev.target.value)
   })
   return {
     sync,

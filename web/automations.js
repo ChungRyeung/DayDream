@@ -16,6 +16,9 @@ const notes = {
   AUTOMATION_BUSY: '이미 발동 조건을 확인 중입니다.',
   AUTOMATION_DUPLICATE: '현재 버전에 같은 종류의 규칙이 있습니다. 먼저 기존 규칙을 중지하세요.',
   AUTOMATION_OVERLAP: '이전 회차가 실행 중이거나 응답을 기다리고 있습니다.',
+  AUTOMATION_VERSION_BUSY: '같은 워크플로우 버전의 다른 캔버스 규칙이 실행 중이거나 결정을 기다립니다.',
+  AUTOMATION_STOP_CHANGED: '캔버스 자동화가 일괄 중지됐습니다. 현재 상태를 다시 확인하고 새로 검토하세요.',
+  AUTOMATION_ACK_REQUIRED: '미확인 회차를 검토한 후 새 회차 시작 여부를 결정하세요.',
   AUTOMATION_INTERRUPTED: '이전 실행 결과가 불확실해 자동 발동을 중지했습니다. 실행 내역을 확인하세요.',
   AUTOMATION_PLAN_CHANGED: '프로젝트, 모델, 권한 또는 전달할 자료가 달라졌습니다. 새 검토가 필요합니다.',
   AUTOMATION_DAILY_LIMIT: '오늘의 최대 실행 횟수를 채웠습니다.',
@@ -56,7 +59,7 @@ export function ruleCard(rule) {
  ${kv('오늘 실행', today + ' / ' + c.dailyLimit + '회')}${kv('범위', scopes[scope])}
  ${nextAt ? kv(c.kind === 'file' ? '다음 확인' : '다음 예정', when(nextAt, c.timeZone) + ' · ' + c.timeZone) : ''}
  ${reason ? `<p class="ask">${e(message(reason))}</p>` : ''}
- <div class="row wrap">${enabled ? btn('now', '지금 실행', id) + btn('pause', '일시 중지', id) : btn('resume', '재검토 후 켜기', id)}</div>
+ <div class="row wrap">${enabled ? (logs[0]?.status === 'pending' ? '' : btn('now', '지금 실행', id)) + btn('pause', '일시 중지', id) : btn('resume', '재검토 후 켜기', id)}</div>
  ${logs.length ? entry(logs[0]) + (logs.length > 1 ? fold('이전 회차 ' + (logs.length - 1) + '건', logs.slice(1).map(entry).join('')) : '') : '<p class="note">아직 발동 내역이 없습니다.</p>'}
  </section>`
 }
@@ -87,6 +90,14 @@ export function confirmRule(info) {
  ${kv('실행 범위', scopes[p.scope])}${kv('작업 폴더', p.dir, true)}
  <p>${e(p.goal)}</p>
  ${recipients(p)}
+ ${info.unknown ? `<section class="card">
+ <h3>이전 회차 결과 미확인</h3>
+ ${info.unknown.at ? kv('기록 시각', when(info.unknown.at, c.timeZone)) : ''}
+ ${info.unknown.eventId ? kv('발생 ID', info.unknown.eventId, true) : ''}
+ ${info.unknown.runId ? kv('실행 ID', info.unknown.runId, true) + btn('run', '이전 실행 열기', info.unknown.runId) : ''}
+ <p class="ask">이전 요청은 자동으로 다시 보내지 않습니다. 다음 일정에서 같은 작업을 반복할 수 있으므로 실행 기록과 작업 폴더를 먼저 확인하세요.</p>
+ <label class="inline"><input type="checkbox" autocomplete="off" id="auto-ack-unknown"> 미확인 결과와 중복 가능성을 검토했고 이후 회차를 허용합니다.</label>
+ </section>` : ''}
  <p class="ask">검증된 로컬 모델만 사용합니다. 이 규칙을 켜면 선택한 파일의 이후 변경 내용도 매회 새 확인 없이 해당 모델에 전달합니다.</p>
  <p class="note">권한과 모델이 바뀌면 중지합니다. 훅·검사·원본 적용의 승인은 자동 처리되지 않습니다. 실행 중인 데몬이 필요하며 휴면 중 놓친 회차는 최대 한 번만 처리합니다.</p>
  <label class="inline"><input type="checkbox" id="auto-consent"> 위 버전의 반복 호출과 지정한 파일의 향후 전송에 동의합니다.</label>
@@ -145,6 +156,9 @@ export async function automationPanel(app, s, open) {
       '자동화 트리거',
       `<div class="row wrap"><b>활성 ${rules.filter((r) => r.enabled).length}개</b>
   <div class="inline">${btn('list', '새로고침')}${record ? btn('add', '현재 버전에 추가', '', 'primary') : ''}</div></div>
+  <div class="row wrap">${btn('pause-all', '캔버스 규칙 모두 중지', '', 'danger')}
+  <span>조건 확인 중 ${rules.filter(r=>r.logs[0]?.status==='pending').length}개</span></div>
+  <p class="note">이 PC의 모든 캔버스 일정·변경 감시를 중지하고 다른 탭의 기존 동의 화면을 만료시킵니다. 개인 봇의 일정과 외부 이벤트는 봇 화면에서 따로 중지하세요.</p>
   <p class="note">자동화는 개인 구독 CLI를 호출하지 않습니다. 모든 에이전트가 로컬 모델을 쓰는 흐름을 저장하세요. 예를 들어 Gemma 로컬 협업을 사용할 수 있습니다.</p>
   <p class="note">${record ? e(record.name) + ' · v' + e(record.version) + '에 규칙을 추가합니다.' : '새 규칙을 추가하려면 캔버스로 돌아가 흐름을 먼저 저장하세요.'} 데몬이 실행 중일 때만 확인합니다. 일시 중지하면 이후 호출은 차단됩니다. 이미 시작된 호출은 실행 화면에서 취소하세요.</p>
   ${rules.map(ruleCard).join('') || '<p class="note">등록한 규칙이 없습니다. 파일 변경 감시나 일정으로 시작할 수 있습니다.</p>'}`,
@@ -218,11 +232,16 @@ export async function automationPanel(app, s, open) {
       case 'resume':
         config = rule.config
         return inspect(config)
+      case 'pause-all':
+        return updateRule('/automations/pause-all', {scope:'canvas'},
+          '캔버스 규칙을 모두 중지했습니다. 이미 시작된 호출은 실행 화면에서 취소하세요.')
       case 'enable':
+        if (review.unknown && !$('#auto-ack-unknown')?.checked) throw Error('AUTOMATION_ACK_REQUIRED')
         if (!$('#auto-consent').checked) throw Error('반복 실행과 전송 범위를 확인하고 동의하세요.')
         return updateRule(
           '/automations',
-          { config: review.config, consentHash: review.consentHash, allowFutureSend: true },
+          { config: review.config, consentHash: review.consentHash, allowFutureSend: true,
+            ...(review.unknown ? {acknowledgeUnknown:true} : {}) },
           '자동화 트리거를 켰습니다.',
         )
       case 'now':

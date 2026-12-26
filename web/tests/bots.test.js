@@ -64,7 +64,8 @@ const bot = {
   },
 }
 const snapshot = { bots: [summary], runs: [], flows: [], cursor: 'stream1' }
-const state = { online: true, session: {}, snapshot, botId: 'b', bot }
+const phoneSession = { device: { id: 'device', expiresAt: new Date(Date.now() + 60000).toISOString() } }
+const state = { online: true, session: phoneSession, snapshot, botId: 'b', bot }
 const form = (values) => new Map(Object.entries(values))
 const escaped = (html) => {
   assert.doesNotMatch(html, /<script|<img onerror/)
@@ -301,11 +302,13 @@ test('Phone links action to the exact bot cursor, item, rule and delayed decisio
   assert.deepEqual(payload('bot-toggle', null, form({}), rule), { version: 9, enabled: false })
   const held = {
     ...item,
-    question: { ...item.question, decisionId: 'hold', deadline: '2026-01-01T00:00:10.000Z' },
+    question: { ...item.question, decisionId: 'hold', deadline: new Date(Date.now() + 60000).toISOString() },
   }
   const pending = { ...state, bot: { ...bot, items: [held] } }
   assert.ok(!permitted(pending, 'bot-reply', held))
   assert.ok(permitted(pending, 'bot-retract', held))
+  held.question.deadline = new Date(0).toISOString()
+  assert.equal(permitted(pending, 'bot-retract', held), false)
   assert.deepEqual(payload('bot-retract', null, form({}), held), {
     itemId: 'i',
     version: 4,

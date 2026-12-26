@@ -51,7 +51,7 @@
   cursor:pointer;
   overflow-wrap:anywhere;
 }
-#pi-panel .pi-planner #pi-links small { display:block; font-size:11.5px; color:var(--secondary); }
+#pi-panel .pi-planner #pi-links small { display:block; font-size:var(--dd-caption, 12px); color:var(--secondary); }
 #pi-parts > div { display:flex; align-items:start; justify-content:space-between; gap:12px; padding:6px 0; }
 #pi-parts details { overflow-wrap:anywhere; min-width:0; }
 #pi-parts button { flex-shrink:0; }

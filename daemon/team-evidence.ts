@@ -1,5 +1,6 @@
 import type { Store } from './store.ts'
-import { Problem, type Run, type AgentRole, type Candidate } from '../shared/contracts.ts'
+import { Problem, type Run, type AgentRole, type Candidate, type canvasLineComment } from '../shared/contracts.ts'
+import { candidateLineAuthors } from '../web/candidate-gate.js'
 import { hashBody, sha } from '../shared/local.ts'
 import { policy } from './review.ts'
 import type { TextFile } from './workspace.ts'
@@ -41,6 +42,7 @@ export function sealRole(store: Store, run: Run, role: AgentRole, save = false) 
     role.signature,
     role.inputHash,
     role.feedbackHash,
+    ...(role.sharedRuleHash?[role.sharedRuleHash]:[]),
     ...(role.referenceDelivery?.attempt === role.attemptId ? [role.referenceDelivery] : []),
     ...(role.hostPlanHash ? [role.hostPlanHash] : []),
     role.summary,
@@ -63,6 +65,7 @@ export function sealCheck(store: Store, run: Run, c: Candidate, save = false) {
     c.id,
     c.attemptId,
     c.patchHash,
+    ...(c.authors ? [c.authors] : []),
     c.groups,
     c.check,
     c.state,
@@ -71,4 +74,18 @@ export function sealCheck(store: Store, run: Run, c: Candidate, save = false) {
   ])
   if (save) store.save('canvas-check', c.attemptId, digest)
   else ensure(store.read('canvas-check', c.attemptId) === digest, 'DAMAGED_CHECK_EVIDENCE')
+}
+
+// A candidate can include two agents which supplied the same edit. The
+// caller must explicitly choose one eligible contributor, never a reviewer
+// or an author from a competing group with the same file and line number.
+export function requireCandidateNote(store:Store,run:Run,note:ReturnType<typeof canvasLineComment.parse>) {
+  const anchor=note.candidate
+  if(!anchor)return
+  const c=run.team?.candidates.find(x=>x.id===anchor.id&&x.attemptId===anchor.attemptId)
+  ensure(c&&c.patchHash===anchor.patchHash&&sha(c.patch)===c.patchHash,'STALE_PATCH')
+  sealCheck(store,run,c)
+  const author=candidateLineAuthors(run,c,note).find(x=>x.id===note.role)
+  ensure(author&&author.attemptId===note.attemptId&&author.patchHash===note.patchHash,'LINE_AUTHOR_CHANGED')
+  sealRole(store,run,author)
 }

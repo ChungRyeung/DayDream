@@ -290,11 +290,54 @@ export function insert(g, kind, point, origin) {
   g.nodes.push(n)
   return n
 }
+// Duplicate a subgraph in the same draft only. Never infer external wires
+// (in particular approval, paid recipients or automatic settings bindings).
+export function duplicateNodes(g, ids) {
+  const chosen = new Set(ids)
+  const original = g.nodes.filter(n=>chosen.has(n.id))
+  if (!original.length) return []
+  const names = new Map(), groups = new Map()
+  const occupied = new Set(g.nodes.map(n=>n.config.groupId).filter(Boolean))
+  const offset = Math.max(...original.map(n=>n.y + size(n).h)) - Math.min(...original.map(n=>n.y)) + 56
+  let dy = offset
+  while (original.some(n=>g.nodes.some(m=>Math.abs(m.x-n.x)<W+12 &&
+      m.y < n.y+dy+size(n).h+12 && m.y + size(m).h+12 > n.y+dy))) dy += offset
+  if (original.some(n=>Math.abs(n.y+dy)>1000000)) return null
+  for (const n of original) {
+    const clone = copy(n)
+    clone.id = unique(g, n.id)
+    clone.y += dy
+    clone.label = Array.from(title(n)).slice(0,56).join('')+' 복사'
+    delete clone.config.autoDefault
+    delete clone.config.autoTargets
+    if (clone.config.groupId) {
+      const key = clone.config.groupId
+      if (!groups.has(key)) {
+        let i = 2, next
+        do { next = key.slice(0,25)+'_'+i++ } while (occupied.has(next))
+        groups.set(key,next)
+        occupied.add(next)
+      }
+      clone.config.groupId = groups.get(key)
+    }
+    names.set(n.id,clone.id)
+    g.nodes.push(clone)
+  }
+  const port = ref => names.get(nodeId(ref))+ref.slice(nodeId(ref).length)
+  const internal = g.edges.filter(e=>names.has(nodeId(e.from)) && names.has(nodeId(e.to)))
+  g.edges.push(...internal.map(e=>({from:port(e.from),to:port(e.to)})))
+  return [...names.values()]
+}
 export function removeNode(g, id) {
   const n = find(g, id)
   if (n?.kind === 'Workspace' && g.nodes.filter((x) => x.kind === 'Workspace').length === 1)
     changeWorkspace(g, n, '')
   g.nodes = g.nodes.filter((n) => n.id !== id)
+  if (g.costPlan) {
+    const rates = g.costPlan.rates.filter(rate=>rate.id!==id)
+    if (rates.length) g.costPlan.rates = rates
+    else if (!g.nodes.some(n=>n.kind==='Agent')) delete g.costPlan
+  }
   for (const node of g.nodes) if (node.config.autoTargets)
     node.config.autoTargets = node.config.autoTargets.filter(target => target !== id)
   g.edges = g.edges.filter((l) => nodeId(l.from) !== id && nodeId(l.to) !== id)

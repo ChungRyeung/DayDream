@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify'
 import type { Engine } from './engine.ts'
 import type { Store } from './store.ts'
 import { projectId } from './project-policy.ts'
-import { active, id, looksSecret, type Run, type AgentRole } from '../shared/contracts.ts'
+import { active, id, looksSecret, type Run, type AgentRole, type UsageTotal, type CallPurpose } from '../shared/contracts.ts'
+import { callActivity,knownPurpose } from '../web/usage-activity.js'
+import { reviewWave } from '../web/review-merge.js'
 
 export type Quota = {
   window?: number
@@ -20,7 +22,7 @@ export type MeterSample = {
   reportedUSD?: number
   limits?: Quota[]
 }
-type Slot = { id:string; attemptId:string; provider:string; model?:string }
+type Slot = { id:string; attemptId:string; provider:string; model?:string;nodeRole?:AgentRole['nodeRole'] }
 type Usage = {
   input?: number
   output?: number
@@ -34,12 +36,16 @@ type Entry = MeterSample & Usage & {
   provider:string
   model?:string
   kind:'role'|'consult'
+  purpose?:CallPurpose
+  retried?:boolean
+  continuation?:boolean
   outcome?:'completed'|'failed'
   at:number
   endedAt?:number
   observed?:number
   limitHistory?:{at:number;limits:Quota[]}[]
   state:'pending'|'reported'|'unknown'|'unsent'
+  awaitingSend?:boolean
   limited?:boolean
   estimate?:number
   held?:number
@@ -70,10 +76,84 @@ function quota(v: Quota, now:number):Quota[] {
 // Sidecar is local to this PC. Its only key is the run ID / reserved call slot.
 // It cannot approve a request, change budgets, or cause an external retry.
 // Do not copy provider objects, usernames, session IDs, headers, prompts or file paths.
-export function openUsage(store:Store,run:Run,ordinal:number,slot:Slot,kind:Entry['kind']) {
+function totals(entries:Entry[]):UsageTotal {
+  const total:UsageTotal={sent:0,reserved:0,unsent:0,pending:0,unknown:0,cacheMissing:0,
+    activity:callActivity(entries)}
+  for(const row of entries){
+    if(row.state==='unsent'){total.unsent++;continue}
+    if(row.awaitingSend){total.reserved++;continue}
+    total.sent++
+    if(row.state==='pending'){total.pending++;continue}
+    if(row.input==null||row.output==null){total.unknown++;continue}
+    const separate=['claude','anthropic-api'].includes(row.provider)&&row.cacheBasis==='separate-field'
+    total.input_tokens=(total.input_tokens??0)+row.input+(separate?(row.cached??0)+(row.written??0):0)
+    total.output_tokens=(total.output_tokens??0)+row.output
+    if(row.cached!=null)total.cached_input_tokens=(total.cached_input_tokens??0)+row.cached
+    else total.cacheMissing++
+    if(row.written!=null)total.cache_write_tokens=(total.cache_write_tokens??0)+row.written
+  }
+  return total
+}
+// Project only numeric counters onto the run. Never use a rolled up total to settle one call.
+function reflect(run:Run,entries:Entry[]){
+  const team=run.team
+  if(!team||entries.length!==team.calls)return
+  const all=team.usageTotal=totals(entries)
+  team.usage={input:all.input_tokens??0,output:all.output_tokens??0,cached:all.cached_input_tokens??0,
+    unknown:all.unknown,...(all.cacheMissing?{cacheUnknown:all.cacheMissing}:{})}
+  for(const role of [...Object.values(team.roles),...(team.attempts??[])]){
+    const rows=entries.filter(e=>e.role===role.id&&e.kind==='role')
+    role.roleUsage=totals(rows)
+    role.attemptUsage=totals(rows.filter(e=>e.attempt===role.attemptId))
+  }
+}
+export function candidateUsage(store:Store,run:Run,attempts:string[]){
+  try{
+    const rows=store.find<Entry[]>(key,run.id)
+    if(rows)return totals(rows.filter(e=>e.kind==='role'&&attempts.includes(e.attempt)))
+  }catch{ /* Missing local measurements must not block candidate assembly. */ }
+}
+// Called only on freshly deserialized API records. Reconstruct older totals
+// when the entire per-call ledger survives, without rewriting historical runs.
+export function projectUsageTotals(store:Store,run:Run){
+  const team=run.team
+  if(!team||!team.calls||run.collected||run.sessionState==='deleted')return run
+  if(team.usageTotal?.activity&&!team.usageTotal.pending&&!team.usageTotal.reserved&&
+    team.usageTotal.sent+team.usageTotal.unsent===team.calls)return run
+  try{
+    const entries=store.find<Entry[]>(key,run.id)
+    if(!entries||entries.length!==team.calls||new Set(entries.map(e=>e.number)).size!==entries.length)return run
+    const closed=!active.includes(run.state)
+    for(const e of entries){
+      if(team.costLedger?.entries.some(p=>p.number===e.number&&p.state==='unsent'))e.state='unsent'
+      if(closed&&e.state==='pending')e.state=e.awaitingSend?'unsent':'unknown'
+    }
+    reflect(run,entries)
+    for(const c of team.candidates??[]){
+      if(!c.authors?.length)continue
+      const ids=new Set(c.authors.map(a=>a.attemptId))
+      c.usageTotal=totals(entries.filter(e=>e.kind==='role'&&ids.has(e.attempt)))
+    }
+  }catch{ /* Read-only history remains available if counters are missing. */ }
+  return run
+}
+function purposeFor(run:Run,slot:Slot,kind:Entry['kind']):CallPurpose{
+  if(kind==='consult')return 'consult'
+  const name=slot.nodeRole??slot.id
+  if(name==='synthesis'||(name==='plan'&&run.input.graph&&reviewWave(run.input.graph,slot.id)))
+    return 'synthesis'
+  if(name==='review'||name==='coverage')return 'review'
+  if(name==='test'||name==='plan')return name
+  return 'code'
+}
+export function openUsage(store:Store,run:Run,ordinal:number,slot:Slot,kind:Entry['kind'],reserve=false,reissued=false) {
   const entry:Entry = {
+    purpose:purposeFor(run,slot,kind),
+    retried:kind==='role'&&(reissued||run.team?.roleRetry===slot.id||
+      !!run.input.rerun?.from.includes(slot.id))||undefined,
     number:ordinal,role:safe(slot.id)??'unknown',attempt:safe(slot.attemptId)??'unknown',
     provider:safe(slot.provider)??'unknown',model:safe(slot.model),kind,at:Date.now(),state:'pending',
+    awaitingSend:reserve||undefined,
   }
   let lastSampleWrite=0
   let failed:Usage|undefined
@@ -81,14 +161,29 @@ export function openUsage(store:Store,run:Run,ordinal:number,slot:Slot,kind:Entr
     try {
       const prior=store.find<Entry[]>(key,run.id)??[]
       const index=prior.findIndex(e=>e.number===ordinal)
-      if(index<0) prior.push(entry)
+      if(index<0){
+        if(kind==='role'){
+          const sent=prior.filter(p=>p.kind==='role'&&p.role===entry.role&&p.state!=='unsent'&&!p.awaitingSend)
+          if(sent.some(p=>p.attempt===entry.attempt))entry.continuation=true
+          if(sent.some(p=>p.attempt!==entry.attempt||p.retried))entry.retried=true
+        }
+        prior.push(entry)
+      }
       else if(prior[index].attempt===entry.attempt&&prior[index].state==='pending') prior[index]=entry
       else return
       store.save(key,run.id,prior)
+      reflect(run,prior)
     } catch { /* An optional report must never prevent a write receipt or a model response. */ }
   }
   persist()
   return {
+    sent:()=>{
+      if(entry.state!=='pending'||!entry.awaitingSend)return
+      delete entry.awaitingSend
+      entry.at=Date.now()
+      persist()
+    },
+    get awaitingSend(){return !!entry.awaitingSend},
     sample: (s:MeterSample)=>{
       if(entry.state!=='pending')return
       if(s.failedUsage){
@@ -127,6 +222,7 @@ export function openUsage(store:Store,run:Run,ordinal:number,slot:Slot,kind:Entr
     },
     finish:(usage:unknown,model?:string,reason?:string,unsent=false)=>{
       if(entry.state!=='pending')return
+      delete entry.awaitingSend
       Object.assign(entry,!unsent&&usage==null&&failed?failed:counters(usage))
       if(entry.cached==null&&entry.written!=null&&['claude','anthropic-api'].includes(entry.provider))
         entry.cacheBasis='separate-field'
@@ -144,11 +240,14 @@ export function openUsage(store:Store,run:Run,ordinal:number,slot:Slot,kind:Entr
 
 export function roleMeters(store:Store,run:Run) {
   try {
-    return Object.fromEntries((store.find<Entry[]>(key,run.id)??[])
-      .filter(row=>row.kind==='role'&&row.state!=='unsent'&&run.team?.roles[row.role]?.attemptId===row.attempt)
-      .map(row=>[row.role,{input:row.input,output:row.output,context:row.context,
-        cached:row.cached,written:row.written,cacheBasis:row.cacheBasis,
-        limited:row.limited||row.limits?.some(q=>q.reached||q.percent===100)}]))
+    const rows=(store.find<Entry[]>(key,run.id)??[])
+      .filter(row=>row.kind==='role'&&!row.awaitingSend&&row.state!=='unsent'&&run.team?.roles[row.role]?.attemptId===row.attempt)
+    return Object.fromEntries([...new Set(rows.map(e=>e.role))].map(id=>{
+      const calls=rows.filter(e=>e.role===id),last=calls.at(-1)!,sum=totals(calls)
+      return [id,{input:last.input,output:last.output,context:last.context,attemptUsage:sum,
+        cached:last.cached,written:last.written,cacheBasis:last.cacheBasis,
+        limited:last.limited||last.limits?.some(q=>q.reached||q.percent===100)}]
+    }))
   } catch {return {}}
 }
 
@@ -201,12 +300,12 @@ function readRunUsage(store:Store,r:Run) {
     }
     const lastRoleCall=new Map<string,number>()
     for(const e of entries){
-      if(e.kind==='role'&&e.state!=='unsent'&&!costs?.entries.some(p=>p.number===e.number&&p.state==='unsent'))
+      if(e.kind==='role'&&!e.awaitingSend&&e.state!=='unsent'&&!costs?.entries.some(p=>p.number===e.number&&p.state==='unsent'))
         lastRoleCall.set(e.attempt,Math.max(e.number,lastRoleCall.get(e.attempt)??0))
     }
     const seen=new Set<number>()
     const rows=entries.flatMap(e=>{
-      if(e.state==='unsent'||seen.has(e.number))return []
+      if(e.awaitingSend||e.state==='unsent'||seen.has(e.number))return []
       seen.add(e.number)
       const price=costs?.entries.find(p=>p.number===e.number&&p.role===e.role&&p.attempt===e.attempt)
       if(price?.state==='unsent')return []
@@ -219,6 +318,8 @@ function readRunUsage(store:Store,r:Run) {
       }]
     })
     return {id:r.id,parent:r.parentId,
+      reserved:entries.filter(e=>e.awaitingSend&&active.includes(r.state)).length,
+      unsent:entries.filter(e=>e.state==='unsent'||e.awaitingSend&&!active.includes(r.state)||costs?.entries.some(p=>p.number===e.number&&p.state==='unsent')).length,
       missing:Math.max(0,(r.team?.calls??costs?.entries.length??0)-entries.length),rows}
 }
 
@@ -259,6 +360,8 @@ function dashboardRow(e:Entry):Entry[] {
   return [{
     at,number:e.number,role:identifier(e.role),attempt:identifier(e.attempt),provider:identifier(e.provider),
     model:safe(e.model),kind:e.kind==='consult'?'consult':'role',
+    purpose:knownPurpose(e.purpose)?e.purpose:undefined,
+    retried:e.retried===true||undefined,continuation:e.continuation===true||undefined,
     outcome:e.outcome==='completed'||e.outcome==='failed'?e.outcome:undefined,
     state:e.state==='pending'||e.state==='reported'?e.state:'unknown',
     endedAt:ended!==undefined&&ended>=at&&e.state!=='pending'?ended:undefined,
@@ -291,7 +394,7 @@ export function dashboardUsage(store:Store) {
     if(runs.length>=maxDashboardRuns){truncated=true;break}
     const summary=readRunUsage(store,run)
     const rows=summary.rows.flatMap(dashboardRow)
-    const result={id:run.id,parent:summary.parent,rows,
+    const result={id:run.id,parent:summary.parent,rows,reserved:summary.reserved,unsent:summary.unsent,
       missing:(count(summary.missing)??0)+summary.rows.length-rows.length}
     bytes+=Buffer.byteLength(JSON.stringify(result))+1
     if(bytes>maxDashboardBytes){truncated=true;break}

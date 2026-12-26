@@ -1,6 +1,7 @@
 import { e, roleName, count } from './ui.js'
 import {
   HOUR,
+  latestLimit,
   dayKey,
   groupBy,
   modelId,
@@ -81,15 +82,23 @@ export function quotaSignals(rows, connections, asOf) {
   return [300, 10080].flatMap((minutes) =>
     paceSeries(samples, minutes, now).map((series) => {
       const last = series.points.at(-1)
-      const forecast = exhaustion(series, now)
+      const account=connections?.[series.provider]
+      const current=account?.status==='connected'?latestLimit([account],minutes,now):undefined
+      // Once an explicit lookup fails or stops reporting this window,
+      // retain the last point for comparison but suppress routing advice.
+      const state=last.at<now-HOUR?'old':account&&(!current||current.stale||
+        current.reset!==series.reset||!Number.isFinite(current.percent))?'unconfirmed':'recent'
+      const forecast = state==='recent'?exhaustion(series, now):{}
       return {
         provider: series.provider,
         minutes,
         reset: series.reset,
         observed: last.at,
+        fromAccount:current?.at===last.at,
+        state,
         value: last.value,
         ...forecast,
-        pressure: now - last.at <= HOUR && (last.value >= 90 || forecast.eta != null),
+        pressure: state==='recent' && (last.value >= 90 || forecast.eta != null),
       }
     }),
   )
@@ -139,8 +148,10 @@ export function estimateRoles(graph, runs, include) {
     if (!dir || r.collected || r.sessionState === 'deleted' || directory(r.input?.dir) !== dir) continue
     for (const a of [...Object.values(r.team?.roles || {}), ...(r.team?.attempts || [])]) {
       if (a.state !== 'completed' || !a.attemptId || a.sourceAttempt || seen.has(a.attemptId)) continue
-      const i = a.usage?.input_tokens,
-        o = a.usage?.output_tokens
+      const usage=a.attemptUsage??a.usage
+      if(usage?.unknown||usage?.pending||usage?.reserved)continue
+      const i = usage?.input_tokens,
+        o = usage?.output_tokens
       if (!Number.isSafeInteger(i) || !Number.isSafeInteger(o) || i < 0 || o < 0) continue
       seen.add(a.attemptId)
       const key = JSON.stringify([kind(a.nodeRole ?? a.id), a.provider])
@@ -227,8 +238,13 @@ function projectReport(rows, now, runs) {
 }
 
 function paceReport(signals) {
+  const en=globalThis.document?.documentElement?.lang==='en'
+  const text=(ko,english)=>en?english:ko
   const detail = (r) =>
-    r.reached ? '한도 도달' : r.within ? '먼저 초기화' : r.eta ? timeLabel(r.eta) + ' 예상' : '자료 부족'
+    r.state==='old'?text('오래된 값 · 예측 보류','Old reading · no forecast'):
+    r.state==='unconfirmed'?text('계정 한도 미확인','Quota unconfirmed'):
+    r.reached ? text('한도 도달','Limit reached') : r.within ? text('먼저 초기화','Reset first') :
+      r.eta ? timeLabel(r.eta) + text(' 예상',' estimate') : text('자료 부족','Insufficient data')
   if (!signals.length) return ''
   return `<section class="ud-box"><div class="ud-pair"><h3>한도 소진 전망</h3><small>계정 전체 · 최근 한 시간 이내 관측값 기준</small></div>
   <div class="ud-predictions">${signals
@@ -237,6 +253,7 @@ function paceReport(signals) {
         r,
       ) => `<article><b>${e(providerName(r.provider))} · ${r.minutes === 300 ? '5시간' : '주간'} ${+r.value.toFixed(1)}%</b>
       <strong class="${r.pressure ? 'ask' : ''}">${detail(r)}</strong>
+      <small>${r.fromAccount?text('계정 조회','Account read'):text('이전 관측','Previous reading')} · ${timeLabel(r.observed)}</small>
       <small>${r.rate ? +r.rate.toFixed(2) + '%p/시간 · ' : ''}초기화 ${timeLabel(r.reset)}</small></article>`,
     )
     .join('')}</div>

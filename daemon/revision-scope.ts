@@ -77,3 +77,38 @@ export function revisionOptions(run:Run,origin:string,canRestart:boolean) {
   })
 }
 export type RevisionOption=ReturnType<typeof revisionOptions>[number]
+
+// While checking there is no pending role question. Only a completed author
+// or planner may be a root. Include every consumer reached through the graph,
+// and never retain a candidate whose checker has not finished yet.
+export function checkRevisionOptions(run:Run,current:Run):RevisionOption[] {
+  const t=run.team!
+  const roles=Object.values(t.roles).filter(r=>r.identity)
+  if (!roles.length || roles.some(r=>!['completed','queued'].includes(r.state)) ||
+      t.candidates.some(c=>!['checking','passed','failed'].includes(c.state))) return []
+  const groups=candidateMembers(run)
+  const roots=roles.filter(r=>r.state==='completed'&&['plan','code','test','A','B'].includes(r.nodeRole??r.id))
+  const seen=new Set<string>()
+  return [...roots.map(r=>r.id),undefined].flatMap(root=>{
+    const dirty=root ? closure(run,[root]) : new Set(roles.map(r=>r.id))
+    const affected=roles.filter(r=>dirty.has(r.id))
+    if (root && affected.length===roles.length) return []
+    const preserve=roles.filter(r=>r.state==='completed'&&!dirty.has(r.id)).map(r=>r.id)
+    const invalidate=t.candidates.filter(c=>{
+      const group=groups.find(g=>g.id===c.id)
+      return !group || group.ids.some(id=>dirty.has(id))
+    }).map(c=>c.id)
+    if (!invalidate.length || (t.selected && !invalidate.includes(t.selected)) ||
+        t.candidates.some(c=>c.state==='checking'&&!invalidate.includes(c.id))) return []
+    const calls=roles.length-preserve.length
+    const ids=affected.map(r=>r.id).sort()
+    const key=JSON.stringify(ids)
+    if (seen.has(key) || t.calls+calls>t.maxCalls) return []
+    seen.add(key)
+    const recipients=affected.map(recipientLabel)
+    const digest=hashBody([current.id,current.stateVersion,t.instructionHash,ids,recipients,
+      roles.map(r=>[r.attemptId,r.state]),preserve,invalidate,calls,
+      t.candidates.map(c=>[c.attemptId,c.patchHash,c.state]),current.tool?.id])
+    return [{digest,roots:root?[root]:[],ids,recipients,preserve,invalidate,restart:true,calls}]
+  })
+}

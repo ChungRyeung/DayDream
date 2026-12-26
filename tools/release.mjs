@@ -9,9 +9,10 @@ import assert from 'node:assert/strict'
 
 const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
 const arg = process.argv.slice(2)
+const candidate = arg.length===1 && arg[0]==='--candidate'
 assert.ok(
-  !arg.length || (arg.length === 2 && arg[0] === '--source' && arg[1].trim()),
-  'Usage: node tools/release.mjs [--source NEW_DIRECTORY]',
+  !arg.length || candidate || (arg.length === 2 && arg[0] === '--source' && arg[1].trim()),
+  'Usage: node tools/release.mjs [--source NEW_DIRECTORY | --candidate]',
 )
 function read(name) {
   const path = join(root, name)
@@ -92,6 +93,7 @@ for (const name of [
   'cli/main.ts',
   'daemon/main.ts',
   'tools/release-files.json',
+  'tools/selection.mjs',
 ])
   assert.ok(files.has(name), name)
 // Keep an explicit, reviewed manifest even for lazy features. Check links
@@ -133,7 +135,7 @@ function exportFiles(folder) {
     writeFileSync(path, bytes, { flag: 'wx' })
   }
 }
-if (arg.length) {
+if (arg[0] === '--source') {
   const folder = resolve(arg[1])
   mkdirSync(folder)
   exportFiles(folder)
@@ -143,7 +145,14 @@ if (arg.length) {
   const dist = join(root, 'dist')
   mkdirSync(dist, { recursive: true })
   assert.equal(realpathSync.native(dist), dist, 'Distribution folder must not be a link')
-  const stem = 'DayDream-' + pkg.version + '-windows-x64.zip'
+  // Keep a development bundle distinct from the public release for the same
+  // package version. No author, machine, checkout location or timestamps.
+  const inventory = [...files].map(([path,bytes])=>({
+    path, size:bytes.length, sha256:createHash('sha256').update(bytes).digest('hex'),
+  }))
+  const sourceDigest = createHash('sha256').update(JSON.stringify(inventory)).digest('hex')
+  const suffix = candidate ? '-candidate-' + sourceDigest.slice(0,16) : ''
+  const stem = 'DayDream-' + pkg.version + suffix + '-windows-x64.zip'
   const folder = mkdtempSync(join(tmpdir(), 'daydream-release-'))
   try {
     const stage = join(folder, 'source')
@@ -192,6 +201,12 @@ if (arg.length) {
     }
     save(stem, bytes)
     save(stem + '.sha256', digest + '  ' + stem + '\n')
+    if(candidate) {
+      save(stem+'.manifest.json', JSON.stringify({
+        format:1, channel:'candidate', version:pkg.version, acceptance:'pending',
+        archive:stem, sha256:digest, sourceDigest, files:inventory,
+      },null,2)+'\n')
+    }
     console.log(stem, files.size + ' files', digest)
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 3 })

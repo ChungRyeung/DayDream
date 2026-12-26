@@ -212,6 +212,13 @@ export function review(preview) {
  ${kv('출처', p.proposed.source, true)}
  ${kv('복원 지점', p.restorePoint ? '현재 버전 r' + p.restorePoint : '설치 전 · 관리본 없음')}
  ${kv('새로 선언한 권한', list(p.added))}
+ ${p.linkDelta?.length ? fold('제공자별 연결과 권한 변화', p.linkDelta.map(change=>
+    `<article class="card plain"><b>${e(model(change.provider))} · ${({connect:'새로 연결',disconnect:'연결 해제',keep:'연결 유지'})[change.state]}</b>
+      ${change.instructionChanged ? hint('이 제공자에게 전달할 전용 지침이 바뀝니다.') : ''}
+      ${change.added.length ? kv('추가되는 선언',list(change.added)) : ''}
+      ${change.removed.length ? kv('빠지는 선언',list(change.removed)) : ''}
+      ${!change.added.length && !change.removed.length ? hint('요구 권한 변화 없음') : ''}</article>`
+    ).join(''), p.linkDelta.some(c=>c.state!=='keep'||c.instructionChanged||c.added.length)) : ''}
  ${p.delta ? fold('현재 관리본과 비교',delta(p.delta,p.previous,p.proposed),p.action==='update'||p.action==='restore') : ''}
  ${p.proposed.matrix ? fold('이 변경을 적용한 뒤 호환성',matrix(p.proposed.matrix)) : ''}
  ${hint('권한 선언을 확인하세요. 연결해도 도구 실행 권한은 부여되지 않습니다.')}

@@ -20,7 +20,7 @@ import {
   providerNotices,
   compact,
 } from './ui.js'
-import { defaultOllamaModel } from './graph.js'
+import { defaultOllamaModel, testRunner } from './graph.js'
 
 const spec = {
   'fix-and-test': {
@@ -62,6 +62,62 @@ const spec = {
 const enabled = (p, only) => p?.available && (!only || p.localOnlyVerified)
 const isTextLocal = (key) => key === 'ollama' || key === 'lmstudio'
 const isLocal = (key) => isTextLocal(key) || key === 'isolated'
+
+// Show what the current PC configuration can be used for. This is not an
+// entitlement check and cannot enable another route or replace a model ID.
+export function connectionScope(p) {
+  const en=globalThis.document?.documentElement?.lang==='en'
+  const pair=(ko,english)=>en?english:ko
+  const id=p.provider
+  const note=message=>`<p class="note">${e(message)}</p>`
+  if (isPaid(id)) {
+    const canvas=p.capabilities?.includes('canvas_owner_approval')
+    return note(paidHosts[id]+' · '+pair('등록된 API 설정 · 별도 과금과 호출별 동의','API settings · separate billing and approval per call')) +
+      note(canvas ? pair('PC 캔버스의 지원 노드에 한해 1회 승인 가능','Eligible PC canvas nodes support one-time consent')
+        : pair('캔버스 API 호출 꺼짐','Canvas API calls disabled'))
+  }
+  if (id==='manual') return note(pair('사용자 직접 편집만 가능','Owner edits only'))
+  if (id==='antigravity') return note(pair('직접 인계 전용 · ACP 연결은 자동 실행 권한을 제공하지 않습니다.',
+    'Manual handoff only. ACP connectivity does not grant unattended access.'))
+  if (id==='isolated') return note(pair('격리된 PC 로컬 전용 실행','Isolated local-only runs on this PC'))
+  if (isTextLocal(id)) {
+    const models = p.available && p.localOnlyVerified && Array.isArray(p.verifiedModels)
+      ? p.verifiedModels.filter(m=>p.models?.includes(m)) : []
+    return models.length ? fold(pair('로컬 추론 대상 모델','Local inference candidates')+' · '+models.length,
+      note(pair('봇·예약·모바일은 실행 시 모델과 공유 권한을 다시 확인합니다.',
+        'Bots, schedules and phone runs recheck model access and sharing at launch.')) + json(models))
+      : note(pair('현재 로컬 추론 전용 경로에 확인된 모델이 없습니다.','No model has been confirmed for local-only inference.'))
+  }
+  if (!['codex','claude','gemini'].includes(id))return ''
+  const methods=[pair('공식 CLI 로그인','Official CLI login')]
+  if (id==='gemini') methods.push(pair('조직 자격 필요','Organisation access required'))
+  else if(p.available) methods.push(pair('PC 직접 참여 지원 역할','Eligible PC live CLI roles'))
+  if (id==='codex' && p.available && p.currentTurnSteering) methods.push(pair('턴 개입 선택 가능','Optional turn steering'))
+  methods.push(pair('봇·예약·원격 신규 호출 제외','No new calls from bots, schedules or phones'))
+  return note(methods.join(' · '))
+}
+
+export function runnerSettings(settings, draft) {
+  if(!settings) return ''
+  const en=globalThis.document?.documentElement?.lang==='en'
+  const label = (ko,english)=>en?english:ko
+  const selected=new Set(split(draft.tests || '').map(testRunner).filter(Boolean))
+  const presence=value=>value ? label('설정됨','Configured') : label('미설정','Not set')
+  const rows = ['pytest','vitest'].map(key=>{
+    const image=settings[key+'Image']
+    const isolated=settings.docker && image
+    const chosen=selected.has(key)
+    const missing=chosen && !(draft.localOnly ? isolated : settings[key] || isolated)
+    return `<section><b>${key==='pytest'?'pytest':'Vitest 4'}${chosen?label(' · 초안에서 선택',' · In draft'):''}</b>
+      <p class="note">PC · ${presence(settings[key])} / Docker · ${presence(settings.docker)} / ${label('이미지','Image')} · ${presence(image)}</p>
+      ${missing?`<p class="ask">${label('실행 환경 설정이 필요합니다.','Configure the required runner before starting.')}</p>`:''}</section>`
+  })
+  return `<article class="card"><b>${label('선택 검사기 설정','Optional test runners')}</b>
+    <p class="note">${label('환경 변수 지정 여부만 표시합니다. 설치, 이미지, 플러그인, 실행 권한은 확인하지 않습니다.',
+      'Only configuration flags are shown. Installation, image availability, plugins and permissions are unverified.')}</p>
+    ${rows.join('')}
+    ${selected.size>1?`<p class="ask">${label('한 실행에서는 검사기 한 종류만 선택하세요.','Choose one test runner per run.')}</p>`:''}</article>`
+}
 const profileMessages = {
   ISOLATION_UNAVAILABLE: 'PC에서 지정한 Docker 경로, 로컬 이미지 ID와 모델 설정을 확인하세요.',
   ISOLATED_SCOPE_DENIED: 'PC 로컬 전용 실행에서 격리 에이전트의 훅과 추가 호출 설정을 해제하세요.',

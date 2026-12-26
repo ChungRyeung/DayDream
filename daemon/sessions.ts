@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join, relative } from 'node:path'
 import {
   active,
+  canReviseTurn,
   handoffPaths,
   Problem,
   looksSecret,
@@ -19,7 +20,8 @@ import { recipient, resolveRoute } from './providers.ts'
 import { localPreview } from './local-models.ts'
 import type {LocalView} from './local-trace.ts'
 import { requireVerifiedLocal, requiresLocalInference } from './provider-policy.ts'
-import { resolveResources } from './resources.ts'
+import { resolveResources, scanResources } from './resources.ts'
+import { checkSkillLinks } from './skills-catalog.ts'
 import { collectSelection, approvedPath, type TextFile } from './workspace.ts'
 import type { Store } from './store.ts'
 import type { Trees } from './review.ts'
@@ -39,11 +41,12 @@ type Session = {
   paused?: boolean
   revokedAt?: string
 }
-type Lineage = { session: string; epoch: number; pins: string[]; expiresAt?: string }[]
+type Lineage = { session: string; epoch: number; pins: string[]; expiresAt?: string; originRun?: string }[]
 type Message = ReturnType<typeof messageInput.parse>
 type Resources = Awaited<ReturnType<typeof resolveResources>>
 type Route = NonNullable<Run['route']>
 type Context = {
+  revisionOf?: { instructionVersion: number; patchHash: string; phase: string; affected: string[] }
   localView?: LocalView
   route: Route
   source?: string
@@ -212,7 +215,45 @@ function sameScope(a: RunInput, b: RunInput) {
 export function selectionFor(input: RunInput) {
   return { ...input, files: [...input.files, ...input.tests] }
 }
-export function resourceSelection(input: RunInput, store?: Store) {
+// A branch can depend on a prior model's code without selecting its skills
+// again. Recheck the original recipient's grants, never send those skills
+// to the new recipient. Older saved branches have no originRun and use the
+// source session's current head, which is fixed to the same scope per epoch.
+function inheritedSkills(store: Store, dir: string, lineage: Lineage, own?: string) {
+  const native = new Map<string,string>()
+  for (const src of lineage) {
+    if (src.session === own) continue
+    const session = store.find<Session>('session',src.session)
+    if (!session || session.epoch !== src.epoch || expired(src.expiresAt)) return fail('CONTEXT_REVOKED')
+    const origin = store.get(src.originRun ?? session.head)
+    if (origin.hostSessionId !== src.session || origin.input.dir !== dir) return fail('CONTEXT_SCOPE_CHANGED')
+    const c = store.read<Context>('context',origin.id)
+    if (hashBody(c)!==origin.contextHash) return fail('RESOURCE_CHANGED')
+    checkSkillLinks(store,dir,c.route.provider,c.skills)
+    for (const item of c.skills) {
+      if (item.source.startsWith('managed/')) continue
+      if (native.has(item.id) && native.get(item.id)!==item.fingerprint) return fail('RESOURCE_CHANGED')
+      native.set(item.id,item.fingerprint)
+    }
+  }
+  return native
+}
+export async function resourceSelection(input: RunInput, store?: Store) {
+  if (store && (input.session || input.checkpoint)) {
+    const own = input.session ? store.find<Session>('session',input.session) : undefined
+    const origin = own?.head ?? input.checkpoint
+    if (!origin) return fail('SESSION_NOT_FOUND')
+    const previous = store.read<Context>('context',origin)
+    if (!own || !requiresReset(own,previous)) {
+      const native = inheritedSkills(store,input.dir,previous.lineage,own?.id)
+      if (native.size) {
+        const inventory=await scanResources(input.dir,'',store)
+        for (const [id,hash] of native)
+          if (!inventory.skills.some(s=>s.id===id && s.compatibility!=='blocked' && s.fingerprint===hash))
+            fail('RESOURCE_CHANGED')
+      }
+    }
+  }
   return resolveResources(input.dir, recipient(input), input.skills ?? [], input.hooks ?? [], store)
 }
 export function useCandidate(files: TextFile[], parent: Run | undefined, store: Store, input: RunInput) {
@@ -308,6 +349,24 @@ export class Sessions {
         fail('CONTEXT_REVOKED')
     }
   }
+  checkSources(dir:string, own:string|undefined, context:Context) {
+    this.checkLineage(context.lineage)
+    inheritedSkills(this.store,dir,context.lineage,own)
+    checkSkillLinks(this.store,dir,context.route.provider,context.skills)
+    checkPoints(this.store,context.sourcePoints)
+  }
+  // Called inside the same receipt transaction as the revocation. Do not
+  // leave a dependent branch displaying a turn as scheduled until settlement.
+  stopDependentTurns(session:string, pointId?:string) {
+    for (const runId of this.store.keys('pending-turn')) {
+      if (!this.store.pending(runId)) continue
+      const c=this.store.find<Context>('context',runId)
+      const linked=pointId
+        ? c?.sourcePoints?.some(ref=>ref.session===session && ref.id===pointId)
+        : c?.lineage.some(src=>src.session===session)
+      if (linked) this.store.stopQueue(runId,'blocked','CONTEXT_CHANGED')
+    }
+  }
   memory(id: string, body: ReturnType<typeof memoryInput.parse>) {
     const s = this.assertOpen(id)
     if (s.revision !== body.revision) fail('STALE_SESSION')
@@ -345,6 +404,7 @@ export class Sessions {
       }
       s.epoch++
       s.revokedAt = new Date().toISOString()
+      this.stopDependentTurns(id)
     }
     s.revision++
     this.store.save('session', s.id, s)
@@ -362,9 +422,61 @@ export class Sessions {
       (r.parentId&&own.has(r.parentId))||
       this.store.find<Context>('context',r.id)?.lineage?.some(src=>src.session===id)
     )).map(r=>r.id):[]
+    const head=runs.find(r=>r.id===s.head)
+    const attachable=new Set<string>()
+    let restriction:string|undefined
+    let needsSanitizedStart=false
+    let sanitizedAt:number|undefined
+    if (head && s.status!=='deleted') {
+      try {
+        const c=this.context(head)
+        if (hashBody(c)!==head.contextHash) fail('RESOURCE_CHANGED')
+        needsSanitizedStart=requiresReset(s,c) && !head.input.nativeCodex
+        this.checkSources(head.input.dir,id,c)
+        // Same 96-turn window and sanitization boundary as plan(). A prior
+        // 'history' exclusion must not hide the newly sanitized conversation.
+        for (let i=runs.length-1;i>=Math.max(0,runs.length-96);i--) {
+          const r=runs[i]
+          if (r.collected) break
+          const ctx=this.context(r)
+          if (requiresReset(s,ctx)) break
+          attachable.add(r.id)
+          if (ctx.mode==='sanitized') {
+            sanitizedAt=r.turn
+            break
+          }
+        }
+      } catch (error) {
+        attachable.clear()
+        restriction=error instanceof Problem ? error.message : 'CONTEXT_REVOKED'
+      }
+    }
+    // Show only delivery metadata for downstream conversations. Never copy
+    // prompts, pinned rules or provider handles into the source session.
+    const family=new Set(own)
+    const branches=new Map<string,{runId:string;provider?:string;model?:string;delivery?:Run['delivery'];restricted:boolean}>()
+    if (s.status!=='deleted') for (let i=all.length-1;i>=0;i--) {
+      const r=all[i]
+      if (!r.hostSessionId || own.has(r.id) || r.sessionState==='deleted' ||
+          !r.parentId || !family.has(r.parentId)) continue
+      const c=this.store.find<Context>('context',r.id)
+      const source=c?.lineage.find(src=>src.session===id)
+      if (!c || !source) continue
+      family.add(r.id)
+      let restricted=source.epoch!==s.epoch || expired(source.expiresAt)
+      try { checkPoints(this.store,c.sourcePoints?.filter(p=>p.session===id)) }
+      catch { restricted=true }
+      branches.set(r.hostSessionId,{runId:r.id,provider:r.route?.provider,
+        model:r.actualModel??r.route?.model,delivery:r.delivery,restricted})
+    }
     return {
       ...s,
-      headVersion:runs.find(r=>r.id===s.head)?.stateVersion,
+      headVersion:head?.stateVersion,
+      restriction,
+      needsSanitizedStart,
+      sanitizedAt,
+      branchCount:branches.size,
+      branches:[...branches.values()].reverse().slice(0,32),
       dependents,
       canManage:!pending&&!s.paused&&runs.every(r=>!active.includes(r.state)&&!r.paused&&
         !['waiting_approval','review_blocked','applying','recovery_required','reject_pending','unknown'].includes(r.state)&&
@@ -383,8 +495,12 @@ export class Sessions {
       pins: s.pins.map((p) => ({ ...p, expired: expired(p.expiresAt) })),
       turns: (s.status==='deleted'?[]:runs).map((r) => ({
         runId: r.id,
+        attachable:attachable.has(r.id) && !head?.input.nativeCodex && (!s.status || s.status==='open'),
         submissionId: r.submissionId,
         sequence: r.turn,
+        submissionSequence: r.submissionSequence,
+        instructionVersion: r.instructionVersion ?? r.turn,
+        supersededBy: r.supersededBy,
         state: r.state,
         delivery: r.delivery,
         providerSessionId: r.sessionId,
@@ -399,6 +515,9 @@ export class Sessions {
   describeRun(run: Run) {
     const root = attemptRoot(this.store,run.attemptId)
     const context = this.store.find<Context>('context', run.id)
+    const memory = run.hostSessionId ? this.describe(run.hostSessionId) : undefined
+    const nativeCurrent = !!memory && memory.head===run.id && !memory.restriction &&
+      (!memory.status || memory.status==='open') && !memory.paused && !run.collected
     const team = run.team
     const selected = team?.candidates.find((c) => c.id === team.selected)
     const proofs = team ? roleProof(this.store, run.id) : {}
@@ -458,8 +577,10 @@ export class Sessions {
       continuation: run.input.nativeCodex
         ? {
             mode: 'codex_app_server',
-            currentTurnSteering: run.state === 'running' && run.delivery === 'accepted',
-            nativeResume: run.delivery === 'completed',
+            currentTurnSteering: nativeCurrent && run.state === 'running' && run.delivery === 'accepted',
+            nativeResume: nativeCurrent && run.delivery === 'completed' && !!run.sessionId &&
+              !['failed','cancelled'].includes(run.state) && !run.steering?.some(s=>s.status!=='accepted') &&
+              !!this.store.find('native-binding',run.id),
             steering: run.steering,
           }
         : run.hostSessionId && {
@@ -522,7 +643,7 @@ export class Sessions {
         : undefined,
       skills: context?.skills.map((s) => ({ ...s, delivery: run.delivery, invocations: null })),
       hookEvents: run.hookEvents ?? [],
-      memory: run.hostSessionId ? this.describe(run.hostSessionId) : undefined,
+      memory,
       paused: !!run.paused,
     }
   }
@@ -564,9 +685,14 @@ export class Sessions {
   needsRefresh(input: RunInput, parent: Run) {
     return !!input.session && requiresReset(this.get(input.session), this.context(parent))
   }
-  async plan(input: RunInput, simulation = false) {
+  async plan(input: RunInput, simulation = false, reviseVersion?: number) {
     const parent = this.parent(input),
       session = input.session ? this.get(input.session) : undefined
+    if (reviseVersion !== undefined) {
+      if (!session || !parent || !canReviseTurn(parent) ||
+          reviseVersion !== (parent.instructionVersion ?? parent.turn ?? 1)) fail('STALE_TURN')
+      if (this.store.pending(parent!.id)) fail('NEXT_TURN_PENDING')
+    }
     if (parent?.input.localInference) input.localInference = true
     if(input.localSteps && requiresLocalInference(input))fail('LOCAL_TOOLS_PC_REQUIRED')
     const provider = recipient(input)
@@ -611,7 +737,7 @@ export class Sessions {
       )
         fail('CONTEXT_SCOPE_CHANGED')
       if (
-        active.includes(parent.state) ||
+        (active.includes(parent.state) && reviseVersion === undefined) ||
         ['applying', 'recovery_required', 'unknown', 'reject_pending'].includes(parent.state)
       )
         fail('TURN_BUSY')
@@ -786,9 +912,14 @@ export class Sessions {
       resources.hooks.map((h) => h.fingerprint),
     ])
     const grantEpoch = this.store.find<Grant>('trust', grantKey)?.epoch ?? 0
-    const lineage = reset ? [] : (previous?.lineage ?? [])
+    const lineage = reset ? [] : (previous?.lineage ?? []).map(src =>
+      input.checkpoint && src.session===parent?.hostSessionId ? {...src,originRun:input.checkpoint} : src)
     const data = {
       route,
+      ...(reviseVersion !== undefined && parent ? {revisionOf: {
+        instructionVersion: reviseVersion, patchHash: parent.patchHash!, phase: parent.phase,
+        affected: parent.changed ?? [],
+      }} : {}),
       hostPlanHash:host?.fingerprint,
       ...(localView?{localView}:{}),
       source: parent?.id,
@@ -853,18 +984,14 @@ export class Sessions {
       ? this.get(input.session)
       : { id: randomUUID(), head: '', revision: 1, epoch: 0, pins: [], excluded: [] }
     if (input.session && (s.revision !== context.revision || s.paused)) fail('STALE_SESSION')
-    this.checkLineage(context.lineage)
-    checkPoints(this.store, context.sourcePoints)
+    this.checkSources(input.dir,s.id,context)
     if (context.pinIds.some((id) => !s.pins.some((p) => p.id === id && !expired(p.expiresAt))))
       fail('CONTEXT_REVOKED')
-    if (parent && input.session && ['waiting_approval', 'review_blocked'].includes(parent.state)) {
-      this.store.revise(parent.id, {
-        state: 'superseded',
-        phase: 'superseded',
-        review: undefined,
-        decisionHash: undefined,
-      })
-    }
+    const replacing = context.revisionOf
+    if (replacing && (!input.session || !parent || !canReviseTurn(parent) ||
+        replacing.patchHash !== parent.patchHash || (parent.instructionVersion ?? parent.turn ?? 1) !== replacing.instructionVersion ||
+        !input.planHash || this.store.pending(parent.id))) fail('STALE_TURN')
+    if (!replacing && parent && active.includes(parent.state)) fail('TURN_BUSY')
     const line = {
       session: s.id,
       epoch: s.epoch,
@@ -876,16 +1003,33 @@ export class Sessions {
     }
     const lineage = context.lineage.filter((l) => l.session !== s.id)
     const stored = { ...context, lineage: [...lineage, line] }
+    const queued = parent && this.store.pending(parent.id)?.items?.find(item => item.key === key)
+    const submissionSequence = input.session ? queued?.sequence ?? (s.submissions ?? 0) + 1 : undefined
     const run = this.store.create(key, input, {
       hostSessionId: s.id,
       parentId: parent?.id,
       turn: input.session ? (parent?.turn ?? 0) + 1 : 1,
+      instructionVersion: input.session ? (parent?.instructionVersion ?? parent?.turn ?? 0) + 1 : 1,
+      submissionSequence,
+      replacesActive: replacing ? true : undefined,
       route: context.route,
       contextHash: hashBody(stored),
       delivery: 'queued',
     })
+    if (parent && input.session && (replacing || ['waiting_approval', 'review_blocked'].includes(parent.state))) {
+      const close = {
+        supersededBy: run.id,
+        generation: (parent.generation ?? 0) + 1,
+        review: undefined, decisionHash: undefined, tool: undefined, hookRequest: undefined,
+      }
+      // Commit the child and revoke all outstanding decisions together. The
+      // engine drains the old checker before it starts the new model request.
+      if (replacing) this.store.step(parent.id, { ...close, state: 'cancelling', phase: 'rework_draining' })
+      else this.store.revise(parent.id, { ...close, state: 'superseded', phase: 'superseded' })
+    }
     this.store.save('context', run.id, stored)
-    this.store.save('session', s.id, { ...s, head: run.id, revision: s.revision + 1 })
+    this.store.save('session', s.id, { ...s, head: run.id, revision: s.revision + 1,
+      submissions: Math.max(s.submissions ?? 0, submissionSequence ?? 0) })
     return run
   }
   validateDispatch(run: Run, resources?: Resources) {
@@ -895,8 +1039,7 @@ export class Sessions {
       (resources && resources.fingerprint !== context.resourceHash)
     )
       fail('RESOURCE_CHANGED')
-    this.checkLineage(context.lineage)
-    checkPoints(this.store, context.sourcePoints)
+    this.checkSources(run.input.dir,run.hostSessionId,context)
     if (this.grant(context).epoch !== context.grantEpoch) fail('HOOK_REVOKED')
     const s = this.assertOpen(run.hostSessionId!)
     if (s.head !== run.id || s.paused) fail('STALE_SESSION')

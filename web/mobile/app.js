@@ -4,6 +4,7 @@ import {
   pairingToken,
   matches,
   matchesBot,
+  decisionDeadline,
   permitted,
   payload,
   notificationChanges,
@@ -24,6 +25,7 @@ let invitation,
   pairedOnce,
   pairBusy = false
 let source, watchdog, reconnect, heartbeat, noticeTimer, installer, appliedCursor
+let deadlineTimer, deviceId
 let epoch = 0,
   readId = 0,
   decision,
@@ -68,6 +70,20 @@ function acknowledge(mine){
     if(!s.online||!s.session||mine!==epoch||!appliedCursor)return
     void api('/events/bookmark',{cursor:appliedCursor},{'X-CSRF-Token':s.session.csrfToken}).catch(()=>{})
   },600)
+}
+// Acknowledge the delivery notice only. If this POST or the original reply
+// gets lost, the PC will show the notice in this device's next snapshot.
+async function seen(key, manual = false) {
+  if (!s.session || document.hidden) return
+  const mine = epoch
+  try {
+    await api('/requests/seen', { key }, { 'X-CSRF-Token': s.session.csrfToken })
+    if (manual && mine === epoch) notice('목록에서 확인 처리했습니다.')
+  } catch (error) {
+    if (mine !== epoch) return
+    if (error.status === 401) return expired()
+    if (manual) notice('표시를 갱신하지 못했습니다. 원래 요청을 다시 보내지 마세요.')
+  }
 }
 
 // Keep the endpoint in PushManager. Never persist the user's subscription in
@@ -217,6 +233,8 @@ function reset() {
   epoch++
   readId++
   source?.close()
+  source = undefined
+  clearTimeout(deadlineTimer)
   clearTimeout(watchdog)
   clearTimeout(reconnect)
   s.online = false
@@ -225,12 +243,18 @@ function reset() {
   dock.replaceChildren()
   closeSheet()
 }
+function clearDevice() {
+  deviceId = appliedCursor = previous = uncertain = s.runId = s.botId = s.last = s.pending = undefined
+  s.page = 'home'
+  status.textContent = ''
+  clearTimeout(noticeTimer)
+}
 function unpaired(message) {
   reset()
+  clearDevice()
   scheduleReminders(false)
   clearAlerts([])
-  appliedCursor = previous = uncertain = s.runId = s.botId = claim = undefined
-  s.page = 'home'
+  claim = undefined
   clearTimeout(pairingTimer)
   page.innerHTML = ui.welcome(message, !!invitation)
 }
@@ -367,10 +391,40 @@ function notify(snapshot) {
   previous = next
 }
 
+function reference(action, index) {
+  if (action === 'run') return s.snapshot.flows[index]
+  if (action === 'human') return s.detail?.human?.[index]
+  if (action === 'retry') return s.detail?.roles?.[index]
+  if (action === 'bot-toggle') return s.bot?.rules[index]
+  if (action === 'bot-reply' || action === 'bot-retract') return s.bot?.items[index]
+}
+function refreshDeadlines() {
+  clearTimeout(deadlineTimer)
+  if (!s.session) return
+  const now = Date.now()
+  let next = Date.parse(s.session.device.expiresAt)
+  if (!(next > now)) return expired()
+  for (const btn of document.querySelectorAll('[data-act]')) {
+    const { act, index } = btn.dataset
+    const end = decisionDeadline(act, s.detail, reference(act, index))
+    btn.disabled = !!s.pending || !(end > now)
+    if (end > now) next = Math.min(next, end)
+  }
+  if (decision) {
+    const end = Math.min(decisionDeadline(decision.action, s.detail, decision.ref),decision.retry?.plan.expires??Infinity)
+    if (end > now) next = Math.min(next, end)
+    else {
+      closeSheet()
+      notice('대상이 변경되었습니다. 최신 정보를 다시 검토하세요.')
+    }
+  }
+  // Long-lived device grants can exceed the browser's signed timer range.
+  deadlineTimer = setTimeout(refreshDeadlines, Math.min(next - now, 2_147_483_647))
+}
 function render() {
   if (!s.online) return
   const meterOpen = page.querySelector('.meter')?.open
-  topbar.innerHTML = ui.header(s.page === 'detail')
+  topbar.innerHTML = ui.header(s.page === 'detail', s.page === 'home' ? 0 : s.snapshot.unconfirmed?.length)
   if (s.page === 'detail') {
     page.innerHTML = s.detail
       ? ui.detail(s.detail)
@@ -395,7 +449,7 @@ function render() {
   }
   const meter = page.querySelector('.meter')
   if (meter && meterOpen) meter.open = true
-  for (const btn of document.querySelectorAll('[data-act]')) btn.disabled = !!s.pending
+  refreshDeadlines()
 }
 function navigate(view, id) {
   if (!s.online) return
@@ -462,6 +516,7 @@ async function loadDetail() {
 function snapshot(next) {
   const first = !s.online
   const old = s.snapshot?.cursor
+  const priorCount = s.snapshot?.unconfirmed?.length ?? 0
   if (!next.cursor || !Array.isArray(next.runs) || !Array.isArray(next.flows)) throw Error('snapshot')
   s.last = Date.now()
   s.online = true
@@ -469,6 +524,8 @@ function snapshot(next) {
   if (first && s.page === 'settings') void loadPush()
   notify(next)
   if (old === next.cursor && !first) return
+  if (!first && priorCount !== (next.unconfirmed?.length ?? 0))
+    topbar.innerHTML = ui.header(s.page === 'detail', s.page === 'home' ? 0 : next.unconfirmed?.length)
   if (
     decision &&
     (!permitted(s, decision.action, decision.ref) ||
@@ -501,7 +558,7 @@ function pulse() {
   watchdog = setTimeout(connectionLost, 18000)
 }
 async function connect() {
-  if (claim || invitation || (pairBusy && !pairedOnce)) return
+  if (document.hidden || claim || invitation || (pairBusy && !pairedOnce)) return
   reset()
   page.innerHTML = '<p class="empty" role="status">PC와 동기화하는 중…</p>'
   if (!navigator.onLine) return connectionLost()
@@ -509,8 +566,16 @@ async function connect() {
   try {
     const session = await api('/session')
     if (mine !== epoch) return
+    if (!session?.device?.id || !session.csrfToken || !(Date.parse(session.device.expiresAt) > Date.now()))
+      return expired()
+    // A different tab can replace the cookie while this view is suspended.
+    // Its identity must not inherit the old cursor or a pending request.
+    if (deviceId && deviceId !== session.device.id) clearDevice()
+    deviceId = session.device.id
     pairedOnce = true
     s.session = session
+    refreshDeadlines()
+    if (mine !== epoch) return
     if (uncertain) {
       const key = uncertain
       try {
@@ -523,7 +588,7 @@ async function connect() {
           notice('PC에서 이전 요청을 확인했습니다.')
         }
       } catch (error) {
-        if (error.status !== 404) throw error
+        if (error.status !== 404 && error.status !== 403) throw error
         if (mine !== epoch) return
         notice('PC에서 이전 요청을 찾지 못했습니다. 실행 상태를 먼저 확인하세요.')
       }
@@ -564,15 +629,11 @@ async function connect() {
 function showDecision(button) {
   const { act: action, index } = button.dataset
   const r = s.detail
-  let ref
-  if (action === 'run') ref = s.flow = s.snapshot.flows[index]
-  if (action === 'human') ref = r?.human?.[index]
-  if (action === 'bot-toggle') ref = s.bot?.rules[index]
-  if (action === 'bot-reply' || action === 'bot-retract') ref = s.bot?.items[index]
+  let ref = reference(action, index)
+  if (action === 'run') s.flow = ref
   if (!permitted(s, action, ref)) return notice('최신 상태를 확인하세요.')
   if (action === 'prepare' && index !== '') ref = r.candidates[index]
   if (action === 'decide') ref = index
-  if (action === 'retry') ref = r.roles[index]
   if (action === 'comment')
     ref = {
       role: r.roles[index],
@@ -582,11 +643,43 @@ function showDecision(button) {
     }
   decision = { action, ref }
   modal.innerHTML = ui.sheet(action, r, ref)
+  if (action === 'undo' || action === 'prepare')
+    ui.refreshGroupSummary(modal.querySelector('#decision'), r, ref, action)
   modal.showModal()
+  refreshDeadlines()
 }
 
+async function previewRetry(form,draft) {
+  const current=decision,mine=epoch
+  current.reading=true
+  lockForm(form,true)
+  form.querySelector('[data-nav="close"]').disabled=false
+  form.querySelector('#error').textContent=locale()==='en'?'Preparing the plan…':'계획을 계산하고 있습니다…'
+  try{
+    const plan=await api('/runs/'+encodeURIComponent(s.runId)+'/retry/preview',draft,
+      {'X-CSRF-Token':s.session.csrfToken})
+    if(mine!==epoch||decision!==current||document.hidden)return
+    if(!permitted(s,'retry',current.ref)||plan.expires<=Date.now()||!plan.ticket||
+      plan.role!==draft.role||s.detail.cursor!==draft.cursor)throw Error('STALE_RUN')
+    current.retry={plan,draft}
+    modal.innerHTML=ui.sheet('retry',s.detail,current.ref,current.retry)
+    modal.querySelector('#sheet-title').focus({preventScroll:true})
+    modal.querySelector('.scroll').scrollTop=0
+    refreshDeadlines()
+  }catch(err){
+    if(mine!==epoch||current!==decision)return
+    if(err.status===401)return expired()
+    if(err.status===409||err.status===403){
+      closeSheet()
+      notice('상태가 바뀌었습니다. 다시 확인하세요.')
+      return connect()
+    }
+    lockForm(form,false)
+    form.querySelector('#error').textContent=locale()==='en'?'Could not prepare the plan. Nothing was sent to the model.':'계획을 불러오지 못했습니다. 모델에 전송하지 않았습니다.'
+  }finally{current.reading=false}
+}
 async function submit(form) {
-  if (!decision || s.pending) return
+  if (!decision || s.pending || decision.reading) return
   const { action, ref } = decision
   if (!navigator.onLine || Date.now() - heartbeat > 18000) return connectionLost()
   if (!permitted(s, action, ref)) {
@@ -596,7 +689,16 @@ async function submit(form) {
   }
   let body
   try {
-    body = payload(action, s.detail, new FormData(form), ref)
+    if(action==='retry'&&decision.retry){
+      const {plan,draft}=decision.retry
+      if(!form.elements.consent.checked||plan.expires<=Date.now()||draft.cursor!==s.detail.cursor||
+        draft.stateVersion!==s.detail.stateVersion)throw Error('상태가 바뀌었습니다. 다시 확인하세요.')
+      body={...draft,ticket:plan.ticket,allowSend:true}
+    }else{
+      body = payload(action, s.detail, new FormData(form), ref)
+      if(action==='retry')return previewRetry(form,body)
+    }
+    if (action.startsWith('bot-') && s.bot?.publication) body.publication = s.bot.publication
   } catch (error) {
     form.querySelector('#error').textContent = t(error.message)
     return
@@ -613,25 +715,32 @@ async function submit(form) {
           : action === 'run'
             ? '/flows/run'
             : '/runs/' + encodeURIComponent(s.runId) + '/' + action
-  const headers = { 'X-CSRF-Token': s.session.csrfToken, 'Idempotency-Key': key }
+  const mine = epoch
+  const headers = { 'X-CSRF-Token': s.session.csrfToken, 'Idempotency-Key': key,
+    ...(action === 'logout' ? {} : { 'X-DayDream-Receipt': '1' }) }
   s.pending = key
   closeSheet()
   render()
   notice('PC에서 요청을 처리하고 있습니다.')
   try {
     const result = await api(path, body, headers)
+    if (s.pending !== key || deviceId !== device) return
+    if (mine !== epoch || document.hidden) return
     if (action === 'logout') {
       void unsubscribeBrowser().catch(() => notice('브라우저 설정에서 알림 권한도 해제하세요.'))
+      unpaired()
       notice('연결을 해제했습니다.')
-      return unpaired()
+      return
     }
-    if (device !== s.session?.device.id) return
     if (result.runId) {
       s.runId = result.runId
       s.page = 'detail'
     }
+    void seen(key)
     notice(action === 'comment' ? '의견을 저장했습니다.' : 'PC에서 요청을 처리했습니다.')
   } catch (error) {
+    if (s.pending !== key || deviceId !== device) return
+    if (mine !== epoch || document.hidden) return
     if (error.status === 401) return expired()
     if (!error.status || error.status >= 500) {
       if (action !== 'logout') uncertain = key
@@ -640,14 +749,21 @@ async function submit(form) {
       ['LOCAL_INFERENCE_REQUIRED', 'LOCAL_ONLY_UNVERIFIED', 'RESEARCH_MODEL_RESTRICTED'].includes(error.code)
     ) {
       notice('모델 호출을 시작할 수 없습니다. PC에서 로컬 서버 상태와 모델 사용 조건을 확인하세요.')
+    } else if (error.status === 409) {
+      notice('요청 상태가 바뀌었습니다. 다른 기기의 결정과 최신 실행 상태를 확인하세요.')
     } else if (error.status === 403) {
       notice('현재 권한으로 요청할 수 없습니다. PC에서 확인하세요.')
     } else {
       notice('요청을 처리할 수 없습니다. 최신 상태와 입력을 확인하세요.')
     }
   } finally {
-    s.pending = undefined
-    if (!claim && !invitation && !document.querySelector('#pair')) connect()
+    if (s.pending === key) {
+      s.pending = undefined
+      // A reply from an earlier connection must not dismiss a newly opened
+      // detail or decision. The current stream carries the receipt and state.
+      if (mine !== epoch && action !== 'logout' && s.online) render()
+      else if (!claim && !invitation && !document.querySelector('#pair')) connect()
+    }
   }
 }
 document.addEventListener('submit', (event) => {
@@ -656,6 +772,12 @@ document.addEventListener('submit', (event) => {
   if (event.target.id === 'decision') submit(event.target)
 })
 document.addEventListener('change', (event) => {
+  if (decision && event.target.matches('#decision input[name="group"]')) {
+    const form = event.target.form
+    // Confirm again if the owner changed the restoration selection.
+    if (form.elements.consent) form.elements.consent.checked = false
+    ui.refreshGroupSummary(form, s.detail, decision.ref, decision.action)
+  }
   if(pushSettings && event.target.matches('[data-push-topic]')){
     const name=event.target.dataset.pushTopic
     pushSettings.topics=event.target.checked?[...new Set([...pushSettings.topics,name])]:
@@ -695,9 +817,25 @@ document.addEventListener('click', (event) => {
   }
   const { nav, run, act } = button.dataset
   if (nav === 'close') return closeSheet()
+  if(button.hasAttribute('data-retry-edit')&&decision?.retry){
+    const {draft}=decision.retry
+    decision.retry=undefined
+    modal.innerHTML=ui.sheet('retry',s.detail,decision.ref)
+    const fields=modal.querySelector('form').elements
+    fields.profile.value=draft.profile
+    fields.memo.value=draft.memo||''
+    fields.profile.focus()
+    return refreshDeadlines()
+  }
   if (nav === 'reload') return connect()
   if (!s.online || s.pending) return
   if (!navigator.onLine || Date.now() - heartbeat > 18000) return connectionLost()
+  if (button.dataset.seen) {
+    const key = button.dataset.seen
+    if (!s.snapshot.unconfirmed?.some(row => row.key === key)) return
+    button.disabled = true
+    return void seen(key, true).finally(() => { button.disabled = false })
+  }
   if (button.dataset.push) return void changePush(button.dataset.push)
   if (button.dataset.choice !== undefined && decision?.action === 'bot-reply') {
     const input = modal.querySelector('textarea[name="answer"]')
@@ -722,7 +860,15 @@ window.addEventListener('offline', () => {
 window.addEventListener('online', () => {
   if (!s.online && !document.querySelector('#pair')) connect()
 })
+function suspend() {
+  if (!claim && !document.querySelector('#pair')) {
+    reset()
+    page.replaceChildren()
+    status.textContent = ''
+  }
+}
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return suspend()
   if (
     document.visibilityState === 'visible' &&
     !claim &&
@@ -734,12 +880,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pageshow', (event) => {
   if (event.persisted && !claim && !document.querySelector('#pair')) connect()
 })
-window.addEventListener('pagehide', () => {
-  if (!claim && !document.querySelector('#pair')) {
-    reset()
-    page.replaceChildren()
-  }
-})
+window.addEventListener('pagehide', suspend)
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault()
   installer = event

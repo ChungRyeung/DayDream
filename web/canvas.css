@@ -144,6 +144,13 @@
 #cv-surface.grabbing {
   cursor: grabbing;
 }
+.cv-marquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 8;
+  border: 2px dashed var(--cv-data);
+  background: color-mix(in srgb, var(--cv-data) 14%, transparent);
+}
 #cv-world,
 #cv-lines {
   position: absolute;
@@ -466,6 +473,7 @@
   max-width: 95%;
 }
 #cv-banner .cv-inset {
+  flex-wrap: wrap;
   padding-left: 14px;
   gap: 9px;
 }
@@ -590,6 +598,19 @@
 #cv-detail .row {
   gap: 8px;
 }
+.cv-comparison {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:var(--dd-gap, 8px);
+}
+.cv-comparison h4 { margin:6px 0 0 }
+.cv-comparison .kv > span:last-child,.cv-comparison p { white-space:pre-wrap; overflow-wrap:anywhere }
+.cv-comparison .cv-comp-entry { padding:5px 0; border-bottom:1px solid var(--line) }
+.cv-comparison .cv-comp-entry:last-child { border:0 }
+.cv-comparison .cv-comp-entry b { color:var(--secondary);font-size:var(--dd-caption,12px) }
+.cv-comparison button { white-space:normal; max-width:100%; overflow-wrap:anywhere; height:auto }
+.cv-comparison details > .inside { overflow-x:auto; max-height:min(52dvh,460px) }
 #cv-detail .cv-issues button {
   width: 100%;
   justify-content: flex-start;

@@ -1,4 +1,19 @@
 .dd-grip { display: none }
+#studio .part-card:focus-visible, #canvas .cv-node-head:focus-visible {
+  outline:3px solid var(--primary); outline-offset:-4px;
+}
+@media (forced-colors: active) {
+  #canvas .cv-wire .cv-stroke, #canvas #cv-preview {
+    forced-color-adjust:none; stroke:CanvasText; opacity:1; stroke-width:2.5px;
+  }
+  #canvas .cv-wire.control .cv-stroke { stroke-dasharray:10 3 2 3 }
+  #canvas .cv-wire.picked .cv-stroke, #canvas .cv-wire.near .cv-stroke { stroke:Highlight; stroke-width:4px }
+  #canvas #cv-arrow path { forced-color-adjust:none; fill:CanvasText }
+  #canvas .cv-wire .cv-hit { forced-color-adjust:none; stroke:transparent; fill:none }
+  #canvas .cv-node.selected, #studio .dd-current { outline:3px double Highlight; outline-offset:-3px }
+  #canvas .cv-pin.connected i { background:Highlight; forced-color-adjust:none }
+  .dd-split .dd-grip { border:1px solid ButtonText }
+}
 .dd-split #canvas {
   position: fixed;
   inset: 0 auto 0 0;
@@ -20,7 +35,8 @@
 .dd-split #cv-head .cv-top-actions [data-act=bots],.dd-split #cv-head .cv-top-actions [data-act=remote] { display:none }
 .dd-split #canvas > #pane { height:39dvh; border-top:1px solid var(--line); overflow:auto; background:var(--base) }
 .dd-split #canvas > #pane .bar { flex:none }
-.dd-split .cv-top-actions { min-width: 0; overflow-x: auto; scrollbar-width: thin }
+.dd-split .cv-top-actions { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: thin }
+.dd-split #cv-foot > * { flex: none }
 .dd-split .cv-top-actions > * { flex-shrink: 0 }
 .dd-split .cv-top-actions [data-cv=panel] { order: -2 }
 .dd-split .cv-top-actions [data-cv=exit] { order: -1 }
@@ -66,14 +82,39 @@
 @container studio (max-width:639px) {
   .part-grid:not(.part-focus) { grid-template-columns:minmax(0,1fr) }
 }
-@media (max-width:840px) {
+/* Keep short landscape windows side by side. The swarm and terminal
+   controls otherwise consume nearly both panes at high browser zoom. */
+@media (width < 680px), (max-width:840px) and (height > 600px) {
   .dd-split #canvas {width:100%; height: var(--dd-canvas,48%)}
   .dd-split #studio:not([hidden]) {left:0;top:var(--dd-canvas,48%);padding:8px 0 0}
   .dd-split .dd-grip {top:0;width:100%;height:8px;cursor:row-resize}
-  .dd-split #cv-foot,.dd-split .st-hint {display:none}
+  .dd-split #cv-foot,.dd-split .st-hint,.dd-split #cv-mini {display:none}
   .dd-split #canvas { grid-template-rows:auto auto minmax(0,1fr) }
+  .dd-split .cv-field { overflow-y:auto }
+  .dd-split .cv-graph-area { min-height:140px }
+  .dd-split #cv-surface { bottom:40px }
+  .dd-split .cv-tools { bottom:2px; right:6px; gap:2px; padding:2px }
+  .dd-split .cv-tools button { min-height:30px; padding:4px }
+  .dd-split .cv-tools button.icon { width:30px }
+  .dd-split .st-work .st-left { min-height:300px }
   .dd-split #canvas > #pane { height: 24dvh; position:absolute; inset:auto 0 0; z-index:9 }
   .dd-split .st-top {flex-shrink:0}
-  .dd-split #studio .st-pick button { font-size:11px; padding:6px }
+  .dd-split #studio .st-pick button { font-size:var(--dd-caption, 12px); padding:6px }
   .dd-split .st-pick button svg {display:none}
+}
+@media (max-height: 600px) {
+  .dd-split #cv-head, .dd-split #cv-toolbar { padding: 4px 6px }
+  .dd-split #cv-head .cv-title { min-width: 100px; max-width: 40% }
+  .dd-split #cv-head .cv-version { display:none }
+  .dd-split #cv-foot .cv-legend, .dd-split #cv-mini { display:none }
+  .dd-split .cv-tools { right: 6px; bottom: 6px; gap: 2px; padding: 2px }
+  .dd-split .cv-tools button { min-height: 30px; padding: 4px }
+  .dd-split .cv-tools button.icon { width: 30px }
+  .dd-split .st-top { padding: 4px 6px; min-height: 42px; flex-shrink: 0 }
+  .dd-split #studio .st-pick button { padding-inline: 6px }
+  .dd-split .st-pick button svg { display:none }
+  .dd-split .st-tabs { padding-block: 4px; min-height: 40px; flex-wrap: nowrap; scrollbar-width: thin }
+  .dd-split .st-tabs > * { flex: none; white-space: nowrap }
+  .dd-split .st-tabs > div { min-width: max-content }
+  .dd-split .st-hint { max-height: 3em; overflow-y: auto }
 }

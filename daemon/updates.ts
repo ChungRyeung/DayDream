@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { version } from '../shared/contracts.ts'
+import { requiresLocalInference } from './provider-policy.ts'
 
 const source = 'https://api.github.com/repos/ChungRyeung/DayDream/releases/latest'
 const pattern = /^(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/
@@ -36,7 +37,10 @@ export async function latestVersion(read: typeof fetch = fetch) {
     signal: AbortSignal.timeout(7500),
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'DayDream-Version-Check' },
   })
-  if (!response.ok || !response.body) throw Error('UNAVAILABLE')
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {})
+    throw Error('UNAVAILABLE')
+  }
   const reader = response.body.getReader(),
     parts: Uint8Array[] = []
   let bytes = 0
@@ -58,7 +62,7 @@ export function registerUpdates(app: FastifyInstance, lookup = latestVersion) {
   let cache: { at: number; result: Awaited<ReturnType<typeof latestVersion>> } | undefined
   app.post('/api/updates/check', async (req, res) => {
     res.header('Cache-Control', 'no-store')
-    if (!req.headers.origin || req.headers['sec-fetch-site'] !== 'same-origin')
+    if (requiresLocalInference() || !req.headers.origin || req.headers['sec-fetch-site'] !== 'same-origin')
       return res.code(403).send({ error: 'PC_UI_ONLY' })
     const input = req.body as { consent?: unknown; localOnly?: unknown }
     if (
@@ -68,7 +72,7 @@ export function registerUpdates(app: FastifyInstance, lookup = latestVersion) {
       input.localOnly !== false
     )
       return res.code(400).send({ error: 'INVALID_INPUT' })
-    if (cache && Date.now() - cache.at < 10 * 60 * 1000)
+    if (cache && Date.now() >= cache.at && Date.now() - cache.at < 10 * 60 * 1000)
       return { ...cache.result, at: cache.at, cached: true }
     try {
       pending ??= lookup().finally(() => {

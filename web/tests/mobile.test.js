@@ -25,7 +25,7 @@ const r = {
   cursor: 'current',
   stateVersion: 7,
   generation: 3,
-  review: { reviewHash: 'exact', generation: 3 },
+  review: { reviewHash: 'exact', generation: 3, expiresAt: new Date(Date.now() + 60000).toISOString() },
   title: attack,
   project: attack,
   needsResponse: true,
@@ -66,7 +66,8 @@ const flow = {
   questions: [{ id: 'Q', question: attack, choices: [attack] }],
 }
 const current = { runs: [r], flows: [flow], cursor: 'global' }
-const state = { snapshot: current, session: {}, online: true, runId: r.id, detail: r, flow }
+const session = { device: { id: 'device', expiresAt: new Date(Date.now() + 60000).toISOString() } }
+const state = { snapshot: current, session, online: true, runId: r.id, detail: r, flow }
 test('required hook decisions stay on PC even if stale tool permissions were supplied',()=>{
   const hook={...r,state:'waiting_hook_approval',tool:{sensitive:false},
     canDisable:false,canTrust:false,allowedActions:['cancel','hook_decision','decide','approve']}
@@ -115,6 +116,27 @@ test('mobile actions remain locked offline, during writes and when either author
   assert.equal(permitted({ ...state, flow: { ...flow, version: 5 } }, 'run'), false)
   assert.equal(permitted(state, 'handoff'), false)
   assert.doesNotMatch(ui.offline(Date.now()), /data-act|data-run|<form/)
+})
+
+test('phone decisions expire without a new snapshot and reject missing authority', () => {
+  const past = new Date(0).toISOString()
+  const future = session.device.expiresAt
+  for (const expiresAt of [past, undefined, 'invalid']) {
+    assert.equal(permitted({ ...state, session: { device: { expiresAt } } }, 'run'), false)
+    assert.equal(permitted({ ...state, detail: { ...r, review: { ...r.review, expiresAt } } }, 'approve'), false)
+  }
+  for (const [end, active] of [[past, false], [future, true]]) {
+    const detail = {
+      ...r, tool: { expiresAt: end }, rejection: { deadline: end }, questionExpiresAt: end,
+      roles: [{ questionId: 'q1', questionExpiresAt: end }], human: [{ expiresAt: end }],
+      allowedActions: ['decide', 'withdraw', 'answer', 'retry', 'human', 'cancel'],
+    }
+    const s = { ...state, detail, snapshot: { ...current, runs: [detail] } }
+    for (const action of ['decide', 'withdraw', 'answer']) assert.equal(permitted(s, action), active)
+    assert.equal(permitted(s, 'retry', detail.roles[0]), active)
+    assert.equal(permitted(s, 'human', detail.human[0]), active)
+    assert.equal(permitted(s, 'cancel'), true)
+  }
 })
 
 test('mobile execution, retries and bot actions describe their local model boundary', () => {

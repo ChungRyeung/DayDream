@@ -1,3 +1,4 @@
+import {needsRulePlan} from './canvas-reply.js'
 import {mergeOpinions,reviewWave} from './review-merge.js'
 import {swarmControls,children} from './swarm-controls.js'
 import { patchScope } from './patch-routing.js'
@@ -51,6 +52,10 @@ import { localScope } from './launch.js'
 import {
   analyze,
   compatible,
+  deliveredPaths,
+  effectiveSettings,
+  workspaceCode,
+  workspaceTests,
   kinds,
   advancedKinds,
   ports,
@@ -80,7 +85,7 @@ import { decision, checkInfo } from './views.js'
 import {costPreview} from './budget.js'
 import {usagePreview} from './usage-planning.js'
 import { diff } from './inspector.js'
-import { modelSelection, modelOptions, modelHints, catalogNote, connectionMessage,limitFields } from './launch.js'
+import { modelSelection, modelOptions, modelHints, catalogNote, connectionMessage,connectionScope,limitFields } from './launch.js'
 
 export const cb = (act, text, glyph = '', cls = 'tiny', attrs = '') =>
   button('cv', text, glyph, cls, `data-cv="${act}" ${attrs}`)
@@ -153,7 +158,8 @@ export function skeleton() {
  <div class="cv-field">
    <div id="cv-swarm"></div>
    <div class="cv-graph-area">
-   <div id="cv-surface" tabindex="0" role="region" aria-label="노드 캔버스">
+   <div id="cv-surface" tabindex="0" role="region" aria-label="노드 캔버스" aria-keyshortcuts="F6 [ ]" aria-describedby="cv-role-keys">
+     <span id="cv-role-keys" hidden>팀 실행 중 대괄호 키로 이전·다음 역할을 선택하고 F6으로 노드와 참여 CLI 사이를 이동하세요.</span>
      <div id="cv-world">
        <svg width="1" height="1" xmlns="http://www.w3.org/2000/svg" id="cv-lines" aria-hidden="true">
        <g id="cv-wires"></g><path id="cv-preview"/></svg><div id="cv-nodes"></div>
@@ -196,6 +202,7 @@ export function top(s) {
          .join('') +
        cb('checkpoints', '체크포인트', 'history', 'tiny') +
        (mayRerun(r) ? cb('rerun', '부분 재실행', 'refresh', 'tiny') : '') +
+       (needsRulePlan(r) ? cb('rule-plan','공통 지시 재계획','refresh','tiny') : '') +
        cb('fork', '복사해 편집', 'branch', 'tiny') +
        cb('exit', '실행 상세', 'next', 'primary tiny')
      : cb('templates', '새 흐름', 'plus') +
@@ -220,7 +227,7 @@ export function top(s) {
 export function toolbar(s) {
   if (s.run)
     return `<div class="inline">${icon('lock')} 실행 당시 배선 · 읽기 전용${s.run.allowedActions?.includes('cancel')?Object.entries(s.run.team?.human??{}).filter(([,q])=>!q.answer&&Date.parse(q.expiresAt)>Date.now()).map(([id])=>cb('human-answer',id+' 답변','chat','primary tiny',attr('id',id))).join(''):''}</div>
- <div class="inline">${s.run.allowedActions?.includes('cancel') ? button('cancel', '중지', 'stop', 'tiny danger') : ''}${chip('layers', '호출 ' + (s.run.team?.calls || 0) + '회')}${cb('tab', '실행 내역', 'list', 'tiny', attr('tab', 'trace'))}</div>`
+ <div class="inline">${s.run.allowedActions?.includes('cancel') ? button('cancel', '중지', 'stop', 'tiny danger') : ''}${chip('layers',s.run.team?.usageTotal?'전송 '+s.run.team.usageTotal.sent+' · 배정 '+s.run.team.calls:'배정 '+(s.run.team?.calls || 0)+'회')}${cb('tab', '실행 내역', 'list', 'tiny', attr('tab', 'trace'))}</div>`
   return `<div class="inline cv-command">${cb('palette', '노드 추가', 'plus', 'cv-add tiny', 'aria-controls="cv-palette"')}
  ${cb('advanced', s.advanced ? '기본 노드' : '고급 노드', 'branch', 'tiny' + (s.advanced ? ' chosen' : ''), `aria-pressed="${!!s.advanced}"`)}
  <div class="cv-kinds">${(s.advanced ? advancedKinds : kinds).map((k) => cb('add', kindsKO[k], symbols[k], 'plain tiny', attr('kind', k) + ' draggable="true" title="' + k + ' · 클릭 또는 드래그"')).join('')}</div><i></i>${cb('subflows', '하위 흐름' + (s.group?.length ? ' · ' + s.group.length : ''), 'layers', 'tiny') + cb('automations', '자동화', 'timer', 'tiny')}</div>
@@ -265,7 +272,7 @@ export function banner(s) {
   )
     return `<div class="cv-inset">${badge(status(s.run))}${cb('decision', '요청 확인', 'next', 'tiny primary')}</div>`
   if (s.group?.length)
-    return `<div class="cv-inset"><span>${s.group.length}개 선택</span>${cb('subflows', '하위 흐름으로 묶기', 'layers') + ci('group-clear', '선택 해제', 'close')}</div>`
+    return `<div class="cv-inset"><span>${s.group.length}개 선택</span>${cb('subflows', '하위 흐름으로 묶기', 'layers') + ci('duplicate','선택과 내부 배선 복제 · Ctrl+D','copy') + ci('remove','선택 삭제 · Delete','trash') + ci('group-clear', '선택 해제', 'close')}</div>`
   return rerunBanner(s)
 }
 export function foot(s) {
@@ -341,7 +348,8 @@ export function connectionReport(s, all = false) {
     const available = p.available && (!graph.localOnly || (p.localOnlyVerified && models.length > 0))
     const last = p.lastReply
     return `<div class="card"><div class="row"><b>${e(providers[p.provider])}</b>
-    ${available ? '<span class="ok">사용 가능</span>' : '<span class="ask">보류</span>'}</div>
+    ${available ? isPaid(p.provider) ? '<span class="ask">별도 과금 · 인증 미검증</span>' : '<span class="ok">사용 가능</span>' : '<span class="ask">보류</span>'}</div>
+    ${connectionScope(p)}
     ${p.version ? kv('버전', p.version) : ''}${catalogNote(p,models.length)}
     ${(p.reasons ?? []).map((code) => `<p class="note">${e(connectionMessage(code))}</p>`).join('')}
     ${last && (!graph.localOnly || last.localOnly) ? kv('마지막 응답', [last.model, last.kind, new Date(last.at).toLocaleString('ko-KR')].filter(Boolean).join(' · ')) : ''}
@@ -545,13 +553,28 @@ function fallbackPanel(s,n,x){
     <p class="note">현재 실행을 유지합니다. 사본에서 연결 확인 후 모델 추천으로 성과와 사용량을 비교하세요.</p>
     ${cb('fork','이 역할을 사본에서 열기','branch','tiny wide',attr('id',n.id)+ ' data-reassign="true"')}</section>`
 }
+import {activitySummary} from './usage-activity.js'
 function runNode(s, n) {
   const r = s.run,
     x = r.team?.roles[n.id]
+  if(s.historyAttempt&&s.selected===n.id){
+    const past=r.team?.attempts?.find(a=>a.id===n.id&&a.attemptId===s.historyAttempt)
+    return '<div class="row"><h3>'+e(title(n))+'</h3>'+(past?badge(past.state):'')+'</div>'+
+      '<p class="ask">이전 회차 · 읽기 전용</p>'+kv('시도',s.historyAttempt,true)+
+      (past?kv('모델',[past.provider,past.actualModel||past.model].filter(Boolean).join(' · '))+
+        kv('호출 내역',activitySummary(past.attemptUsage?.activity))+
+        kv('지문',past.patchHash||past.targetHash||past.inputHash,true)+
+        (past.summary?'<p>'+e(past.summary)+'</p>':''):'<p>회차 기록 미보관</p>')+
+      '<p class="note">다른 노드와 배선에는 현재 진행 상태가 표시됩니다.</p>'+
+      button('history-detail','상세와 현재 회차 비교','history','tiny wide',attr('id',s.historyAttempt))+
+      button('present-attempt','현재 회차로 복귀','play','tiny wide')
+  }
   const steps = (r.trace || []).filter((t) => t.id === n.id)
   return `<div class="row"><h3>${e(title(n))}</h3>${badge(x?.verdict || x?.state || steps.at(-1)?.state || 'queued')}</div>
  ${x?`<div class="dd-readout"><button data-desk="usage" data-desk-role="${e(n.id)}">${usageBadge(r,n.id,s.live)}</button><button data-desk="history" data-desk-role="${e(n.id)}">시도·복구</button></div>`:''}
  <p class="note">${e(subtitle(n))}</p>
+ ${r.team?.usageTotal?kv('실행 전체 전송',activitySummary(r.team.usageTotal.activity)):''}
+ ${x?.attemptUsage?kv('선택 회차 전송',activitySummary(x.attemptUsage.activity)):''}
  ${fallbackPanel(s,n,x)}
  ${
    x?.question
@@ -561,6 +584,7 @@ function runNode(s, n) {
  }
  ${r.input.automation?.botId ? '<p class="note">봇이 시작한 실행입니다. 개인 봇에서 원래 규칙과 권한을 확인하고 실행하세요.</p>' : ''}
  ${mayRerun(r) ? cb('rerun', '이 노드부터 다시 실행', 'refresh', 'tiny wide', attr('id', n.id)) : ''}
+ ${needsRulePlan(r)?'<p class="note">동일한 수신자·자료·권한으로 부분 재실행할 수 있습니다. 공통 지시나 수신자를 바꾸려면 새 초안을 여세요.</p>'+cb('rule-plan','지시 검토 후 새 초안','refresh','tiny wide',attr('id',n.id)):''}
  ${reviewWave(s.graph,n.id)?'<p>검토 종합 담당 · '+['','작성자 수정 후','후보 선택과 검사 후','최종본 검토 후'][reviewWave(s.graph,n.id)]+' · 독립 승인 권한 없음</p>':''}
  ${n.kind==='Merge'?mergePanel(s.graph,n.id,r.team):''}
  ${x ? cb('checkpoint-context', '컨텍스트와 사용량', 'history', 'tiny wide', attr('id', n.id)) : ''}
@@ -602,6 +626,100 @@ function runNode(s, n) {
  ${steps.length ? fold('실행 근거', json(steps)) : ''}
  ${cb('exit', '집중 화면에서 열기', 'next', 'tiny', attr('id', n.id))}`
 }
+function selectedSettings(s,n,workspace){
+  const g=s.graph,c=n.config
+  const incoming=port=>g.edges.find(l=>l.to===n.id+'.'+port)?.from
+  const fields={'노드 종류':kindsKO[n.kind]}
+  const issues=s.analysis.errors.filter(issue=>issue.node===n.id).map(issue=>issue.message)
+  if(n.kind!=='Agent'){
+    const names={context:'맥락',memoryIds:'프로젝트 기억',skills:'스킬',hooks:'훅',settingsLayer:'설정 계층',
+      settingPin:'고정 버전',modelDefault:'기본 모델',optionalHooks:'선택 훅',
+      goal:'요청',dir:'작업 폴더',base:'기준',files:'코드',tests:'테스트',question:'질문',mode:'방식',join:'합류'}
+    for(const [key,value] of Object.entries(c))fields[names[key]||key]=value
+    return {n,fields,issues}
+  }
+  const policy=effectiveSettings(g,n)
+  const profile=s.profiles?.find(p=>p.provider===c.provider)
+  const {issue}=modelSelection(c,profile,g.localOnly)
+  if(issue)issues.push(connectionMessage(issue))
+  if(c.modelMode==='inherit'&&policy.sourceModel?.config.modelDefault!==c.provider+'='+c.model)
+    issues.push('상속한 모델을 갱신하세요.')
+  const code=workspaceCode(workspace),tests=workspaceTests(workspace)
+  const allowed=c.role==='code'?code:c.role==='test'?tests:[]
+  const scope=paths=>[...new Set(paths.map(p=>p.replaceAll('\\','/')))].sort()
+  const review=c.role==='review'
+  const files=scope([...code,...tests])
+  const target=incoming('target')
+  const inspected=[target?'검토 대상 '+target:'검토 대상 미연결',
+    ...(incoming('workspace')?scope([...(workspace.files??[]),...(workspace.tests??[])]):[])]
+  const context=[...policy.contributors('context').map(source=>source.config.context),
+    policy.mode('context')!=='empty'&&c.context].filter(Boolean).join('\n')
+  const required=policy.shared('hooks')
+  const memories=policy.shared('memoryIds')
+  if(required.length>16||memories.length>16||context.length>16384)issues.push('공유 설정의 전달 한도를 초과합니다.')
+  if(isPaid(c.provider)&&required.length)issues.push('별도 과금 API에 훅을 연결할 수 없습니다.')
+  Object.assign(fields,{
+    '역할':rolesKO[c.role]||c.role,
+    '모델':[providers[c.provider]||c.provider,c.model||'기본 모델'].join(' · '),
+    '연결':!profile?'조회 전':issue?'확인 필요':'조회됨',
+    '읽기':review?inspected:scope(c.readPaths?.length?c.readPaths:files),
+    '모델에 전달':review?inspected:scope(deliveredPaths(c,workspace)),
+    '쓰기':c.readOnly||!['code','test'].includes(c.role)?'읽기 전용':scope(c.paths?.length?c.paths:allowed),
+    '스킬':policy.shared('skills'),'훅':required,'프로젝트 기억':memories,'맥락':context,
+    '추가 지시':c.instruction,'추론 강도':c.effort||'기본','출력 상한':c.outputTokens||'기본',
+    '로컬 호출 한도':c.localSteps,'중간 검사':!!c.localCheck,'상세 검사 결과':!!c.localDetail,
+    '설정 출처':policy.sources.filter(source=>policy.fieldsFrom(source).length).map(source=>
+      source.id+(source.config.settingPin?' v'+source.config.settingPin.version:'')),
+    '입력 연결':g.edges.filter(l=>l.to.startsWith(n.id+'.')&&!l.to.endsWith('.settings'))
+      .map(l=>l.from+' → '+l.to.slice(n.id.length+1)).sort(),
+  })
+  if(review)fields['필수 리뷰']=c.required!==false
+  return {n,fields,issues:[...new Set(issues)]}
+}
+function groupPanel(s){
+  const workspace=ofKind(s.graph,'Workspace')?.config??{}
+  const rows=s.group.map(id=>find(s.graph,id)).filter(Boolean).map(n=>selectedSettings(s,n,workspace))
+  const name=n=>n.label&&n.label!==n.id?n.label+' · '+n.id:n.id
+  const go=n=>cb('node',name(n),'next','tiny plain',attr('id',n.id))
+  const blocked=rows.filter(row=>row.issues.length)
+  const other=s.analysis.errors.filter(issue=>!s.group.includes(issue.node))
+  const agents=rows.filter(row=>row.n.kind==='Agent')
+  const sorted=new Set(rows.flatMap(({fields})=>Object.keys(fields)))
+  const valueText=v=>v===undefined?'해당 없음':typeof v==='boolean'?(v?'켜짐':'꺼짐'):
+    Array.isArray(v)?v.join('\n')||'없음':v&&typeof v==='object'?JSON.stringify(v):v===''?'없음':String(v)
+  const same=[],different=[]
+  for(const key of sorted){
+    const values=new Map()
+    for(const {n,fields} of rows){
+      const value=fields[key]
+      const signature=JSON.stringify(value)
+      if(!values.has(signature))values.set(signature,{value,names:[]})
+      values.get(signature).names.push(name(n))
+    }
+    const parts=[...values.values()]
+    if(parts.length===1){
+      if(parts[0].value!==undefined)same.push(kv(key,valueText(parts[0].value)))
+    }else{
+      const items=parts.map(part=>'<div class="cv-comp-entry"><b>'+e(part.names.join(', '))+'</b><p>'+
+        e(valueText(part.value))+'</p></div>').join('')
+      different.push(fold(key+' · '+values.size+'종',items,['역할','모델','쓰기'].includes(key)))
+    }
+  }
+  return '<section class="cv-comparison"><div class="row wrap"><h3>선택 비교 · '+rows.length+'개</h3>'+
+    cb('group-clear','선택 해제','close','tiny')+'</div>'+
+    '<div class="row wrap">'+cb('duplicate','묶음 복제','copy')+cb('subflows','하위 흐름으로 묶기','layers')+
+    cb('remove','선택 삭제','trash','tiny danger')+'</div>'+
+    (agents.length?kv('작업 폴더',workspace.dir||'미지정')+kv('실행 범위',scopeKO[s.graph.scope])+
+      kv('로컬 전용',s.graph.localOnly?'켜짐':'꺼짐'):'')+
+    '<h4>선택 중 실행 차단 · '+blocked.length+'개 노드</h4>'+
+    blocked.map(({n,issues})=>'<article class="card">'+go(n)+'<p class="bad">'+e(issues.join('\n'))+'</p></article>').join('')+
+    (other.length?fold('그 외 실행 차단 · '+other.length,other.map(issue=>'<p>'+e([issue.node,issue.message].filter(Boolean).join(' · '))+'</p>').join('')):'')+
+    (agents.length?'<p class="note">초안과 연결 설정 기준입니다. 실행 검토에서 실제 전송 범위와 권한을 확인하세요.</p>'+
+      cb('probe','연결 확인','link','tiny'):'')+
+    '<h4>서로 다른 설정 · '+different.length+'</h4>'+different.join('')+
+    (same.length?fold('공통 설정 · '+same.length,same.join(''),!different.length):'')+
+    '<h4>개별 설정 열기</h4><div class="row wrap">'+rows.map(({n})=>go(n)).join('')+'</div></section>'
+}
 function nodePanel(s) {
   const g = s.graph,
     n = find(g, s.selected)
@@ -613,10 +731,12 @@ function nodePanel(s) {
   }
   if (!n) return html + overview(s)
   if (s.run) return html + runNode(s, n)
+  if (s.group?.length>1) return groupPanel(s)
   return (
     html +
     `<div class="row"><b class="inline">${icon(symbols[n.kind])}${e(kindsKO[n.kind])} <small class="micro">${e(n.kind)}</small></b>
- <div class="inline">${ci('duplicate', '노드 복제 · Ctrl+D', 'copy')}${ci('remove', '노드 삭제 · Delete', 'trash')}</div></div>
+ <div class="inline">${ci('duplicate', s.group?.length>1?'선택 복제 · Ctrl+D':'노드 복제 · Ctrl+D', 'copy')}${ci('remove', s.group?.length>1?'선택 삭제 · Delete':'노드 삭제 · Delete', 'trash')}</div></div>
+ <p class="micro">Shift와 클릭 또는 배경 드래그로 여러 노드를 선택하세요. 선택한 노드를 함께 이동하거나 내부 배선까지 복제할 수 있습니다.</p>
  ${['Agent','Check','Merge','Approval','Apply'].includes(n.kind)?
   cb('run-to',n.kind==='Approval'?'승인 직전까지 실행':'이 출력까지 실행','play','tiny wide',attr('id',n.id))+
   '<p class="note">이 노드와 연결된 선행 노드만 새로 실행합니다. '+(n.kind==='Apply'?'원본 변경에는 승인이 필요합니다.':'승인과 적용은 제외합니다.')+'</p>':''}
@@ -928,11 +1048,15 @@ export function preview(g, plan, s, answers, runs) {
  <p class="note">${e(plan.transfer)} ${g.localOnly ? '로컬 모델만 호출합니다.' : '클라우드 연결은 기존 계정 사용량을 소모할 수 있습니다.'} ${g.scope === 'applicable' ? '실제 원본에 적용하려면 별도 승인이 필요합니다.' : '원본을 변경하지 않습니다.'}</p>
  ${fold('실행에 포함된 호스트 단계', json(plan.steps || a.internal), true)}${kv('배선 지문', plan.graphHash, true)}${kv('실행 환경 지문', plan.snapshotHash, true)}${fold('전송 계획 전체', json(plan))}`
 }
-export const help = `<h3>배선</h3><p>양쪽 포트를 끌어 연결하거나 출력과 입력을 차례로 누르세요. 설정 패널의 배선 목록으로도 연결하고 해제할 수 있습니다. 연결된 선을 선택하고 Delete를 누르면 선만 지웁니다.</p>
+export const help = `<h3>노드와 CLI 사이 이동</h3>
+ <p>팀 실행 중 대괄호 키로 이전·다음 역할을 선택하고 F6으로 노드와 참여 CLI 사이를 이동하세요.</p>
+ <p>터미널에 입력하는 동안에는 단축키를 가로채지 않습니다. CLI 카드에 초점을 두고 사용하세요.</p>
+ <h3>배선</h3><p>양쪽 포트를 끌어 연결하거나 출력과 입력을 차례로 누르세요. 설정 패널의 배선 목록으로도 연결하고 해제할 수 있습니다. 연결된 선을 선택하고 Delete를 누르면 선만 지웁니다.</p>
  <p>요청 또는 계획 중 하나와 작업 폴더를 구현·테스트 담당에 연결합니다. 참고 변경 입력에는 여러 변경안을 연결할 수 있습니다. 연결한 역할이 모두 완료되면 변경안을 읽기 전용으로 첨부합니다. 해제하면 독립적으로 작성할 수 있습니다.</p>
  <p>검사 노드에서 통합과 독립 후보 비교를 선택하세요. 최종본 리뷰는 검사의 최종본 출력과 리뷰의 검토 대상을 연결하고 검토 판정을 승인에 연결합니다.</p>
  <h3>고급 노드</h3>
  <p>질문의 답변을 조건 분기에 연결한 후 참과 거짓을 각각 담당자의 실행 조건에 연결하세요. 반복 수정은 검사 노드의 반복 정책에 연결합니다. 공유 설정은 여러 담당자에게 같은 맥락을 전달합니다.</p>
  <p>Shift를 누르고 여러 노드를 선택해 하위 흐름으로 묶으세요. 자동화는 저장한 버전을 기준으로 설정할 수 있습니다. 실행이 끝나면 부분 재실행에서 대상을 고르고 모델이나 지시를 바꿔 보세요.</p>
  <h3>이동과 편집</h3>
+ <p>노드에서 우클릭 또는 Shift+F10으로 설정·배선·참여 CLI를 엽니다. Home·End로 처음과 마지막 노드에 이동하세요. 편집 중 Shift+Space로 선택을 바꾸거나 Shift를 누르고 배경을 드래그해 여러 노드를 선택할 수 있습니다. Ctrl+A로 모두 선택합니다. 묶음 복제는 선택 내부의 배선만 복사합니다.</p>
  ${kv('확대·축소', '휠 / + / −')}${kv('화면 이동', '빈 공간 드래그 / 미니맵')}${kv('전체 보기', 'F')}${kv('노드 검색', 'A / 빈 곳 두 번 클릭')}${kv('선택·배선', 'Tab 이동 / Enter 선택 / Esc 취소')}${kv('노드 위치', '방향키 · Shift로 더 크게')}${kv('복제', 'Ctrl+D')}${kv('삭제', 'Delete')}${kv('변경 취소·다시 실행', 'Ctrl+Z / Ctrl+Y')}${kv('저장', 'Ctrl+S')}`

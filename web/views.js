@@ -1,4 +1,7 @@
 import { candidateGroups } from './graph.js'
+import {activitySummary} from './usage-activity.js'
+import { needsRulePlan } from './canvas-reply.js'
+import { candidateLock, candidateAuthors } from './candidate-gate.js'
 import { correctionHistory } from './corrections.js'
 import {
   isPaid,
@@ -78,11 +81,44 @@ export function rail(s) {
   <button type="button" class="icon" data-dd-language title="English / 한국어" aria-label="English / 한국어">KO</button>
   <div class="pc" title="이 PC와 연결됨">${icon('monitor', 16)}</div>`
 }
-function runItem(r, selected) {
+function runItem(r, selected, linked = []) {
   return `<button type="button" class="run-link ${r.id === selected ? 'current' : ''}" data-act="open" data-id="${r.id}" aria-current="${r.id === selected}" title="${e(r.input.goal)}">
  <span class="run-dot ${tone(status(r))}">${icon(waiting(r) ? 'inbox' : working(r) ? 'timer' : tone(status(r)) === 'ok' ? 'tick' : 'dot', 15)}</span>
  <span class="run-title">${r.sessionState==='archived'?'보관 · ':r.sessionState==='closed'?'닫힘 · ':''}${e(r.input.goal)}</span>
- <span class="run-meta">${label(status(r))} · ${clock(r.createdAt)}</span></button>`
+ <span class="run-meta">${label(status(r))}${linked.length?' · 봇 '+linked.length+'건':''} · ${clock(r.lastActivityAt || r.createdAt)}</span></button>`
+}
+const botTarget = q => `data-bot-id="${e(q.botId)}" data-item="${e(q.id)}" data-version="${e(q.version)}"`
+function responseLinks(r, questions) {
+  const rows = []
+  const row = (recipient, id, expires, action, attempt, deadline='만료') => {
+    rows.push(`<div class="row wrap"><b>${e(recipient)}</b>
+      <span class="micro">요청 <code title="${e(id)}">${compact(id)}</code>
+      ${attempt?' · 시도 <code title="'+e(attempt)+'">'+compact(attempt)+'</code>':''}
+      ${expires?' · '+deadline+' '+clock(expires)+' '+stamp(expires):''}</span>${action}</div>`)
+  }
+  const target = (role,id) => `data-id="${e(r.id)}" data-role="${e(role)}" data-question="${e(id)}"`
+  if (r.state === 'running' || r.state === 'stopped' || can(r,'retry') || can(r,'canvas_comment')) {
+    for (const [role, x] of Object.entries(tasks(r))) {
+      if (!x.questionId || (r.team && x.state !== 'question')) continue
+      const live = r.team && r.state==='running' && !r.input.automation && !r.input.localInference
+      const expired = x.questionExpiresAt && Date.parse(x.questionExpiresAt)<=Date.now()
+      const go = live && !expired
+        ? button('answer-live','답변 검토','chat','tiny primary',target(role,x.questionId)) : ''
+      row(roleName(role)+' · '+providerName(x),x.questionId,x.questionExpiresAt,
+        go+button('inbox-role',r.team?'담당자 열기':'질문 열기','next','tiny',target(role,x.questionId)),x.attemptId)
+    }
+  }
+  if (r.state==='running') for (const [node,q] of Object.entries(r.team?.human??{})) {
+    if (q.answer || Date.parse(q.expiresAt)<=Date.now()) continue
+    row('캔버스 · '+node,q.questionId,q.expiresAt,
+      button('inbox-node','질문 노드 열기','flow','tiny primary',target(node,q.questionId)),r.attemptId)
+  }
+  for (const q of questions ?? []) if (q.runId===r.id) {
+    row(q.name+' · '+(q.hasQuestion?'봇 질문':'봇 업무')+' v'+q.version,q.id,q.deadline,
+      button('bots','업무 열기','bot','tiny',botTarget(q)),null,'철회 기한')
+  }
+  if (!rows.length) return ''
+  return `<section class="decision"><h3>연결된 요청 · ${rows.length}</h3>${rows.join('')}</section>`
 }
 const effectTitles={
   blocked:'정책으로 적용 차단',applied:'원본 반영 완료',undo:'선택한 변경 되돌림',
@@ -111,35 +147,45 @@ export function lifecycleView(config) {
 }
 export function aside(s) {
   const query = s.query.trim().toLowerCase()
+  const linked = new Map()
+  for (const q of s.questions ?? []) if (q.runId) {
+    if (!linked.has(q.runId)) linked.set(q.runId, [])
+    linked.get(q.runId).push(q)
+  }
+  const botMatches = q => [q.name,q.id,q.botId].join(' ').toLowerCase().includes(query)
   const runs = s.runs.filter((r) =>
     (s.filter==='history'||r.state==='recovery_required'||!['archived','deleted'].includes(r.sessionState))&&
-    [r.input.goal, r.input.dir, r.id, r.input.recipe].join(' ').toLowerCase().includes(query),
+    ([r.input.goal, r.input.dir, r.id, r.input.recipe].join(' ').toLowerCase().includes(query) ||
+     linked.get(r.id)?.some(botMatches)),
   )
-  const openIds = new Set(s.runs.filter(waiting).map((r) => r.id))
+  const attention = r => waiting(r) || linked.has(r.id)
+  const openIds = new Set(runs.filter(attention).map((r) => r.id))
+  const latest = r => Math.max(Date.parse(r.lastActivityAt || r.createdAt),
+    ...(linked.get(r.id)??[]).map(q => Date.parse(q.createdAt)))
   const inbox = runs
-    .filter(waiting)
+    .filter(attention)
     .concat(
       (s.questions ?? [])
         .filter(
-          (q) => !openIds.has(q.runId) && [q.name, q.id, q.botId].join(' ').toLowerCase().includes(query),
+          (q) => !openIds.has(q.runId) && botMatches(q),
         )
         .map((q) => ({ ...q, botQuestion: true })),
     )
     .sort(
       (a, b) =>
         Number(b.state === 'recovery_required') - Number(a.state === 'recovery_required') ||
-        Date.parse(b.createdAt) - Date.parse(a.createdAt),
+        latest(b) - latest(a),
     )
   const groups = new Map()
   if (s.filter !== 'history') groups.set('내 응답 필요', inbox)
   if (s.filter === 'all')
     groups.set(
       '진행 중',
-      runs.filter((r) => !waiting(r) && working(r)),
+      runs.filter((r) => !attention(r) && working(r)),
     )
   if (s.filter !== 'inbox')
     for (const r of runs) {
-      if (s.filter === 'all' && (waiting(r) || working(r))) continue
+      if (s.filter === 'all' && (attention(r) || working(r))) continue
       const dir = r.input.dir
       if (!groups.has(dir)) groups.set(dir, [])
       groups.get(dir).push(r)
@@ -150,10 +196,10 @@ export function aside(s) {
     body += `<section><h3 title="${e(k)}">${e(filename(k))} <span>${items.length}</span></h3>${items
       .map((r) =>
         r.botQuestion
-          ? `<button type="button" data-act="bots" data-bot-id="${e(r.botId)}" class="run-link" title="업무 ${e(r.id)}">
+          ? `<button type="button" data-act="bots" ${botTarget(r)} class="run-link" title="업무 ${e(r.id)}">
   <span class="run-dot ask">${icon('bot', 15)}</span><span class="run-title">${e(r.name)}</span>
   <span class="run-meta">봇 응답 필요 · ${clock(r.createdAt)}</span></button>`
-          : runItem(r, s.run?.id),
+          : runItem(r, s.run?.id, linked.get(r.id)),
       )
       .join('')}</section>`
   }
@@ -172,6 +218,14 @@ export function aside(s) {
 }
 const finding = (f) =>
   `<div class="finding"><b>${e(f.severity)} · ${e(f.path || '전체')}${f.line ? ' #' + e(f.line) : ''}</b><p>${e(f.evidence)}</p><span>${e(roleName(f.owner))} · ${e(f.request)}</span></div>`
+function usageLine(u){
+  if(!u)return '사용량 미보고'
+  return [u.sent!=null?'전송 '+u.sent+'건':'',u.reserved?'예약 '+u.reserved+'건':'',
+    u.unsent?'미전송 '+u.unsent+'건':'',u.pending?'응답 대기 '+u.pending+'건':'',
+    u.unknown?'미보고 '+u.unknown+'건':'',
+    u.input_tokens!=null?'입력 '+count(u.input_tokens)+' · 출력 '+count(u.output_tokens)+' · 캐시 '+count(u.cached_input_tokens):'',
+  ].filter(Boolean).join(' · ')||'사용량 미보고'
+}
 function roleCard(s, key, x) {
   const r = s.run
   const expanded = s.role === key
@@ -188,7 +242,8 @@ function roleCard(s, key, x) {
  ${x.reason ? `<p class="${x.state === 'skipped' ? 'note' : 'bad'}">${e(errorText(x.reason))}</p>` : ''}
  ${x.findings?.map(finding).join('') || ''}
  <div class="inline wrap meta">${x.sourceAttempt ? '재사용 · ' : ''}${x.required === false ? '참고 의견 · ' : ''}${x.elapsedMs != null ? chip('timer', ms(x.elapsedMs)) : ''}
- ${x.usage ? chip('layers', count(x.usage.input_tokens) + ' 입력 · ' + count(x.usage.output_tokens) + ' 출력 · ' + count(x.usage.cached_input_tokens) + ' 캐시') : x.state === 'completed' ? '사용량 미보고' : ''}
+ ${!x.sourceAttempt&&(x.usage||x.attemptUsage?.sent||x.attemptUsage?.reserved||x.attemptUsage?.unsent||x.state==='completed')?chip('layers',usageLine(x.attemptUsage??x.usage)):''}
+ ${x.roleUsage?.sent>x.attemptUsage?.sent?chip('layers','역할 누계 · '+usageLine(x.roleUsage)):''}
  ${x.patch ? changes(x.patch) : ''}</div>
  <div class="actions compact">${[0, 1, 2, 3, 4, 5].map((n) => shortcut(n, '', null, key)).join('')}
  ${can(r, 'retry') && r.input.team?.roles[key] ? btnFor('retry', x.questionId ? '답변하기' : '다시 실행', key, 'refresh', 'tiny plain') : ''}</div>
@@ -234,6 +289,24 @@ export const activeCandidate = (s, key = s.role) => {
     (c.id==='combined'&&['code','test'].includes(tasks(run)[key]?.nodeRole))) ||
     cs.find(c=>c.id===run.team?.selected)
 }
+function candidateDetails(r,c) {
+  const roles = candidateAuthors(r,c.id)
+  const paths = [...new Set(c.groups?.flatMap(g=>g.paths)??[])]
+  const tests = paths.filter(p=>r.input.tests?.includes(p))
+  const skipped = c.check?.candidate?.filter(t=>t.status==='skipped').map(t=>t.id)??[]
+  const ids = new Set(c.check?.candidate?.map(t=>t.id))
+  const missing = c.check?.candidate && c.check.base?.filter(t=>!ids.has(t.id)).map(t=>t.id)
+  const details = roles.map(x=>`<div class="row wrap">
+    ${btnFor('role',roleName(x.id),x.id,'next','tiny plain')}
+    <span class="micro">${e(providerName(x))} · ${x.sourceAttempt?'이전 시도 재사용':x.elapsedMs!=null?ms(x.elapsedMs):'시간 미보고'}</span>
+    <span class="micro">${x.sourceAttempt?'추가 사용 없음':e(usageLine(x.attemptUsage??x.usage))}</span>
+    ${x.reason?'<span class="bad">'+e(errorText(x.reason))+'</span>':''}</div>`).join('')
+  return (c.usageTotal?kv('후보 작성 합계',usageLine(c.usageTotal)):'')+details +
+    (paths.length ? fold('후보 변경 파일 · '+paths.length,paths.map(p=>'<p>'+e(p)+'</p>').join('')) : '') +
+    (tests.length ? '<p class="ask">기존 테스트 경로 변경 · '+tests.map(e).join(' · ')+'</p>' : '') +
+    (skipped.length ? fold('건너뛴 검사 · '+skipped.length,json(skipped)) : '') +
+    (missing?.length ? fold('기준에서 누락된 검사 · '+missing.length,json(missing),true) : '')
+}
 function compare(s) {
   const r = s.run,
     cs = candidates(r)
@@ -246,17 +319,22 @@ function compare(s) {
        c,
      ) => `<article class="candidate ${r.team.selected === c.id ? 'selected' : ''}"><div class="row wrap"><b>${e(roleName(c.id))}${r.team.selected === c.id ? ' · 선택됨' : ''}</b>${badge(c.state)}</div>
  ${c.patch ? changes(c.patch) : ''}${c.reason ? `<p class="bad">${e(errorText(c.reason))}</p>` : ''}
+ ${candidateDetails(r,c)}
  ${c.check?.candidate?.some(x=>x.status==='failed') ? btnFor('first-error','첫 오류와 후보 변경 보기',c.id,'next'):''}
  ${checkInfo(c.check)}
  ${c.checkedAt ? `<p class="micro">검사 ${clock(c.checkedAt)}</p>` : ''}
  <div class="actions">${btnFor('candidate', '변경 보기', c.id, 'code')}
- ${can(r, 'prepare') && c.state === 'passed' && (!r.team?.winner || r.team.winner === c.id) ? btnFor('prepare', '묶음 선택', c.id, 'layers', 'tiny primary') : ''}</div></article>`,
+ ${candidateLock(r,c) ? '<span class="micro">잠금 · '+e(candidateLock(r,c))+'</span>' : can(r,'prepare') ? btnFor('prepare', '묶음 선택', c.id, 'layers', 'tiny primary') : ''}</div></article>`,
    )
    .join('')}</div></section>`
 }
 export function decision(r, canvas = false) {
   const list = []
   const id = r.team?.selected
+  const manual=!!r.manualSelection && (r.state==='preparing'||r.state==='running' && r.phase?.startsWith('checking_')||
+    r.state==='waiting_tool_approval' && ['candidate','final'].includes(r.tool?.stage))
+  if (can(r,'selection-replan')) list.push(button('selection-replan','준비 중단 후 새 초안','refresh'))
+  if (can(r,'selection-draft')) list.push(button('selection-draft','중단한 후보에서 새 초안 열기','refresh'))
   if (can(r, 'proceed')) list.push(button('proceed', '성공한 후보로 진행', 'next'))
   if (can(r, 'decide'))
     list.push(
@@ -275,21 +353,26 @@ export function decision(r, canvas = false) {
     list.push(button('approve', (id ? roleName(id) + ' ' : '') + '최종본 검토', 'check', 'primary'))
   if (can(r, 'reject')) list.push(button('reject', '반려', '', 'danger'))
   if (can(r, 'withdraw')) list.push(button('withdraw', '반려 철회', 'history', 'primary'))
-  if (can(r, 'prepare')) list.push(button('prepare', '최종본 준비', 'layers'))
+  if (can(r, 'prepare') && (!r.team || candidates(r).some(c => !candidateLock(r,c))))
+    list.push(button('prepare', '최종본 준비', 'layers'))
   if (can(r, 'undo')) list.push(button('undo', '되돌리기', 'history'))
   if (can(r, 'recover')) list.push(button('recover', '복구 검토', 'shield', 'danger'))
   if (can(r, 'receipt')) list.push(button('receipt', '영수증', 'file'))
   if ((!r.sessionState||r.sessionState==='open')&&!isPaid(r.route?.provider) && r.questionId && !r.team && r.state === 'stopped')
     list.push(button('answer', '질문에 답하기', 'chat', 'primary'))
   const pendingEdit = r.editLease?.status === 'requested' && r.state === 'running'
-  if (!list.length && !r.reason && !pendingEdit) return ''
+  if (!list.length && !r.reason && !pendingEdit && !manual) return ''
   return `<section class="decision" id="${canvas ? 'cv-decision' : 'decision-card'}" tabindex="-1"><div class="row wrap"><h3>${label(status(r))}</h3>${r.rejection?.status === 'pending' ? `<time class="countdown" data-deadline="${e(r.rejection.deadline)}"></time>` : ''}</div>
  ${pendingEdit ? '<p>모델의 작업이 끝나면 PC 전용 편집 사본을 엽니다. 아직 쓰기 권한은 넘어오지 않았습니다.</p>' : ''}
+ ${manual?`<p class="note">직접 선택한 후보 · ${e(r.manualSelection.candidate)}</p>
+   <p>선택한 후보의 검사와 검토만 다시 열었습니다. 담당자 재배정은 새 초안에서 지시를 수정한 뒤 진행하세요.</p>
+   ${!can(r,'selection-replan')?'<p class="note">현재 실행의 권한, 편집 상태 또는 파일·예산 설정 때문에 자동으로 초안을 열 수 없습니다.</p>':''}`:''}
  ${r.reason ? `<p class="bad">${e(errorText(r.reason))}</p>` : ''}
- ${r.tool && can(r, 'decide') ? `<p>${r.tool.stage === 'review' ? '저장본 변경을 포함해 리뷰 담당에게 전달합니다.' : (r.tool.sensitive ? '테스트 또는 설정 변경을 검토하세요. ' : '') + (r.tool.stage === 'final' ? '최종본' : '후보') + ' 검사'} · 요청 <code>${compact(r.tool.id)}</code> · 만료 ${stamp(r.tool.expiresAt)}</p>` : ''}
+ ${r.tool && can(r, 'decide') ? `<p>${r.tool.command[0]==='paid.node'?'유료 API 호출 · PC에서 본문과 비용을 확인하세요.':r.tool.stage === 'review' ? '저장본 변경을 포함해 리뷰 담당에게 전달합니다.' : (r.tool.sensitive ? '테스트 또는 설정 변경을 검토하세요. ' : '') + (r.tool.stage === 'final' ? '최종본' : '후보') + ' 검사'} · 요청 <code>${compact(r.tool.id)}</code> · 만료 ${stamp(r.tool.expiresAt)}</p>` : ''}
  ${can(r, 'hook_decision') ? `<p>요청 <code>${compact(r.hookRequest.id)}</code> · 만료 ${stamp(r.hookRequest.expiresAt)}</p>` : ''}
  ${r.review && r.state === 'waiting_approval' ? `<p>${e(r.review.changed.length)}개 파일 · ${r.review.oursDiffersFromBase ? '저장본 변경 포함' : '기준과 저장본 일치'} · 승인 만료 ${stamp(r.review.expiresAt)}</p>` : ''}
  ${r.postTest === 'running' ? '<p role="status">원본 반영 완료 · 격리 사본에서 적용 후 검사 중입니다.</p>' : ''}
+ ${r.state==='applied'&&r.changedAfterApply?`<p class="ask">적용 후 원본 변경 감지 · ${stamp(r.changedAfterApply.at)} · ${e(r.changedAfterApply.paths.join(' · '))}<br>기존 적용 영수증은 유지됩니다. Undo 전에 최신 파일을 확인하세요.</p>`:''}
  ${postNeedsReview(r) ? `<p class="bad">원본은 반영됐지만 ${r.postTest === 'failed' ? '적용 후 검사에 실패했습니다.' : '적용 후 검사 통과를 확인하지 못했습니다.'} 영수증을 확인한 뒤 되돌릴 수 있습니다.</p>` : ''}
  <div class="actions">${list.join('')}</div></section>`
 }
@@ -305,13 +388,17 @@ function flow(s) {
   if (r.input.graph)
     return `<section class="flow">
   <div class="row wrap"><h3>${e(r.input.graph.name)}</h3>${button('canvas-run', '실행 배선 보기', 'flow', 'tiny')}</div>
-  ${r.input.rerun ? `<p class="note">기준 실행 <code>${compact(r.input.rerun.parentId)}</code> · 다시 계산한 시작점 ${e(r.input.rerun.from.join(', '))}</p>` : ''}
+  ${r.input.rerun ? `<p class="note">${button('open','기준 실행 '+compact(r.input.rerun.parentId),'link','tiny','data-id="'+e(r.input.rerun.parentId)+'"')} · ${r.input.rerun.intent==='replace'?'대체 실행':r.input.rerun.intent==='compare'?'독립 비교':'부분 재실행'} · 시작점 ${e(r.input.rerun.from.join(', '))}</p>` : ''}
+  ${r.supersededBy?'<p class="ask">이전 검토 종료 · '+button('open','대체 실행 '+compact(r.supersededBy),'link','tiny','data-id="'+e(r.supersededBy)+'"')+'</p>':''}
   ${r.state==='running'?Object.entries(r.team?.human??{}).filter(([,q])=>!q.answer&&Date.parse(q.expiresAt)>Date.now()).map(([id,q])=>`<article class="card"><p class="ask">${e(r.input.graph.nodes.find(n=>n.id===id)?.config.question)}</p><div class="row wrap">${clock(q.expiresAt)}까지 ${button('canvas-run','실행 배선에서 답변','flow','primary tiny')}</div></article>`).join(''):''}
   ${stage('에이전트', roles)}
   ${fold('실행 단계', (r.trace || []).map((t) => `<div class="row"><span>${stamp(t.at)} · ${e(t.id)}</span>${badge(t.state)}</div>`).join(''), true)}
  </section>`
   const read = r.input.scope === 'read_only'
   return `<section class="flow"><p class="note">고정 흐름 · 담당 노드를 선택하면 상세 정보를 볼 수 있습니다.</p>
+ ${r.parentId?button('open','기준 실행 '+compact(r.parentId),'link','tiny','data-id="'+e(r.parentId)+'"'):''}
+ ${r.supersededBy?button('open','대체 실행 '+compact(r.supersededBy),'link','tiny','data-id="'+e(r.supersededBy)+'"'):''}
+ ${needsRulePlan(r)?'<p>공통 지시와 수신자를 유지하는 재시도는 해당 역할에서 검토합니다. 지시나 수신자를 바꾸려면 새 초안을 여세요.</p>'+button('rule-plan','지시 검토 후 캔버스 초안 열기','refresh','tiny'):''}
  ${stage(
    '계획',
    roles.filter(([k]) => k === 'plan'),
@@ -371,8 +458,9 @@ function runFooter(s) {
   const key = s.role
   const target = tasks(r)[key]
   const next=readyToSend && !r.input.nativeCodex
+  const revise = can(r,'revise_turn')
   const steer=readyToSend && r.input.nativeCodex && r.delivery==='accepted' && (r.steering?.length??0)<8 && !r.steering?.some(x=>x.status!=='accepted')
-  const note = steer?'진행 중인 Codex 턴에 지시 추가':canTeam
+  const note = revise?'검사 중인 수정안을 바탕으로 지시 변경':steer?'진행 중인 Codex 턴에 지시 추가':canTeam
     ? '이 담당자에게 새 지시 또는 줄 메모 전달'
     : question
       ? '질문에 답변'
@@ -385,12 +473,12 @@ function runFooter(s) {
    r.steering?.length?`<p class="note" role="status">현재 턴 지시 · ${r.steering.map(x=>({sending:'전송 중',accepted:'수신 확인',unknown:'전달 미확인'})[x.status]).join(' · ')}</p>`:''
  }
  ${
-   canTeam || normal || next || steer
+   canTeam || normal || next || steer || revise
      ? `<div class="composer"><textarea rows="2" id="follow" data-token="${e(token)}" maxlength="${steer?2048:canTeam ? 4096 : 8192}" placeholder="${note}" aria-label="${note}">${e(s.drafts.get(token))}</textarea>
  <div class="row wrap"><span class="detail">${chip('link', roleName(key) + ' · ' + providerName(target))}</span>
  ${normal && !r.input.nativeCodex && r.route?.provider !== 'manual' ? btnFor('source-turn', s.drafts.get(token + '/source') ? '첨부 · ' + e(s.drafts.get(token + '/source').slice(0, 8)) : '이전 지시 첨부', key, 'link') : ''}
  ${normal&&['ollama','lmstudio'].includes(r.route?.provider)?btnFor('line-read','읽을 줄 지정',key,'file'):''}
- <div class="inline">${ib('new', '새 실행 시작', 'plus')}${btnFor(steer?'steer':canTeam ? 'retry' : next ? 'next-turn' : 'message', steer?'현재 턴에 전달':canTeam ? '재실행 검토' : next ? '다음 턴 예약' : '전송 검토', key, 'send', 'primary tiny')}</div></div></div>`
+ <div class="inline">${ib('new', '새 실행 시작', 'plus')}${btnFor(steer?'steer':canTeam ? 'retry' : next ? 'next-turn' : 'message', revise?'지시 변경 검토':steer?'현재 턴에 전달':canTeam ? '재실행 검토' : next ? '다음 턴 예약' : '전송 검토', key, 'send', 'primary tiny')}</div></div></div>`
      : `<div class="row wrap">${badge(status(r))}${button('new', '새 실행', 'plus', 'tiny')}</div>`
  }
  </footer>`
@@ -398,32 +486,22 @@ function runFooter(s) {
 function usageSummary(run) {
   const t = run.team,
     u = t.usage
-  const current = [...Object.values(t.roles), ...(t.attempts || [])].filter(
-    (x) => x.startedAt && !x.sourceAttempt,
-  )
-  const repeats = current.filter(
-    (x) =>
-      x.id === t.roleRetry ||
-      t.attempts?.some((a) => a.id === x.id && a.attemptId !== x.attemptId && a.startedAt < x.startedAt),
-  ).length
-  const summaries = current.filter(
-    (x) => x.nodeRole === 'plan' || x.id === 'synthesis' || x.id === 'plan',
-  ).length
+  const calls=t.usageTotal?t.usageTotal.sent-t.usageTotal.pending:t.calls
   const missing = (u.cacheUnknown || 0) + u.unknown
   const tokens =
-    t.calls > u.unknown
+    calls > u.unknown
       ? [
           count(u.input) + ' 입력',
           count(u.output) + ' 출력',
-          missing >= t.calls ? '캐시 미보고' : count(u.cached) + ' 캐시',
+          missing >= calls ? '캐시 미보고' : count(u.cached) + ' 캐시',
         ].join(' · ')
       : '토큰 미보고'
   const sections = [
     tokens,
     u.unknown ? '사용량 미보고 ' + u.unknown + '건' : '',
-    missing > 0 && missing < t.calls ? '캐시 미보고 ' + missing + '건' : '',
-    '계획·종합 ' + summaries + '회',
-    '재시도 ' + repeats + '회',
+    missing > 0 && missing < calls ? '캐시 미보고 ' + missing + '건' : '',
+    t.usageTotal?'전송 '+t.usageTotal.sent+' · 응답 대기 '+t.usageTotal.pending+' · 예약 '+t.usageTotal.reserved+' · 미전송 '+t.usageTotal.unsent:'',
+    activitySummary(t.usageTotal?.activity),
     run.input.localOnly ? '로컬 전용 · API 비용 없음' : '계정 비용 미확인',
   ]
   return (
@@ -450,20 +528,21 @@ export function focus(s) {
  ${can(r, 'resume') && r.state === 'paused' ? button('resume', '재개', 'play', 'tiny') : ''}
  ${can(r, 'cancel') ? button('cancel', '중지', 'stop', 'tiny') : ''}</div></div>
  <h2 class="goal">${e(r.input.goal)}</h2>
+ ${responseLinks(r,s.questions)}
  ${team?'<div id="focus-swarm"></div>':''}
  ${s.lifecycle?.enabled && r.state==='waiting_approval'?fold('이 PC의 적용 정책',effectPolicy(s.lifecycle),true):''}
  <div class="inline wrap meta"><span role="status">${badge(status(r))}</span>${chip('branch', r.workspace?.branch || r.input.base)}${chip('file', r.input.files.length + '개 코드 · ' + r.input.tests.length + '개 검사')}${r.input.localOnly ? chip('lock', '로컬 전용') : ''}${pending ? button('to-decision', '결정으로 이동', 'down', 'tiny') : ''}</div>
  ${s.mode !== 0 ? flow(s) : ''}
  ${
    s.mode !== 1
-     ? `<section><div class="row wrap"><h3>담당과 실행</h3>${team ? `<span class="micro">호출 ${e(team.calls)} / ${e(team.maxCalls)}</span>` : ''}</div>
+     ? `<section><div class="row wrap"><h3>담당과 실행</h3>${team ? `<span class="micro">배정 ${e(team.calls)} / ${e(team.maxCalls)}</span>` : ''}</div>
  <div class="agent-list">${Object.entries(tasks(r))
    .filter(([k]) => s.mode !== 2 || k === s.role)
    .map(([k, x]) => roleCard(s, k, x))
    .join('')}</div></section>
  ${team ? compare(s) : r.patchHash ? checkInfo(r.check) : ''}
  ${team?.reviews?.length ? `<section><h3>검토 근거</h3>${team.reviews.map((v) => fold(roleName(v.roleId) + ' · ' + (v.required ? '필수' : '참고') + ' · ' + label(v.verdict), `<p>${e(v.summary || v.reason)}</p>${(v.findings || []).map(finding).join('')}${kv('검토 대상', v.targetHash, true)}`, v.verdict !== 'approved')).join('')}</section>` : ''}
-  ${can(r,'canvas_comment')&&(team.comments.some(c=>!c.stale)||team.reviews.some(v=>v.verdict==='changes_requested'))?button('corrections','작성자별 수정 요청','refresh','primary'):''}
+  ${can(r,'canvas_comment')&&(team.comments.some(c=>!c.stale&&!c.resolvedAt)||team.reviews.some(v=>v.verdict==='changes_requested'))?button('corrections','작성자별 수정 요청','refresh','primary'):''}
   ${correctionHistory(r)}
   ${team ? usageSummary(r) : ''}`
      : ''

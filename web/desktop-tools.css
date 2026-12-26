@@ -162,7 +162,7 @@
     right: calc(min(var(--dd-detail, 440px), 38vw) - 3px);
   }
 }
-@media (min-width: 841px) {
+@media (width > 840px), (min-width: 680px) and (max-height: 600px) {
   .dd-reversed.dd-split {
     --dd-other: 0px;
     --dd-area: calc((100vw - var(--dd-other)) * var(--desk-split, 0.48));
@@ -200,7 +200,7 @@
     width: calc((100vw - var(--desk-width)) * var(--desk-split, 0.48));
   }
 }
-@media (max-width: 840px) {
+@media (width < 680px), (max-width: 840px) and (height > 600px) {
   .dd-reversed.dd-split #canvas {
     top: auto;
     bottom: 0;

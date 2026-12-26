@@ -45,6 +45,10 @@ test('updates disclose the check in English and recheck local-only before a requ
   assert.equal(calls, 1)
   assert.equal(page[0], 'Update available')
   assert.match(page[1], /0\.24\.1/)
+  assert.ok(page[1].includes('href="https://github.com/ChungRyeung/DayDream/releases/tag/v0.24.1"'))
+  await showUpdates({ ...ui, post: async () => ({ status: 'available', latest: '1.2.3/other' }) })
+  await page[3]()
+  assert.doesNotMatch(page[1], /href=/)
 })
 test('layout snapshots preserve only geometry and known views', () => {
   const stored = JSON.stringify([

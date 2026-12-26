@@ -63,9 +63,15 @@ function rangeEditor() {
 }
 export function sourceDialog(s, r, turns, id, draft, {dialog,paint}) {
   const applicable=new Map(s.runs.filter(x=>x.hostSessionId===r.hostSessionId && !x.collected).map(x=>[x.id,x]))
-  const options=turns.slice(-96).reverse().filter(t=>applicable.has(t.runId))
+  const options=turns.slice(-96).reverse().filter(t=>t.attachable!==false && applicable.has(t.runId))
   const previous=s.drafts.get(draft+'/source')
-  const initial=id||previous||''
+  if(previous && !options.some(t=>t.runId===previous)){
+    s.drafts.delete(draft+'/source')
+    s.drafts.delete(draft+'/source-range')
+    paint()
+  }
+  if(!options.length)throw Error('현재 첨부할 수 있는 이전 지시가 없습니다. 회수·만료된 자료는 첨부할 수 없습니다.')
+  const initial=id||s.drafts.get(draft+'/source')||''
   if(initial && !options.some(t=>t.runId===initial))throw Error('첨부할 턴을 다시 선택하세요.')
   let editor
   dialog('이전 지시 원문 첨부',
@@ -99,6 +105,8 @@ export function pointAction(s, el, {select,paint,dialog,mutate,toast}) {
   const point=ctx.restorePoints.items.find(p=>p.id===id)
   const root='/runs/'+r.id+'/restore-points'
   const basis={stateVersion:r.stateVersion,revision:ctx.memory.revision}
+  const {create,remove,moves}=r.input
+  const grouped=!!(create?.length || remove?.length || moves?.length)
   if(act==='restore-drop' && point) {
     return dialog('복원 지점을 회수할까요?',
       `<p>${e(point.title)} 지점에서 새 대화를 시작하거나 이 자료에 의존하는 대화를 이어갈 수 없게 됩니다. 이미 보낸 내용은 유지됩니다.</p>`,
@@ -106,7 +114,8 @@ export function pointAction(s, el, {select,paint,dialog,mutate,toast}) {
   }
   if(act==='restore-branch' && point?.available && point.runId===r.id){
     s.d={...fresh(),recipe:'single',dir:r.input.dir,localOnly:!!r.input.localOnly,
-      base:r.input.base,files:point.files.join('\n'),tests:r.input.tests.join('\n'),
+      base:r.input.base,files:(grouped?r.input.files:point.files).join('\n'),tests:r.input.tests.join('\n'),
+      ...(grouped?{pointOps:{create,remove,moves}}:{}),
       checkpoint:r.id, restorePoint:point.id, restoreTitle:point.title}
     select()
     paint()
@@ -114,7 +123,10 @@ export function pointAction(s, el, {select,paint,dialog,mutate,toast}) {
     return
   }
   if(act!=='restore-save' || !ctx.restorePoints.allowed)throw Error('사용할 수 없는 지점입니다.')
-  const paths=ctx.context.files.map(item=>item.path)
+  // Keep the source paths for the clean snapshot and pin the resulting
+  // paths for the model. A rename must not send a deleted source file.
+  const paths=ctx.restorePoints.files ?? ctx.context.files.map(item=>item.path)
+  if(!paths.length)throw Error('인계할 코드 파일이 없습니다. 새 작업에서 파일을 다시 선택하세요.')
   const checkbox=(name,text,sample)=>sample ?
     `<label class="inline"><input type="checkbox" id="point-${name}">${text}</label>${fold('내용 보기',`<pre>${e(sample)}</pre>`)}` : ''
   const failure=[r.failurePhase,r.reason||r.check?.reason,r.check?.candidate?.find(x=>x.status==='failed')?.id].filter(Boolean).join(' · ')
@@ -124,7 +136,8 @@ export function pointAction(s, el, {select,paint,dialog,mutate,toast}) {
     <label>지점 이름<input id="point-name" maxlength="80" autofocus placeholder="예시 — 결제 규칙 확정"></label>
     <label>유효 시간<input id="point-hours" type="number" min="1" max="8760" value="168"></label>
     <h3>${r.patchHash?'후보의 코드':'이 턴의 입력 코드'}</h3>
-    ${paths.map((path,i)=>`<label class="inline"><input type="checkbox" data-point-file="${i}" checked>${e(path)}</label>`).join('')}
+    ${grouped?'<p class="note">생성·삭제·이동이 있는 작업은 코드 전체를 한 묶음으로 인계합니다. 원본 적용에는 새 승인이 필요합니다.</p>':''}
+    ${paths.map((path,i)=>`<label class="inline"><input type="checkbox" data-point-file="${i}" checked ${grouped?'disabled':''}>${e(path)}</label>`).join('')}
     <label>결정 사항<textarea id="point-decision" rows="2" maxlength="2048"></textarea></label>
     <label>미완료 작업<textarea id="point-next" rows="2" maxlength="2048"></textarea></label>
     ${checkbox('summary','모델 응답 요약',r.summary)}

@@ -4,6 +4,18 @@ export function dependentChoices(q) {
   return (q.options||[]).map(o=>`<option value="${e(o.digest)}">${e(o.roots.join(' + '))} → 의존 역할 포함 ${e(o.ids.length)}곳 · 완료 결과 ${e(o.preserve.length)}개 유지</option>`).join('')
 }
 
+export function checkRevisionChoices(options) {
+  return options.map(o=>`<option value="${e(o.digest)}">${e(o.roots.length?o.roots.join(' + ')+' 및 의존 역할':'전체 역할')} · 결과 ${e(o.preserve.length)}개 유지</option>`).join('')
+}
+export function confirmCheckRevision(option,text) {
+  return confirm('기존 검사와 승인을 만료하고 지시를 변경할까요?\n\n'+text+
+    '\n\n변경 지시 수신 대상\n'+option.recipients.join('\n')+
+    '\n\n유지할 결과 · '+(option.preserve.join(', ')||'없음')+
+    '\n재검사 후보 · '+option.invalidate.join(', ')+
+    '\n진행 중인 검사가 끝나면 새 시도로 배정합니다. 대기 역할을 포함한 기본 호출 '+option.calls+
+    '회에 기존 예산과 권한 제한이 적용됩니다.')
+}
+
 export function confirmTeamAnswer(state, text, option) {
   if (option) return confirm(
     '이 범위의 요구사항을 변경할까요?\n\n'+text+

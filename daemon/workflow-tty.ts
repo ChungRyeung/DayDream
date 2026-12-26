@@ -72,7 +72,7 @@ export class Reissue extends Error {
     this.interactive = interactive
   }
 }
-type Line = ProviderProgress & { at: string }
+type Line = ProviderProgress & { at: string; attempt: string }
 type Turn = {
   excerpt?:{id:string;fingerprint:string;path:string;first:number;last:number;tool:string;preview:string;expiresAt:string;resolve:(ok:boolean)=>void}
   editPath?:string
@@ -293,7 +293,7 @@ export class WorkflowTTY {
     if (t.finished || t.change || t.request.signal.aborted) return
     const text = clean(line.text)
     if (!text || looksSecret(text)) return
-    t.lines.push({ ...line, text: text.slice(0, 1200), at: new Date().toISOString() })
+    t.lines.push({ ...line, attempt:t.attempt, text: text.slice(0, 1200), at: new Date().toISOString() })
     if (t.lines.length > 28) t.lines.shift()
     this.revision++
   }

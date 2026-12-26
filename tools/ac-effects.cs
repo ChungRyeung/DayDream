@@ -20,7 +20,7 @@ internal static class Effects {
     const int Missing = 2, Sharing = 32, Locked = 33, TxConflict = 6800;
     const int SharedExit = 31, ChangedExit = 32, UnsupportedExit = 33;
     const int InvalidExit = 34, UnknownExit = 35, FailedExit = 36;
-    const int TooLate = 37;
+    const int TooLate = 37, NoSpaceExit = 38;
     const long UnixEpoch = 116444736000000000L;
     static int ByteLimit = 131072;
     static readonly IntPtr Zero = IntPtr.Zero;
@@ -62,6 +62,7 @@ internal static class Effects {
     }
     static void Check(bool accepted, int reason) { if (!accepted) throw new Failure(reason); }
     static int NativeError(int code) {
+        if (code == 39 || code == 112) return NoSpaceExit;
         if (code == Sharing || code == Locked || code == TxConflict) return SharedExit;
         if (code == 80 || code == 183 || code == Missing) return ChangedExit;
         if (code == 50 || code == 1 || (code >= 6700 && code < 6900)) return UnsupportedExit;
@@ -367,6 +368,10 @@ internal static class Effects {
                 return Apply(tx,path,parent);
             }
         } catch (Failure e) { return e.Exit; }
+          catch (IOException e) {
+            int code = e.HResult & 0xffff;
+            return code == 39 || code == 112 ? NoSpaceExit : FailedExit;
+          }
           catch (EntryPointNotFoundException) { return UnsupportedExit; }
           catch (DllNotFoundException) { return UnsupportedExit; }
           catch (Exception) { return FailedExit; }

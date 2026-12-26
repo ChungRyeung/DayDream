@@ -2,6 +2,7 @@ import { maybeSecret } from './graph.js'
 import { e, icon, label, providers, roleName } from './ui.js'
 import { rolesKO } from './canvas-model.js'
 import {swarmConflicts,swarmCost,swarmFallback,swarmSummary} from './swarm-health.js'
+import { roleAttempts } from './attempts.js'
 
 const monograms = {
   codex: 'Co', claude: 'Cl', gemini: 'Ge', ollama: 'Ol', lmstudio: 'LM', antigravity: 'Ag',
@@ -168,7 +169,8 @@ export function swarmStrip({ graph, run, live, selected = '', expanded = false, 
     const more = !expanded && depth >= 1 && !folded.has(id)
     const open = !more && !folded.has(id)
     const hiddenPick = !open && row.chosen && !selectedHere
-    const note=swarmSummary(row,run)
+    const rounds=roleAttempts(run,id).length
+    const note=[rounds>1?'현재 '+rounds+'회차':'',swarmSummary(row,run)].filter(Boolean).join(' · ')
     const hint = [name, '#' + id, name !== job && job, row.lead && '오케스트레이터', row.provider,
       row.model || '기본 모델', stateName, relations, note, hiddenPick && '선택한 역할 포함'].filter(Boolean).join(' · ')
     const desc = children.length ? row.size - 1 : 0

@@ -1,4 +1,5 @@
 import {guardOrigin} from './origin.ts'
+import { recordToolOutput } from './tool-output.ts'
 import { attemptRoot } from './attempt-space.ts'
 import { validateCanvasDecision } from './flow-guard.ts'
 import { lifecyclePin } from './lifecycle.ts'
@@ -98,7 +99,7 @@ export async function checkDisk(root: string, expected: DiskFile[], repository: 
     expected.filter((f) => f.attributes !== undefined),
   )
 }
-export type Authorize = (binding: string, patch: string, sensitive: boolean) => Promise<void>
+export type Authorize = (binding: string, patch: string, sensitive: boolean, cwd:string[]) => Promise<void>
 export function readPrepared(store: Store, r: Run) {
   if (r.state === 'waiting_approval') assertProjectAttempt(store,r)
   if (r.input.scope !== 'applicable' || !r.review) throw new Problem(403, 'FINAL_UNAVAILABLE')
@@ -133,9 +134,10 @@ export async function prepareReview(
     check: Check,
     patch: string,
   ) => Promise<{ reason?: string; verdictHash: string }>,
-  live?: Pick<import('./live-control.ts').LiveControl,'work'|'wait'|'paused'>,
+  live?: Pick<import('./live-control.ts').LiveControl,'work'|'wait'|'paused'|'revising'>,
 ) {
   const { id, input } = run
+  const instructionVersion=run.team ? run.team.instructionVersion??0 : run.instructionVersion??run.turn
   await guardOrigin(store,run)
   assertProjectAttempt(store,run)
   await assertProjectEnvironment(store,run)
@@ -162,6 +164,7 @@ export async function prepareReview(
     throw new Problem(409,'TEST_CREATION_CONFLICT')
   const step = (update: Partial<Run>) => {
     signal.throwIfAborted()
+    if (live?.revising) throw new Problem(409,'SHARED_RULE_CHANGED')
     return store.advance(id, update)
   }
   const generation = (run.generation ?? 0) + 1
@@ -175,6 +178,7 @@ export async function prepareReview(
   })
   const merge = () => mergeTrees(base, local, candidate, join(work, 'merge'))
   const merged = await (live ? live.work('workspace.merge',signal,merge) : merge())
+  if (live?.revising) throw new Problem(409,'SHARED_RULE_CHANGED')
   if (!merged.changed.length) throw new Problem(409, 'NO_EFFECT')
   const writeSet = new Set(
     [...input.files, ...(input.create ?? []), ...(input.moves?.map((m) => m.to) ?? [])].map((p) =>
@@ -237,7 +241,8 @@ export async function prepareReview(
         return JSON.stringify({ path, before, after }, null, 2) + '\n'
       })
       .join('')
-    await authorize(binding, changedDefinitions + merged.patch, sensitive)
+    await authorize(binding, changedDefinitions + merged.patch, sensitive,
+      names.flatMap((name,i)=>force||!cache.has(hashes[i]) ? [join(work,'slot-'+name)] : []))
     await checkDisk(root, ours, repository)
   }
   const sources: string[] = []
@@ -258,6 +263,9 @@ export async function prepareReview(
         hashes[i],
       )
       const cases = await (live ? live.work('check.final.'+names[i],signal,inspect) : inspect())
+      if (cases?.length && (live?.revising || signal.aborted))
+        recordToolOutput(store,run,run.team?.selected??'single','final.'+names[i],hashes[i],cases,files,false,instructionVersion)
+      if (live?.revising) throw new Problem(409,'SHARED_RULE_CHANGED')
       if (!cases?.length) throw new Problem(409, 'INCOMPLETE_REPORT')
       result = { cases, from: names[i] }
       cache.set(hashes[i], result)

@@ -13,6 +13,11 @@
   --error: #ff9c93;
   --pad: clamp(16px, 4.8vw, 24px);
   --max: 680px;
+  --dd-caption: max(12px, .8rem);
+  --dd-control: 44px;
+  --dd-compact: 46px;
+  --dd-gap: 8px;
+  --dd-gap-tight: 6px;
   font:
     15px/1.55 'Segoe UI Variable',
     Pretendard,
@@ -111,8 +116,8 @@ summary {
   -webkit-tap-highlight-color: transparent;
 }
 button {
-  min-width: 44px;
-  min-height: 46px;
+  min-width: var(--dd-control);
+  min-height: var(--dd-compact);
   font-weight: 630;
   padding: 8px 15px;
   display: inline-flex;
@@ -268,7 +273,7 @@ li + li {
   display: flex;
   gap: 7px;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--dd-caption);
   font-weight: 600;
 }
 .status i {
@@ -676,7 +681,7 @@ dialog::backdrop {
 }
 .language {
   padding: 0 10px;
-  min-width: 42px;
+  min-width: var(--dd-control);
   color: var(--primary);
   font-size: 13px;
 }
@@ -716,6 +721,13 @@ dialog::backdrop {
 article[tabindex] { scroll-margin-top:80px }
 article[tabindex]:focus { outline:1px solid var(--primary) }
 @media(max-width:400px) {
-  .bar .status { font-size:0; gap:0 }
-  .bar .status i { display:block }
+  .bar { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; gap:0 var(--dd-gap-tight); padding-block:var(--dd-gap-tight) }
+  .bar > :first-child { grid-column:1; grid-row:1 / 3; align-self:center }
+  .bar b { grid-column:2; grid-row:1; align-self:end; line-height:1.4 }
+  .bar .status { grid-column:2; grid-row:2; align-self:start; justify-self:start; margin:0; gap:var(--dd-gap-tight); font-size:var(--dd-caption) }
+  .bar .status i { margin-left:3px; flex:none }
+  .bar .language { grid-column:3; grid-row:1 / 3; padding-inline:var(--dd-gap-tight) }
+  .bar > :last-child { grid-column:4; grid-row:1 / 3; align-self:center }
+  .bar button.status { padding:0 var(--dd-gap-tight); min-height:var(--dd-control); text-align:left }
+  .bar button:first-child,.bar button:last-child { margin-inline:0 }
 }

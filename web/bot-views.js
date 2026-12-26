@@ -99,7 +99,7 @@ function itemView(item, b) {
   const key = item.id
   const related = item.ruleId && b.rules.find((r) => r.id === item.ruleId)
   const retract = q?.deadline && q.decisionId
-  return `<article class="bt-card bt-item" data-status="${e(item.status)}">
+  return `<article class="bt-card bt-item" data-status="${e(item.status)}" data-inbox-item="${e(item.id)}" tabindex="-1">
  <div class="bt-row"><span class="bt-status">${e(statuses[item.status])}</span><small>${clock(item.createdAt)}</small></div>
  <h3>${e(item.title)}</h3>
  ${item.text ? `<p>${e(item.text)}</p>` : ''}

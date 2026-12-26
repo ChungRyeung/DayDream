@@ -197,6 +197,7 @@ export const memoryInput = z.strictObject({
 export const messageInput = z.strictObject({
   parentId: id,
   stateVersion: revision,
+  reviseVersion: revision.optional(),
   goal: z.string().trim().min(1).max(8192),
   questionId: id.optional(),
   planHash: digest.optional(),
@@ -239,7 +240,13 @@ export const lineComment = cancel.extend({
   line: revision,
   text: path.max(2048),
 })
-export const canvasLineComment=lineComment.extend({ role:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/) })
+// The remote protocol retains the role-only schema. A PC candidate note
+// binds both the combined patch and the recipient's contributing attempt.
+export const pcLineComment=lineComment.extend({
+  candidate:z.strictObject({id:prepareInput.shape.candidate.unwrap(),attemptId:id,patchHash:digest}).optional(),
+})
+export const canvasLineComment=pcLineComment.extend({ role:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/) })
+export const resolveComment=cancel.extend({comment:id,resolved:z.boolean()})
 export const retryInput = cancel.extend({
   role: roleId,
   memo: path.max(4096).optional(),
@@ -289,6 +296,19 @@ export type ReceiptState =
   | 'partially_undone'
   | 'undone'
   | 'recovered_with_changes'
+export type FileProgress = {
+  path: string
+  direction: 'apply' | 'undo' | 'rollback'
+  round: number
+  startedAt: string
+  attempts: number
+  status: 'checking' | 'waiting' | 'committing' | 'confirmed' | 'stopped' | 'unchanged'
+  retryDelayMs?: number
+  durationMs?: number
+  effectId?: string
+  reason?: string
+}
+export type WriteStop = { reason: 'WRITE_STOP_REQUESTED' | 'NO_PROGRESS'; at: string }
 export type ReceiptView = {
   id: string
   runId: string
@@ -316,7 +336,12 @@ export type ReceiptView = {
   }
   problem?: string
   pendingPaths: string[]
+  writeStop?: WriteStop
+  changedPaths?: string[]
+  uncertainPaths?: string[]
   attempts: number
+  fileProgress?: FileProgress[]
+  lastEffect?: { id: string; path: string; at: string; direction: FileProgress['direction']; round: number }
 }
 export type Selection = z.infer<typeof selection>
 // The legacy submission schema intentionally cannot manufacture a canvas run.
@@ -329,7 +354,7 @@ export type RunInput = Omit<StandardInput, 'recipe'> & {
   flowId?: string
   flowVersion?: number
   answers?: Record<string, string>
-  rerun?: { parentId: string; from: string[] }
+  rerun?: { parentId: string; from: string[]; intent?: 'compare'|'replace'; stateVersion?: number }
   automation?: {
     checkup?:boolean
     previousReport?:string
@@ -390,7 +415,24 @@ export type Check = {
   regressions?: string[]
 }
 export type Case = { id: string; status: 'passed' | 'failed' | 'skipped'; cause?: string; equalityFailure?: true }
+export type ToolTarget = { role: string; attemptId: string; scope: string }
+export type ToolPlan = { cwd?: string[]; targets?: ToolTarget[] }
+export type ToolRecipient = ToolTarget & { provider: string; model?: string; nodeRole?: string; target?: string }
+export type CallPurpose = 'plan'|'code'|'test'|'review'|'synthesis'|'consult'
+export type CallActivity = {
+  purposes:Record<CallPurpose,number>
+  attempts:number; retries:number; retryCalls:number; followups:number; unclassified:number
+}
+export type UsageTotal = {
+  activity?:CallActivity
+  sent:number; reserved:number; unsent:number; pending:number; unknown:number
+  input_tokens?:number; output_tokens?:number; cached_input_tokens?:number; cache_write_tokens?:number
+  cacheMissing:number
+}
 export type AgentRole = Role & {
+  sharedRuleHash?:string
+  attemptUsage?:UsageTotal
+  roleUsage?:UsageTotal
   referenceDelivery?: { attempt: string; sources: { id: string; attempt: string; hash: string; bytes: number }[] }
   slotState?: 'yielded' | 'requeued'
   hostPlanHash?: string
@@ -435,6 +477,8 @@ export type AgentRole = Role & {
   sourceAttempt?: string
 }
 export type Candidate = {
+  usageTotal?:UsageTotal
+  authors?: {id:string;attemptId:string;patchHash:string}[]
   conflict?: { path: string; authors: string[] }
   id: string
   state: string
@@ -468,6 +512,7 @@ export type Verdict = {
   reason?: string
 }
 export type Team = {
+  usageTotal?:UsageTotal
   instructionScopes?: (string[] | null)[]
   instructionVersion?: number
   instructionHash?: string
@@ -476,8 +521,9 @@ export type Team = {
   candidates: Candidate[]
   selected?: string
   selectedGroups?: string[]
-  comments: (z.infer<typeof canvasLineComment> & { id: string; stale?: boolean })[]
-  corrections?: {parent:string; routes:{role:string;attempt:string;patchHash:string;source:string;reviewer?:string;reviewId?:string;candidate:string;ref:string}[]}
+  comments: (z.infer<typeof canvasLineComment> & { id: string; stale?: boolean; resolvedAt?:string })[]
+  corrections?: {parent:string; routes:{role:string;attempt:string;patchHash:string;source:string;reviewer?:string;reviewId?:string;
+    candidate:string;candidateAttempt?:string;candidatePatchHash?:string;ref:string}[]}
   calls: number
   costLedger?: {
     policy:string
@@ -516,7 +562,7 @@ export type Team = {
   from?: string
   roleRetry?: string
 }
-export type TraceItem = { id: string; state: string; at: string; detail?: string; hash?: string }
+export type TraceItem = { id: string; attemptId?: string; state: string; at: string; detail?: string; hash?: string }
 export type HostPlan = {
   schema: 'host.plan/1'
   source: 'single'|'team'|'canvas'
@@ -535,6 +581,12 @@ export type HostPlan = {
   check: { runner: string; tests: string[]; format: string; commandHash?: string } | 'unspecified'
 }
 export type Run = {
+  lastActivityAt?: string
+  instructionVersion?: number
+  submissionSequence?: number
+  supersededBy?: string
+  replacesActive?: boolean
+  manualSelection?: { candidate: string; attempt: string; canDraft: boolean; requested?: true }
   hostPlans?: HostPlan[]
   steering?: { key: string; hash: string; at: string; status: 'sending' | 'accepted' | 'unknown' }[]
   graphHash?: string
@@ -588,7 +640,7 @@ export type Run = {
     collectedHash?: string
   }
   hookRequest?: { id: string; fingerprint: string; expiresAt: string; outcome?: string }
-  hookEvents?: { id: string; nodeId?: string; at: string; status: string; durationMs: number }[]
+  hookEvents?: { id: string; nodeId?: string; attemptId?: string; at: string; status: string; durationMs: number }[]
   paused?: boolean
   workspace?: {
     branch: string | null
@@ -614,6 +666,11 @@ export type Run = {
     expiresAt: string
     command: string[]
     outcome?: string
+    recipients?: ToolRecipient[]
+    cwd?: string[]
+    argsHash?: string
+    policyVersion?: string
+    permission?: string
     binding?: string
     stage?: 'candidate' | 'final' | 'review'
     reviewPatch?: string
@@ -630,12 +687,14 @@ export type Run = {
   collected?: boolean
   repository?: string
   watchedChanges?: boolean
+  changedAfterApply?: { at: string; paths: string[] }
   reason?: string
 }
 export type Event = {
   globalId: number
   runId: string
   attemptId: string
+  roleUpdates?: { role: string; attemptId: string; state: string }[]
   seq: number
   at: string
   phase: string
@@ -651,8 +710,41 @@ export function handoffPaths(i:RunInput) {
     ...(i.create??[]).map(name),
   ]
 }
+// A model response becomes a reusable candidate only after its patch and both
+// trees have been committed. Never interrupt a writer or an active editor.
+export function canReviseTurn(r: Run) {
+  return !!r.hostSessionId && !r.team && !!r.route && r.route.provider !== 'manual' &&
+    !isPaid(r.route.provider) && !r.input.automation && !r.questionId &&
+    r.delivery === 'completed' && !!r.patchHash && !!r.candidateHash && !r.receiptId &&
+    !r.paused && !r.collected && !r.supersededBy &&
+    (!r.editLease || r.editLease.status === 'collected') &&
+    !r.steering?.some(item=>item.status!=='accepted') &&
+    (r.state === 'running' || r.state === 'preparing' ||
+      (r.state === 'waiting_tool_approval' && !!r.tool && !r.tool.localDraft && r.tool.stage !== 'review'))
+}
+export function toolAccess(r:Run,client:'pc'|'cli'|'mobile'){
+  const t=r.tool
+  const reason=!t||r.state!=='waiting_tool_approval'||t.outcome?'closed':
+    r.paused?'paused':!(Date.parse(t.expiresAt)>Date.now())?'expired':
+    client!=='pc'&&t.command[0]==='paid.node'?'paid_pc':
+    client==='mobile'&&t.sensitive?'sensitive_pc':undefined
+  return {allow:!reason,deny:!reason||reason==='paid_pc'||reason==='sensitive_pc',reason}
+}
 export function view(r: Run) {
   const allowedActions = ['watch']
+  // A manual selection reopens only the chosen candidate's check/review.
+  // Replanning it requires a new draft, never a replay of the old schedule.
+  if (r.team && r.manualSelection?.canDraft && !r.input.automation && !r.input.localInference &&
+      !r.receiptId && !r.collected && !r.paused &&
+      !Object.values(r.team.roles).some(role=>['running','question'].includes(role.state)) &&
+      r.team.candidates.some(c=>c.id===r.manualSelection?.candidate && c.attemptId===r.manualSelection?.attempt)) {
+    if (!r.manualSelection.requested &&
+        (r.state==='preparing' || (r.state==='running' && r.phase.startsWith('checking_')) ||
+         (r.state==='waiting_tool_approval' && r.tool && !r.tool.localDraft &&
+          (r.tool.stage==='candidate'||r.tool.stage==='final')))) allowedActions.push('selection-replan')
+    if (r.state==='cancelled' && r.manualSelection.requested) allowedActions.push('selection-draft')
+  }
+  if (canReviseTurn(r)) allowedActions.push('revise_turn')
   if (active.includes(r.state) && r.state !== 'cancelling') allowedActions.push('cancel')
   if (r.team) {
     allowedActions.push('context', 'hooks')
@@ -670,11 +762,12 @@ export function view(r: Run) {
         'failed',
       ].includes(r.state) &&
       !r.receiptId &&
-      r.input.recipe !== 'canvas'
+      r.input.recipe !== 'canvas' && !r.collected &&
+      (!r.team.instructionHash||(!r.input.localInference&&!r.input.automation))
     )
-      allowedActions.push('retry', 'comment')
+      allowedActions.push('retry','comment')
     if(r.input.recipe==='canvas'&&!r.input.localInference&&!r.input.automation&&!r.receiptId&&!r.collected&&
-       !r.team.instructionHash&&['waiting_selection','waiting_approval','review_blocked','proposal_ready','stopped','failed'].includes(r.state))
+       ['waiting_selection','waiting_approval','review_blocked','proposal_ready','stopped','failed'].includes(r.state))
       allowedActions.push('canvas_comment')
   }
   if (r.state === 'reject_pending' && r.rejection && Date.parse(r.rejection.deadline) > Date.now())
@@ -699,7 +792,7 @@ export function view(r: Run) {
     allowedActions.push('takeover')
   if (r.state === 'paused' || r.paused) allowedActions.push('resume')
   if (r.patchHash) allowedActions.push('diff', 'checks')
-  if (r.state === 'waiting_tool_approval') allowedActions.push('decide')
+  if (toolAccess(r,'pc').deny) allowedActions.push('decide')
   if (r.patchHash && !active.includes(r.state)) allowedActions.push('export')
   if (r.input.scope === 'applicable') {
     if (['waiting_approval', 'review_blocked'].includes(r.state)) allowedActions.push('prepare', 'reject')

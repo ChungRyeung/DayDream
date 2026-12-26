@@ -1,6 +1,7 @@
 import {e,icon,count,roleName,compact} from './ui.js'
+import {callLabel,callActivity,activitySummary} from './usage-activity.js'
 import {pacePlots} from './usage-pace.js'
-import {providerName,providerColor,availableProviders,HOUR,metrics,stats,short,percent,money,format,
+import {providerName,providerColor,availableProviders,HOUR,metrics,stats,short,percent,money,format,observationTime,quotaReading,
   pad,dayKey,daysEnding,timeLabel,groupBy,latestLimit,buckets,rowValue,intensity,byMetric,modelId,keyOf,within,range} from './usage-math.js'
 
 const dot=p=>`<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4.5" fill="${providerColor(p)}"/></svg>`
@@ -8,6 +9,7 @@ const provider=p=>`<span class="ud-provider">${dot(p)}${e(providerName(p))}</spa
 const tile=(label,num,note='')=>`<div><small>${label}</small><strong>${num}</strong><small>${note}</small></div>`
 const fillBar=(n,color='var(--ud-accent)')=>`<svg class="ud-bar" height="5" width="100%" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="5" fill="var(--ud-track)"/><rect width="${Math.max(0,Math.min(100,n||0))}" height="5" fill="${color}"/></svg>`
 const missing='미보고'
+const localText=(ko,en)=>globalThis.document?.documentElement?.lang==='en'?en:ko
 const callModel=r=>r.model||'기본 모델 · 이름 미보고'
 const hint=(label)=>`<p class="ud-hint">${label}</p>`
 function dailyBars(rows,asOf,key,days=7){
@@ -29,43 +31,59 @@ export function summary(rows){
     ${tile('캐시 적중률',percent(s.hit,1),s.attributed?count(s.attributed)+'건 산출 가능':'입력 포함 근거 없음')}
     ${tile('호출 기록',count(s.calls),count(s.known)+'건 토큰 보고')}
     ${tile('사용한 연결',count(n),count(groupBy(rows,modelId).size)+'개 모델 구분')}
-    ${tile('비용 합계',money(s.cost),s.covered?'금액 확인 '+percent(s.covered,s.calls):missing)}
+    ${tile('비용 합계',money(s.cost),s.covered?
+      localText('보고 ','Reported ')+money(s.reportedCalls?s.reported:null)+' · '+localText('추정 ','Estimated ')+money(s.priced?s.estimate:null)+
+      '<br>'+localText('금액 확인 ','Coverage ')+percent(s.covered,s.calls):missing)}
     ${tile('예약·미정산',s.heldCalls?money(s.reserved/1e9):'—',s.heldCalls?count(s.heldCalls)+'건':'기록 없음')}
-  </div>`
+  </div><div class="ud-hint">${e(activitySummary(callActivity(rows)))}</div>`
 }
 const accountIds=['codex','claude','ollama']
 const connectionLabels={offline:'연결 안 됨',unavailable:'조회 실패',login:'로그인 필요',
   empty:'사용 가능 모델 없음',setup:'폴더 확인 필요','no-report':'한도 미보고',pending:'조회 중'}
-const observationTime=s=>Math.max(s.asOf,...Object.values(s.connections??{}).map(r=>r.at||0))
+const connectionLabelsEn={offline:'Offline',unavailable:'Lookup failed',login:'Sign in required',
+  empty:'No usable models',setup:'Check CLI setup','no-report':'Quota unavailable',pending:'Checking'}
 export function accountCards(rows,s){
   const all=groupBy(rows,r=>r.provider),now=observationTime(s)
+  const t=localText
   const cards=accountIds.map(p=>{
     const local=p==='ollama',a=s.connections?.[p],ok=a?.status==='connected'
-    const label=ok?local?'로컬 연결':p==='codex'?'ChatGPT 로그인':'Claude 로그인':connectionLabels[a?.status||'pending']||'조회 실패'
-    const data=all.get(p)??[],t=stats(data)
-    const clock=a?.at?new Date(a.at).toLocaleTimeString('ko-KR',{hour12:false}):''
+    const old=ok&&(!Number.isSafeInteger(a.at)||now-a.at>HOUR)
+    const label=old?t('재조회 필요','Refresh needed'):ok?local?t('로컬 연결','Local connection'):p==='codex'?t('ChatGPT 로그인','ChatGPT sign-in'):t('Claude 로그인','Claude sign-in'):
+      t(connectionLabels,connectionLabelsEn)[a?.status||'pending']||t('조회 실패','Lookup failed')
+    const data=all.get(p)??[],totals=stats(data)
+    const source=local?t('Ollama 모델 목록','Ollama model list'):p==='codex'?t('Codex 계정 조회','Codex account'):'Claude Code /usage'
+    const readAt=a?.at?(ok?t('확인 ','Observed '):t('조회 시도 ','Attempted '))+timeLabel(a.at):''
+    const reuse=a?.cached?t('이전 조회 재사용','Cached result'):''
+    const after=a?.refreshAt>now?t('다음 새 조회 ','Next fresh read ')+new Date(a.refreshAt).toLocaleTimeString('en-GB',{hour12:false}):''
     const color=providerColor(p)
     const rate=(mins,title)=>{
-      const v=latestLimit(ok?[a]:[],mins,now)
-      const n=v?.stale?undefined:v?.percent
-      const reset=!v?'한도 미보고':v.stale?'초기화 지남':v.reset?'↻ '+timeLabel(v.reset):'초기화 미보고'
-      return `<div data-ud-limit="${mins}"><span>${title}<strong>${n!=null?+n.toFixed(1)+'%':'—'}</strong></span>
-        ${fillBar(n,color)}<small>${reset}</small></div>`
+      const v=quotaReading(p,mins,data,s)
+      const n=v.state==='current'?v.percent:undefined
+      const reading=v.percent!=null?+v.percent.toFixed(1)+'%':v.reached?t('한도 도달','Limit reached'):'—'
+      const origin=v.source==='run'?t('실행 기록','Run record'):t('이전 계정 조회','Past account read')
+      const detail=v.state==='missing'?t('한도 미보고','Quota unavailable'):
+        v.state==='expired'?t('초기화 지남','Window ended')+(v.reset?' · '+timeLabel(v.reset):''):
+        v.state==='old'||v.state==='history'?
+          (v.state==='old'?t('1시간 이전 · ','Over 1h old · '):'')+origin+' '+timeLabel(v.at)+' · '+reading:
+          v.reset?'↻ '+timeLabel(v.reset):t('초기화 미보고','Reset unavailable')
+      return `<div data-ud-limit="${mins}" data-reading="${v.state}"><span>${title}<strong>${v.state==='current'?reading:'—'}</strong></span>
+        ${n!=null?fillBar(n,color):'<div class="ud-no-reading" aria-hidden="true"></div>'}<small>${e(detail)}</small></div>`
     }
-    const source=p==='codex'?'Codex 계정 누적 '+(a?.lifetime!=null?count(a.lifetime)+' 토큰':'미보고'):
-      p==='claude'?'Claude Code /usage · 전체 모델':''
-    const note=ok?source:a?.status==='setup'?'전용 빈 폴더를 확인하세요 · 공식 /usage에서 조회':
-      a?.status==='no-report'?'Claude Code /usage에서 한도 확인':a?'계정 사용량을 확인할 수 없습니다.':'공식 CLI에서 한도를 확인하고 있습니다.'
-    const info=local?`<div class="ud-local-stats"><span>PC 기록 합계 <strong>${t.known?count(t.tokens):'—'}</strong> 토큰</span>
-      <span>${t.calls?count(t.calls)+'건 · 입력 '+short(t.input)+' · 출력 '+short(t.output):'DayDream 기록 없음'}</span></div>
-      <small>${ok?e([a.gemma, count(a.models)+'개 모델', '로컬 실행은 구독 한도 없음'].filter(Boolean).join(' · ')):'로컬 실행은 구독 한도 없음'}</small>`:
-      `<div class="ud-allowance">${rate(300,'5시간')}${rate(10080,'주간')}</div><small>${e(note)}</small>`
-    return `<article class="ud-account ud-box" data-ud-account="${p}" data-ud-state="${e(a?.status||'pending')}">
-      <div class="ud-pair"><button data-ud-filter="${p}" aria-pressed="${s.provider===p}" title="이 연결로 필터링">${provider(p)}</button>
-      <small>${label} ${clock}</small></div>${info}</article>`
+    const note=old?t('이전 조회 결과입니다. 다시 조회하세요.','Refresh to update this reading.'):ok?p==='codex'?t('Codex 계정 누적 ','Codex lifetime ')+(a.lifetime!=null?count(a.lifetime)+t(' 토큰',' tokens'):t('미보고','unavailable')):
+      t('전체 모델 기준','Across all models'):a?.status==='setup'?t('전용 빈 폴더를 확인하세요.','Check the dedicated empty folder.'):
+      a?t('계정 사용량을 확인할 수 없습니다.','Account usage unavailable.'):t('공식 CLI에서 한도를 확인하고 있습니다.','Checking CLI quota.')
+    const info=local?`<div class="ud-local-stats"><span>${t('전체 PC 기록','All PC records')} <strong>${totals.known?count(totals.tokens):'—'}</strong> ${t('토큰','tokens')}</span>
+      <span>${totals.calls?count(totals.known)+' / '+count(totals.calls)+t('건 보고 · 입력 ',' reported · In ')+short(totals.input)+t(' · 출력 ',' · Out ')+short(totals.output):t('DayDream 기록 없음','No DayDream records')}</span></div>
+      <small>${e([ok&&a.gemma,ok&&Number.isInteger(a.models)&&count(a.models)+t('개 모델',' models'),t('로컬 실행은 구독 한도 없음','No subscription quota for local runs')].filter(Boolean).join(' · '))}</small>`:
+      `<div class="ud-allowance">${rate(300,t('5시간','5 hours'))}${rate(10080,t('주간','Weekly'))}</div><small>${e(note)}</small>`
+    return `<article class="ud-account ud-box" data-ud-account="${p}" data-ud-state="${old?'old':e(a?.status||'pending')}">
+      <div class="ud-pair"><button data-ud-filter="${p}" aria-pressed="${s.provider===p}" title="${t('이 연결로 필터링','Filter by provider')}">${provider(p)}</button>
+      <small>${e(label)}</small></div>${info}
+      <div class="ud-origin"><small>${e([source,readAt,reuse,after].filter(Boolean).join(' · '))}</small>
+        <button type="button" data-ud-read="${p}" aria-label="${e(providerName(p)+t('만 다시 조회',' only · Refresh'))}" ${s.checking?'disabled':''}>${t('재조회','Refresh')}</button></div></article>`
   }).join('')
   return `<section class="ud-account-section">
-    <div class="ud-pair"><h3>계정 한도와 로컬 사용량</h3><small>사용한 비율 · ↻ 초기화 시각 · PC 현지 시간</small></div>
+    <div class="ud-pair"><h3>${t('계정 한도와 로컬 사용량','Account limits and local usage')}</h3><small>${t('전체 프로젝트 · 사용한 비율 · ↻ 초기화 시각 · PC 현지 시간','All projects · Used % · ↻ Reset in PC local time')}</small></div>
     <div class="ud-accounts">${cards}</div>
     <div class="ud-pair"><h3>DayDream 작업 기록</h3><small>최근 7일 · 선택한 범위</small></div>
   </section>`
@@ -133,7 +151,8 @@ function pace(rows,now,s){
   const sum=t[key]
   // Account-level observations never become fake model calls, and cannot
   // alter the local token, cost, heat map or run aggregates.
-  const observations=Object.values(s.connections??{}).filter(a=>a.status==='connected'&&(!s.provider||a.provider===s.provider))
+  const observations=[...(s.observations??[]),...Object.values(s.connections??{}).filter(a=>a.status==='connected')]
+    .filter(a=>!s.provider||a.provider===s.provider)
   const samples=rows.concat(observations)
   return pacePlots(samples,observationTime(s),minutes=>activity(rows,now,minutes))+`<div class="ud-duo">
     <div class="ud-box"><div class="ud-pair"><h3>연결별 작업 기록</h3><small>최근 7일 · 마지막 사용 모델</small></div>
@@ -189,7 +208,7 @@ function calls(rows,s,title){
   const page=Math.max(0,Math.min(s.page,Math.ceil(rows.length/25)-1))
   return `<section class="ud-box"><div class="ud-pair"><h3>${e(title)} · ${count(rows.length)}건</h3>${pagination(rows,page)}</div>
     ${rows.slice(page*25,page*25+25).map(r=>`<button class="ud-call" data-ud-jump="${e(keyOf(r))}">
-      <small>${timeLabel(r.at)}</small>${provider(r.provider)}<span>${e(callModel(r))}</span><span>${e(roleName(r.role))}${r.kind==='consult'?' · 자문':''}</span>
+      <small>${timeLabel(r.at)}</small>${provider(r.provider)}<span>${e(callModel(r))}</span><span>${e(roleName(r.role))} · ${e(callLabel(r))}${r.attempt?' · '+e(r.attempt.slice(0,8)):''}</span>
       <b>${short(rowValue(r,'tokens'))} 토큰</b><span>${money(rowValue(r,'cost'))}</span>${icon('next',14)}</button>`).join('')||hint('선택 구간에 호출 기록이 없습니다.')}</section>`
 }
 function pagination(rows,page){

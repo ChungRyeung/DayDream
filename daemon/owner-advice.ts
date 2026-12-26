@@ -71,7 +71,10 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
     const team=engine.slots.get(run.id)!.team!
     const {fresh}=store.claim(key(req),'owner-native-advice',run.id,b,()=>({id:run.id}))
     if(!fresh)throw new Problem(409,'STALE_DECISION')
-    team.ownerAdvice(b.advisor,undefined,b.node)(undefined)
+    // The native CLI calls this gate at dispatch. It does not send token counts back.
+    const settle=team.ownerAdvice(b.advisor,undefined,b.node)
+    settle.sent()
+    settle(undefined)
     return {ok:true}
   })
   const tickets=new Map<string,{pin:string;expires:number}>()
@@ -112,7 +115,7 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
     busy.add(run.id)
     try{
       const signal=AbortSignal.any([stop,AbortSignal.timeout(Math.max(1,expires-Date.now()))])
-      const result=await requestAdvice(b.provider,b.model,profile,b.input,signal)
+      const result=await requestAdvice(b.provider,b.model,profile,b.input,signal,settle.sent)
       settle(result)
       record.inputTokens=result.input_tokens
       record.outputTokens=result.output_tokens

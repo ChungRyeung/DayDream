@@ -1,6 +1,7 @@
 import {e,icon,roleName,opt,clock} from './ui.js'
-import {flatten,modelId,keyOf,scoped,providerName,metrics,range,within,dayKey,daysEnding,groupBy,HOUR} from './usage-math.js'
+import {flatten,modelId,keyOf,scoped,providerName,metrics,range,within,dayKey,daysEnding,groupBy,HOUR,observationTime} from './usage-math.js'
 import {accountCards,section,summary} from './usage-views.js'
+import {callLabel,knownPurpose} from './usage-activity.js'
 import {bindPace} from './usage-pace.js'
 import {planningView,quotaSignals} from './usage-planning.js'
 
@@ -31,6 +32,9 @@ function filters(rows,s,ctx){
     ${select('provider','전체 연결',sources,providerName)}
     ${select('model','전체 모델',models,(k,list)=>providerName(list[0].provider)+' · '+(list[0].model||'이름 미보고'))}
     ${select('role','전체 역할',roles,roleName)}
+    ${menu('purpose','호출 구분',[
+      ['', '전체 호출'],...['plan','code','test','review','synthesis','consult'].map(p=>[p,callLabel({purpose:p})]),
+      ['retry','재시도에 사용한 호출'],['followup','회차 내 추가 호출'],['unknown','목적 미기록']])}
     ${period}
     ${['matrix','heat'].includes(s.tab)?segment(metrics,'metric',s.metric):''}
     <button data-ud-reset class="ud-text" title="조회 필터 초기화">초기화</button></div>`
@@ -78,7 +82,7 @@ export function usageDashboard(root,ctx){
     alert.hidden=!error
   }
   function reset(){
-    Object.assign(s,{scope:'all',provider:'',model:'',role:'',period:'168',metric:'tokens',expense:'tokens',
+    Object.assign(s,{scope:'all',provider:'',model:'',role:'',purpose:'',period:'168',metric:'tokens',expense:'tokens',
       from:daysEnding(s.asOf,7)[0],to:dayKey(s.asOf),date:dayKey(s.asOf),hour:null,matrix:null,page:0,slice:null,fit:true})
   }
   function open(button){
@@ -102,13 +106,15 @@ export function usageDashboard(root,ctx){
       void refresh()
     },30000)
   }
-  async function accounts(){
+  async function accounts(only){
     if(!root.open||s.checking)return
+    if(only&&!readers.includes(only))return
     const session=s
     session.checking=true
     session.connections??={}
     status()
-    await Promise.all(readers.map(async provider=>{
+    for(const b of root.querySelectorAll('[data-ud-read]'))b.disabled=true
+    await Promise.all((only?[only]:readers).map(async provider=>{
       let entry
       try{entry=await ctx.post('/usage/connections/'+provider,{})}
       catch{entry={status:'unavailable',at:Date.now()}}
@@ -123,7 +129,11 @@ export function usageDashboard(root,ctx){
       }
       if(report&&['pace','planning'].includes(s.tab))draw()
     }))
-    if(root.open&&s===session){s.checking=false;status()}
+    if(root.open&&s===session){
+      s.checking=false
+      for(const b of root.querySelectorAll('[data-ud-read]'))b.disabled=false
+      status()
+    }
   }
   async function refresh(){
     if(loading||!root.open)return
@@ -142,9 +152,11 @@ export function usageDashboard(root,ctx){
       if(key!==request||!root.open)return
       error='PC 사용량 기록을 불러오지 못했습니다. '+(report?'이전 조회 결과를 표시합니다.':'데몬 버전과 연결을 확인한 뒤 다시 시도하세요.')
       if(!report)$('.ud-body').replaceChildren()
+      else if(['pace','planning'].includes(s.tab))draw()
     }finally{if(key===request){loading=false;status()}}
   }
   function draw(top=false){
+    s.wallAt=Date.now()
     unmount?.();unmount=null
     const body=$('.ud-body'),scroll=$('.ud-scrollbody')
     const index=[...root.querySelectorAll('.ud-scroll')].map(el=>[el.scrollTop,el.scrollLeft])
@@ -159,14 +171,21 @@ export function usageDashboard(root,ctx){
     if(!base.some(r=>(!s.provider||s.provider===r.provider)&&modelId(r)===s.model))s.model=''
     if(!scoped(base,{...s,scope:'all',role:''},ctx).some(r=>r.role===s.role))s.role=''
     $('.ud-tools').innerHTML=filters(rows,s,ctx)
-    const filtered=scoped(base,{...s,scope:'all'},ctx)
+    const filtered=scoped(base,{...s,scope:'all'},ctx).filter(row=>{
+      if(!s.purpose)return true
+      if(s.purpose==='retry')return row.retried
+      if(s.purpose==='followup')return row.continuation
+      return s.purpose===(row.kind==='consult'?'consult':knownPurpose(row.purpose)?row.purpose:'unknown')
+    })
     const span=s.tab==='heat'?range(s.asOf,'custom',daysEnding(s.asOf,35)[0],dayKey(s.asOf)):
       s.tab==='pace'?range(s.asOf,192):s.slice||range(s.asOf,s.period,s.from,s.to)
     const selected=within(filtered,span),valid=span&&span.end-span.start<=366*24*HOUR+HOUR
     const summaryRows=s.tab==='pace'?within(filtered,range(s.asOf,168)):selected
     const included=new Set(summaryRows.map(r=>r.runId))
     const incomplete=report.runs.some(r=>r.missing&&included.has(r.id))
+    const current=s.scope==='run'&&report.runs.find(r=>r.id===ctx.current()?.id)
     $('.ud-range').textContent=[s.tab==='pace'?'최근 7일':valid?clock(span.start)+' – '+clock(span.end-1):'기간 확인',
+      current&&(current.reserved||current.unsent)?'실행 전체 · 전송 전 예약 '+(current.reserved||0)+' · 미전송 '+(current.unsent||0)+'건 제외':'',
       summaryRows.length.toLocaleString('ko-KR')+'건',report.truncated?'최근 기록 일부만 표시':'',incomplete?'일부 호출 기록 불완전':summaryRows.some(r=>r.old)?'이전 버전 기록 포함':''].filter(Boolean).join(' · ')
     const blank=valid?'':'날짜를 확인하세요. 최대 366일까지 조회할 수 있습니다.'
     const noData=!selected.length
@@ -174,7 +193,7 @@ export function usageDashboard(root,ctx){
       ${blank?'':rows.length?'<button data-ud-reset>필터 초기화</button>':'캔버스에서 워크플로우를 실행하면 보고된 사용량이 이곳에 모입니다.'}</div>`
     const topCards=s.tab==='pace'?accountCards(rows,s):''
     body.innerHTML=blank?empty:s.tab==='planning'?
-      summary(summaryRows)+planningView(filtered,selected,s,ctx,quotaSignals([...rows,...s.observations],s.connections,s.asOf)):
+      summary(summaryRows)+planningView(filtered,selected,s,ctx,quotaSignals([...rows,...s.observations],s.connections,observationTime(s))):
       topCards+summary(summaryRows)+(noData&&s.tab!=='pace'?empty:'')+
       (noData&&!['pace','heat'].includes(s.tab)?'':section(selected,s,span))
     if(s.tab==='pace')unmount=bindPace(body)
@@ -207,6 +226,11 @@ export function usageDashboard(root,ctx){
     open(b)
   },true)
   root.addEventListener('cancel',ev=>{ev.preventDefault();close()})
+  // A sleeping laptop can return after the account reset. Reclassify
+  // existing points immediately without issuing another provider lookup.
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&root.open&&report&&['pace','planning'].includes(s.tab))draw()
+  })
   root.addEventListener('pointerover',ev=>showTip(ev.target.closest('[data-ud-tip]')))
   root.addEventListener('focusin',ev=>showTip(ev.target.closest('[data-ud-tip]')))
   root.addEventListener('pointerleave',()=>{if(root.open)showTip()})
@@ -239,6 +263,10 @@ export function usageDashboard(root,ctx){
     if(!b||b.disabled)return
     const d=b.dataset
     if('udClose' in d)return close()
+    if(d.udRead&&s.tab==='pace'&&readers.includes(d.udRead)){
+      void accounts(d.udRead)
+      return
+    }
     if('udRefresh' in d){
       void refresh()
       if(s.tab==='pace')void accounts()
@@ -253,7 +281,8 @@ export function usageDashboard(root,ctx){
     if(d.udAdvice){
       const snapshot=ctx.canvas?.()
       if(!snapshot?.graph||snapshot.runId||!ctx.advise)return
-      const signals=quotaSignals([...rows,...s.observations],s.connections,s.asOf)
+      s.wallAt=Date.now()
+      const signals=quotaSignals([...rows,...s.observations],s.connections,observationTime(s))
       close()
       void ctx.advise(d.udAdvice,signals).catch(e=>ctx.toast(e?.message||'모델 추천을 열 수 없습니다.'))
       return
@@ -301,9 +330,10 @@ export function usageDashboard(root,ctx){
       if(!run){error='해당 실행을 열 수 없습니다. 기록을 새로고침하세요.';return status()}
       const role=run.team?.roles?.[row.role]
       const previous=role&&row.attempt&&role.attemptId!==row.attempt
-      if(previous&&!window.confirm('이 호출은 이전 시도에 속합니다. 현재 역할의 실행 기록으로 이동할까요?'))return
+      const archived=previous&&run.team.attempts?.some(a=>a.id===row.role&&a.attemptId===row.attempt)
+      if(previous&&!archived&&!window.confirm('해당 회차가 보관되어 있지 않습니다. 현재 역할의 실행 기록으로 이동할까요?'))return
       close()
-      void ctx.jump(row.runId,role?row.role:undefined).catch(()=>ctx.toast('실행을 열 수 없습니다.'))
+      void ctx.jump(row.runId,role?row.role:undefined,archived?row.attempt:undefined).catch(()=>ctx.toast('실행을 열 수 없습니다.'))
       return
     }else return
     filterChange()

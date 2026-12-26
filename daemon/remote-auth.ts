@@ -7,6 +7,7 @@ import { sha } from '../shared/local.ts'
 import type { Store } from './store.ts'
 
 const deviceKind = 'remote-device'
+export const pendingMobileKind = 'remote-device-unconfirmed'
 const cookie = '__Host-ac-device'
 const lifetime = 30 * 24 * 60 * 60
 const pairLifetime = 5 * 60 * 1000
@@ -153,11 +154,18 @@ export class RemoteAuth {
     this.pair = undefined
   }
 
+  private retire(d: Device, at = iso()) {
+    this.store.save(deviceKind, d.id, { ...d, revokedAt: at, tokenHash: '' })
+    // Drop only the phone's temporary delivery index. PC command history
+    // remains available to the owner for recovery and idempotency.
+    this.store.save(pendingMobileKind, d.id, null)
+  }
+
   private revoke(deviceId: string) {
     const d = this.store.find<Device>(deviceKind, deviceId)
     if (!d) throw new Problem(404, 'DEVICE_NOT_FOUND')
     if (d.revokedAt) return
-    this.store.save(deviceKind, d.id, { ...d, revokedAt: iso(), tokenHash: '' })
+    this.store.tx(() => this.retire(d))
     this.invalidatePair()
     this.onRevoke(d.id)
   }
@@ -167,7 +175,7 @@ export class RemoteAuth {
       this.store.save('remote-auth', 'generation', this.generation() + 1)
       for (const key of this.store.keys(deviceKind)) {
         const d = this.store.read<Device>(deviceKind, key)
-        if (!d.revokedAt) this.store.save(deviceKind, key, { ...d, revokedAt: iso(), tokenHash: '' })
+        if (!d.revokedAt) this.retire(d)
       }
     })
     this.invalidatePair()
@@ -326,7 +334,7 @@ export class RemoteAuth {
         expiresAt: iso(now + lifetime * 1000),
       }
       this.store.tx(() => {
-        if (old) this.store.save(deviceKind, old.id, { ...old, revokedAt: iso(now), tokenHash: '' })
+        if (old) this.retire(old, iso(now))
         this.store.save(deviceKind, d.id, d)
       })
       p.status = 'complete'

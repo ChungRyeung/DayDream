@@ -471,13 +471,13 @@ export function mountWorkspace(el, ctx) {
       ? Object.entries(tasks(run))
           .map(([id, t]) => {
             const caption = run.input.graph?.nodes.find((n) => n.id === id)?.label || roleName(id)
-            const count = t.usage?.input_tokens ?? (!run.team ? run.usage?.input_tokens : undefined)
+            const count = (t.attemptUsage??t.usage)?.input_tokens ?? (!run.team ? run.usage?.input_tokens : undefined)
             const model = t.actualModel || t.model || run.input.model
             const meter = ctx.live()?.runId === run.id ? ctx.live()?.budget?.meters?.[id] : undefined
             return row(
               `<strong>${e(caption)}</strong> ${usageBadge(run, id, ctx.live())}
        <small>${e(providers[t.provider] || t.provider || run.input.provider)} · ${e(model || '기본 모델')}</small>
-       <small>호출 입력 ${(count ?? meter?.input)?.toLocaleString() ?? '미보고'} · 문맥 기준 ${meter?.context?.toLocaleString() ?? '미보고'}</small>`,
+       <small>회차 누적 입력 ${(count ?? meter?.input)?.toLocaleString() ?? '미보고'} · 최근 호출 문맥 ${meter?.context?.toLocaleString() ?? '미보고'}</small>`,
               `<button type="button" class="tiny" data-desk="usage" data-desk-role="${e(run.team ? id : '')}">호출 보기</button>` +
                 (run.team ? button('locate', '역할 선택', id) : button('context-details', '세션 기록')),
             )

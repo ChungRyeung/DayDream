@@ -1,4 +1,5 @@
 import { fragmentLabel } from './fragments.js'
+import { roleAttempts } from './attempts.js'
 import { compatible, ports } from './graph.js'
 import { e, icon, label, tone } from './ui.js'
 import {
@@ -39,6 +40,7 @@ function portButton(s, n, p, side) {
     wire && side !== wire.side && (side === 'inputs' ? compatible(wire.p, p) : compatible(p, wire.p))
   const hint =
     (side === 'inputs' ? '입력' : '출력') +
+    (connected ? ' · 연결됨' : ' · 미연결') +
     ' · ' +
     wireKO[p.line] +
     ' · ' +
@@ -49,24 +51,32 @@ function portButton(s, n, p, side) {
 }
 export function nodeMarkup(s, n) {
   const issue = s.analysis.errors.find((x) => x.node === n.id)
+  const attempts=roleAttempts(s.run,n.id)
+  const past=s.selected===n.id&&s.historyAttempt?attempts.findIndex(a=>a.attemptId===s.historyAttempt):-1
+  const round=past>=0?past+1:attempts.length
   const role = n.kind === 'Agent' ? n.config.role : undefined,
     name = role ? rolesKO[role] : kindsKO[n.kind],
-    sub = [fragmentLabel(s.graph, n.id), subtitle(n)].filter(Boolean).join(' · ')
+    sub = [past>=0?'이전 #'+round:round>1?'#'+round:'',fragmentLabel(s.graph, n.id), subtitle(n)].filter(Boolean).join(' · ')
   const tag = role
     ? { code: 'Code', plan: 'Plan', review: 'Review', test: 'Test' }[role]
     : n.kind === 'Workspace'
       ? 'Folder'
       : n.kind
-  const turn = activeTurn(s,n.id)
-  const state = nodeState(s.run, n),
+  const turn = past>=0?undefined:activeTurn(s,n.id)
+  const state = past>=0?attempts[past].state:nodeState(s.run, n),
     glyph = { code: 'code', test: 'check', review: 'shield', plan: 'list' }[role] || symbols[n.kind]
   const ps = ports(n)
+  const progress = issue ? issue.message : turn ? (
+    turn.changing ? '전환 중' : turn.interactive ? (turn.submitted ? '제출됨' :
+      turn.placed ? 'Enter 대기' : turn.attached ? 'CLI 연결' : 'CLI 대기') :
+      turn.live ? '현재 턴' : '자동 실행'
+  ) : state ? label(state) : tag
   const grouped = s.group?.includes(n.id)
   const rerun = s.rerun?.from.includes(n.id)
   const selected = s.selected === n.id || grouped
   return `<article class="cv-node cv-${e(role || n.kind)} ${issue ? 'invalid' : ''} ${selected ? 'selected' : ''} ${grouped ? 'cv-grouped' : ''} ${rerun ? 'cv-rerun-node' : ''}" data-node="${e(n.id)}">
- <button class="cv-node-head" type="button" data-cv="node" data-id="${e(n.id)}" aria-pressed="${!!selected}" aria-label="${e(name)} · ${e(title(n))} · ${e(n.id)}" title="${e(issue?.message || title(n) + ' · ' + sub)}">
-   <span>${icon(glyph, 17)}<b>${e(title(n))}</b>${issue ? icon('warn', 16) : turn ? `<small class="live">${turn.changing?'전환 중':turn.interactive?(turn.submitted?'제출됨':turn.placed?'Enter 대기':turn.attached?'CLI 연결':'CLI 대기'):turn.live?'현재 턴':'자동 실행'}</small>` : state ? `<small class="${tone(state)}">${label(state)}</small>` : `<small>${e(tag)}</small>`}</span>
+ <button class="cv-node-head" type="button" data-cv="node" data-id="${e(n.id)}" aria-pressed="${!!selected}" aria-label="${e([name,title(n),n.id,role && sub,progress].filter(Boolean).join(' · '))}" title="${e(issue?.message || title(n) + ' · ' + sub)}">
+   <span>${icon(glyph, 17)}<b>${e(title(n))}</b>${issue ? icon('warn', 16) : `<small class="${turn?'live':state?tone(state):''}">${e(progress)}</small>`}</span>
    <span>${rerun ? icon('refresh', 13) : grouped ? icon('layers', 13) : ''}${e(sub)}</span>
  </button>
  <div class="cv-ports">${['inputs', 'outputs'].map((side) => `<div>${ps[side].map((p) => portButton(s, n, p, side)).join('')}</div>`).join('')}</div>
@@ -102,7 +112,8 @@ export function edgeMarkup(s) {
         const path = wirePath(a, b, g.nodes)
         const turn=activeTurn(s,b.node.id)
         const received=turn && s.live.events?.findLast(evt=>evt.kind==='send' &&
-          evt.to===b.node.id && evt.attempt===turn.attempt && evt.from?.includes(a.node.id))
+          evt.to===b.node.id && (evt.roleAttempt||evt.attempt)===turn.attempt && evt.from?.includes(a.node.id)&&
+          !evt.fromAttempts?.some(src=>src.role===a.node.id&&src.attempt!==s.run.team?.roles[a.node.id]?.attemptId))
         const moving = valid && (turn ? received && !turn.changing && !s.live.paused : wireProcessing(s.run, a.node, b.node))
         const note=received?' · 역할에 전달된 파일 '+(received.files?.length||0)+'개':''
         return `<g class="cv-wire ${e(line)}${near ? ' near' : ''}${active ? ' picked' : ''}${moving ? ' processing' : ''}" data-edge="${i}"><title>${e((wireKO[line] || '연결 오류') + ' · ' + from + ' → ' + to + (moving ? ' · 입력 처리 중' : '')+note)}</title><path d="${path}" class="cv-stroke"${line === 'control' ? ' marker-end="url(#cv-arrow)"' : ''}></path>${moving ? `<path d="${path}" class="cv-pulse"></path>` : ''}<path d="${path}" class="cv-hit"></path></g>`
@@ -238,6 +249,13 @@ export function setupStage(root, s, ui) {
     }
     if (ev.button === 1 || (!pin && !card && !edge)) {
       ev.preventDefault()
+      if (ev.button === 0 && ev.shiftKey && !s.run) {
+        const rect = document.createElement('div')
+        rect.className = 'cv-marquee'
+        surface.append(rect)
+        capture(ev,{kind:'select',rect})
+        return
+      }
       capture(ev, { kind: 'pan', view: { ...s.view } })
       surface.classList.add('grabbing')
     } else if (pin && !s.run) {
@@ -250,7 +268,10 @@ export function setupStage(root, s, ui) {
     } else if (card && !s.run) {
       ev.preventDefault()
       const n = s.graph.nodes.find((x) => x.id === card.dataset.node)
-      capture(ev, { kind: 'move', n, card, group: ev.shiftKey, original: { x: n.x, y: n.y } })
+      const ids = s.group?.includes(n.id) ? s.group : [n.id]
+      const items = s.graph.nodes.flatMap((node,i)=>ids.includes(node.id)
+        ? [{node,card:nodes.children[i],x:node.x,y:node.y}] : [])
+      capture(ev, { kind: 'move', n, items, group: ev.shiftKey })
     }
   })
   surface.addEventListener('pointermove', (ev) => {
@@ -260,13 +281,20 @@ export function setupStage(root, s, ui) {
       dy = q.y - drag.at.y
     if (!drag.moved && Math.hypot(dx, dy) < 4) return
     drag.moved = true
-    if (drag.kind === 'pan') {
+    if (drag.kind === 'select') {
+      const x = Math.min(q.x,drag.at.x), y = Math.min(q.y,drag.at.y)
+      Object.assign(drag.rect.style,{left:x+'px',top:y+'px',width:Math.abs(dx)+'px',height:Math.abs(dy)+'px'})
+      const a = graphPoint({x,y}), b = graphPoint({x:x+Math.abs(dx),y:y+Math.abs(dy)})
+      drag.ids = s.graph.nodes.filter(n=>n.x<=b.x && n.x+W>=a.x && n.y<=b.y && n.y+size(n).h>=a.y).map(n=>n.id)
+    } else if (drag.kind === 'pan') {
       s.view = { ...drag.view, x: drag.view.x + dx, y: drag.view.y + dy }
       transform()
     } else if (drag.kind === 'move') {
-      drag.n.x = Math.round(drag.original.x + dx / s.view.z)
-      drag.n.y = Math.round(drag.original.y + dy / s.view.z)
-      position(drag.card, drag.n)
+      for (const item of drag.items) {
+        item.node.x = item.x + Math.round(dx / s.view.z)
+        item.node.y = item.y + Math.round(dy / s.view.z)
+        position(item.card, item.node)
+      }
       if (!frame)
         frame = requestAnimationFrame(() => {
           frame = 0
@@ -294,9 +322,12 @@ export function setupStage(root, s, ui) {
     nodes.querySelector('.cv-pin.hover')?.classList.remove('hover')
     skipClick = true
     setTimeout(() => (skipClick = false), 0)
-    if (d.kind === 'move') {
+    if (d.kind === 'select') {
+      d.rect.remove()
+      if (!cancel && d.moved) ui.selectMany(d.ids)
+    } else if (d.kind === 'move') {
       const { x, y } = d.n
-      Object.assign(d.n, d.original)
+      for (const item of d.items) Object.assign(item.node,{x:item.x,y:item.y})
       if (cancel) paint()
       else if (d.moved) ui.move(d.n.id, { x, y })
       else if (d.group) ui.group(d.n.id)

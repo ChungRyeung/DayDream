@@ -14,6 +14,8 @@ import { policy } from './review.ts'
 import { preview } from './workspace.ts'
 
 const kind = 'automation-v1'
+// Invalidate previews even when the scheduled rule has not been created yet.
+const fence = (store: Store) => store.find<string>('automation-control', 'canvas-stop') ?? ''
 const filePeriod = 10_000
 const limit = z.number().int().min(1).max(24)
 const identity = z.strictObject({
@@ -34,6 +36,7 @@ const activate = z.strictObject({
   config: trigger,
   consentHash: z.string().regex(/^[a-f0-9]{64}$/),
   allowFutureSend: z.literal(true),
+  acknowledgeUnknown: z.literal(true).optional(),
 })
 const action = z.strictObject({ revision: z.number().int().positive() })
 type Trigger = z.infer<typeof trigger>
@@ -246,8 +249,17 @@ function fmt(rule: Rule, store: Store, now: number) {
     logs,
   }
 }
+function unresolved(store: Store, rule?: Rule) {
+  if (!rule) return
+  const runId = rule.lastRun && store.get(rule.lastRun).state === 'unknown' ? rule.lastRun : undefined
+  const prior = rule.logs[0]
+  if (!runId && prior?.status !== 'unknown') return
+  const event = runId ? rule.logs.find(row => row.runId === runId) : prior
+  return { runId, eventId: event?.eventId, at: event?.at }
+}
 async function inspect(engine: Engine, config: Trigger, at: number) {
   ensure(!engine.stopped, 'STOPPING')
+  const epoch = fence(engine.store)
   const day = localDay(at, config.timeZone)
   const nextSlots = slots(config, at)
   const { source, body, name } = getGraph(engine.store, config)
@@ -256,13 +268,15 @@ async function inspect(engine: Engine, config: Trigger, at: number) {
   ensure(check.baseHash === plan.input.expectedHash, 'BASE_CHANGED')
   const pin = authority(config, plan)
   const prior = rules(engine.store).find((r) => schedule(r.config) === schedule(config))
-  const consentHash = hashBody([pin, plan.summary.planHash, prior?.id, prior?.revision])
+  ensure(epoch === fence(engine.store), 'AUTOMATION_STOP_CHANGED')
+  const unknown = unresolved(engine.store, prior)
+  const consentHash = hashBody([pin, plan.summary.planHash, prior?.id, prior?.revision, epoch, unknown])
   return {
     day,
     pin,
     digest: hashBody(check.files),
     prior,
-    summary: { name, config, consentHash, nextSlots, plan: plan.summary },
+    summary: { name, config, consentHash, nextSlots, plan: plan.summary, unknown },
   }
 }
 function busy(run: Run) {
@@ -331,6 +345,11 @@ function enable(
     const list = rules(store)
     const prior = list.find((r) => schedule(r.config) === schedule(c))
     ensure(!prior?.enabled, 'AUTOMATION_DUPLICATE')
+    const unknown = unresolved(store, prior)
+    ensure(info.summary.consentHash === hashBody([
+      info.pin, info.summary.plan.planHash, prior?.id, prior?.revision, fence(store), unknown,
+    ]), 'AUTOMATION_PLAN_CHANGED')
+    ensure(!unknown || body.acknowledgeUnknown === true, 'AUTOMATION_ACK_REQUIRED')
     ensure(
       prior?.id === info.prior?.id && prior?.revision === info.prior?.revision,
       'AUTOMATION_PLAN_CHANGED',
@@ -475,6 +494,11 @@ export class AutomationQueue {
         ensure(recent.state !== 'unknown', 'AUTOMATION_INTERRUPTED')
         if (busy(recent)) return 'AUTOMATION_OVERLAP'
       }
+      // A file watcher and a timer may share one saved version. Check both
+      // before planning and in the synchronous commit path after all awaits.
+      if (rules(store).some(other => other.id !== r.id && other.config.flowId === r.config.flowId &&
+        other.config.version === r.config.version && other.lastRun && busy(store.get(other.lastRun))))
+        return 'AUTOMATION_VERSION_BUSY'
       const day = localDay(at, r.config.timeZone)
       if (r.day > day) return 'CLOCK_MOVED_BACK'
       if (r.day === day && r.count >= r.config.dailyLimit) return 'AUTOMATION_DAILY_LIMIT'
@@ -570,6 +594,23 @@ export function registerAutomations(
       body = activate.parse(req.body)
     const info = store.receipt(k) ? undefined : await inspect(engine, body.config, Date.now())
     return enable(engine, k, body, info)
+  })
+  app.post('/api/automations/pause-all', async (req) => {
+    const body = z.strictObject({ scope: z.literal('canvas') }).parse(req.body)
+    const { receipt } = store.claim(key(req), 'automation-pause-all', 'canvas', body, () => {
+      let pausedCount = 0
+      for (const rule of rules(store)) {
+        if (!rule.enabled) continue
+        paused(rule, 'AUTOMATION_PAUSED')
+        save(store, rule)
+        pausedCount++
+      }
+      // Keep the original event ledger and counters. A delayed enable must
+      // present a new preview and an old stop retry must not stop new rules.
+      store.save('automation-control', 'canvas-stop', randomUUID())
+      return { id: '', actionResult: { scope: 'canvas', pausedCount } }
+    })
+    return receipt.result
   })
   const param = (r: FastifyRequest) => id.parse((r.params as { id: string }).id)
   app.post('/api/automations/:id/pause', async (req) => {

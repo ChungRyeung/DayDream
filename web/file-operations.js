@@ -1,4 +1,4 @@
-import {button,clock,e,fold,json,size} from './ui.js'
+import {button,clock,e,errorText,fold,json,size,writeControl,writeProgress} from './ui.js'
 
 const names={move:'폴더·파일 이동',binary:'바이너리 생성·교체',remove:'바이너리 삭제',
   undo:'실행 취소',recover:'원래 상태 복구',keep:'현재 상태 유지'}
@@ -32,7 +32,15 @@ export async function filePanel(el,{get,post,dialog,modal,toast,folders}) {
   const {fileAction:action,fileId:id}=el.dataset
   const value=name=>modal.querySelector('#dd-file-'+name).value.trim()
   async function review(input) {
-    const plan=await post('/files/preview',input)
+    let plan
+    try {plan=await post('/files/preview',input)}
+    catch(error) {
+      if(input.kind!=='recover'||error.message!=='FILE_DELETION_UNCONFIRMED')throw error
+      return dialog('삭제 결과 확인 필요',
+        '<p class="ask">파일이 없지만 DayDream이 삭제를 완료했다는 기록이 없습니다. 자동 복원을 중지하고 잠금을 유지합니다.</p>'+
+        '<p>대상 경로와 직접 변경한 내용을 확인한 뒤 현재 상태 유지를 별도로 승인할 수 있습니다.</p>'+
+        command('영수증과 경로 보기','inspect',input.id)+command('현재 상태 유지 검토','keep',input.id,'tiny danger'))
+    }
     const token=plan.fingerprint.slice(0,8)
     const message={
       move:'목록에 표시된 모든 항목을 함께 이동합니다. 원본 파일의 내용은 바꾸지 않습니다.',
@@ -63,10 +71,13 @@ export async function filePanel(el,{get,post,dialog,modal,toast,folders}) {
   }
   async function inspect(receiptId) {
     const record=await get('/files/'+encodeURIComponent(receiptId))
+    const operations=await get('/writes').catch(()=>[])
     dialog('파일 영수증 · '+states[record.state],'<code>'+e(receiptId)+'</code>'+
-      (record.problem?'<p class="ask">'+e(record.problem)+'</p>':'')+receiptActions(record)+
-      details(record.plan)+'<ul class="dd-checkpoint-list">'+stamp('변경 직후',record.after)+
-      stamp('복원 결과',record.restored)+'</ul>'+fold('처리 이력과 속성',json(record))+
+      writeControl(operations.find(row=>row.id===receiptId))+
+      (record.fileProgress?.length?fold('파일별 시도와 소요 시간',record.fileProgress.map(writeProgress).join(''),true):'')+
+      (record.problem?'<p class="ask">'+e(errorText(record.problem))+'</p>':'')+receiptActions(record)+
+      details(record.plan)+'<ul class="dd-checkpoint-list">'+stamp('변경 예정 지문',record.after)+
+      stamp('복원 예정 지문',record.restored)+'</ul>'+fold('처리 이력과 속성',json(record))+
       command('파일 작업 목록','list'))
   }
   if(action==='inspect')return inspect(id)
@@ -137,13 +148,16 @@ export async function filePanel(el,{get,post,dialog,modal,toast,folders}) {
     return
   }
   if(['undo','recover','keep'].includes(action))return review({kind:action,id})
-  const [list,groups]=await Promise.all([get('/files'),get('/file-groups')])
+  const [list,groups,writes]=await Promise.all([get('/files'),get('/file-groups'),get('/writes').catch(()=>[])])
   const held=new Set(groups.filter(g=>g.locked).flatMap(g=>g.files.map(f=>f.receipt?.id)))
   const records=list.map(r=>'<li class="dd-checkpoint-card"><strong>'+e(names[r.kind])+' · '+
     e(states[r.state])+'</strong><small>'+clock(r.at)+' · '+e(r.root)+'</small>'+
     '<code>'+e(r.paths.join(' · '))+'</code><small>'+e(r.id)+'</small>'+
+    writeProgress(r.latestFile)+
     command('영수증 상세','inspect',r.id)+(held.has(r.id)&&r.state==='applied'?'묶음 잠금 중':receiptActions(r))+'</li>').join('')
   dialog('파일 작업과 복구','<p class="note">PC에서 직접 승인한 경로만 변경합니다. 파일 내용은 AI에 전송하지 않습니다.</p>'+
+    (writes.length?'<h3>진행 중인 파일 작업</h3><p class="note">중단하면 현재 파일의 처리 결과를 기다립니다. 이미 변경된 파일은 영수증에서 확인하고 복구하세요.</p>'+
+      writes.filter(row=>!row.parent).map(writeControl).join('')+command('진행 상황 새로고침','list'):'')+
     '<label>작업 폴더<input id="dd-file-root" list="dd-file-folders" value="'+e(folders[0])+
     '" maxlength="512" placeholder="C:\\Work\\app" autocomplete="off"></label>'+
     '<datalist id="dd-file-folders">'+folders.map(path=>'<option value="'+e(path)+'"></option>').join('')+'</datalist>'+

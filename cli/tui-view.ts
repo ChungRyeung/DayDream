@@ -1,5 +1,7 @@
-import { isPaid } from '../shared/contracts.ts'
+import { isPaid,toolAccess } from '../shared/contracts.ts'
 import { mayAnswer } from '../web/canvas-reply.js'
+import { candidateLock, candidateAuthors } from '../web/candidate-gate.js'
+import { attemptRows, roleAttempts } from '../web/attempts.js'
 import { basename } from 'node:path'
 import { consoleStatus, liveStatus, type Live } from './team-control.ts'
 import { stripVTControlCharacters } from 'node:util'
@@ -8,10 +10,19 @@ import type { BotService } from '../daemon/bots.ts'
 import type { Engine } from '../daemon/engine.ts'
 
 export type RunView = ReturnType<typeof view>
+import {activitySummary} from '../web/usage-activity.js'
 export type BotView = ReturnType<BotService['detail']>
 export type BotSummary = Pick<BotView, 'id' | 'name' | 'active' | 'pending' | 'paused' | 'dir'>
 export type Hooks = Awaited<ReturnType<Engine['hookInfo']>>
+export type DecisionWatch = {
+  runId:string;version:number;action?:string;deadline?:string
+  receiptId?:string;receiptVersion?:number;revision?:number
+} | {
+  botId:string;generation:number;itemId?:string;ruleId?:string;version:number
+  decisionId?:string;deadline?:string;enabled?:boolean
+}
 export type Choice = {
+  watch?:DecisionWatch
   title: string
   detail: string
   confirm: string
@@ -33,6 +44,8 @@ export type State = {
   id?: string
   panel: number
   column: number
+  roleMode?: boolean
+  historyAttempt?: string
   scroll: number
   prefix: boolean
   help: boolean
@@ -69,13 +82,13 @@ export function canvasQuestions(s: State, run: RunView) {
   const roles = Object.values(run.team?.roles ?? {})
   const graph = run.input.graph
   if (!graph || !supports(s, 'canvas') || run.input.automation || run.input.localInference ||
-      run.team?.instructionHash || roles.some(x => isPaid(x.provider)) ||
+      roles.some(x => isPaid(x.provider)) ||
       graph.nodes.some(x => x.kind === 'Agent' && isPaid(x.config.provider))) return []
   return roles.filter(role => role.question && mayAnswer(run, role))
 }
 export function canvasQuestion(s: State, run: RunView) {
   const questions = canvasQuestions(s, run)
-  const current = candidates(run)[s.column]?.id ?? Object.values(run.team?.roles ?? {})[s.column]?.id
+  const current = roleColumns(s,run)?Object.values(run.team?.roles ?? {})[s.column]?.id:candidates(run)[s.column]?.id
   return questions.find(x => x.questionId === s.canvasQuestion) ??
     questions.find(x => x.id === current) ?? questions[0]
 }
@@ -101,10 +114,13 @@ export const botEntries = (b: BotView) => [
   ...b.items.map((item) => ({ kind: 'item' as const, item, id: item.id })),
   ...b.rules.map((rule) => ({ kind: 'rule' as const, rule, id: rule.id })),
 ]
+export function roleColumns(s:State, r:Run) {
+  return !!r.team && (s.roleMode || !r.team.candidates.length)
+}
 export function panelCount(s: State) {
   const r = selected(s)?.run
   if (s.bot) return Math.max(1, botEntries(s.bot).length)
-  return Math.max(1, r?.team?.candidates.length || Object.keys(r?.team?.roles ?? {}).length)
+  return Math.max(1,r&&roleColumns(s,r)?Object.keys(r.team!.roles).length:r?.team?.candidates.length??0)
 }
 const states: Record<string, string> = {
   queued: '배정 대기',
@@ -204,17 +220,39 @@ function wrap(text: string, width: number) {
   return rows
 }
 function runPanel(s: State, r: RunView, index: number) {
-  const c = candidates(r)[index]
-  const role = c ? r.team?.roles[c.id] : Object.values(r.team?.roles ?? {})[index]
+  const byRole=roleColumns(s,r)
+  const c = byRole?undefined:candidates(r)[index]
+  const authors = c ? candidateAuthors(r,c.id) : []
+  const current = c ? authors.find(x=>x.id===c.id) ?? authors[0] : Object.values(r.team?.roles ?? {})[index]
+  const attempts=byRole&&current?roleAttempts(r,current.id):[]
+  const history=byRole&&s.column===index&&s.historyAttempt
+  const role = history?attempts.find(x=>x.attemptId===history):current
+  if(history&&!role)return '회차 기록을 찾을 수 없습니다. Esc로 현재 회차에 복귀하세요.'
+  const belongs = (id?:unknown) => !id || (c ? authors.some(x=>x.id===id) : !role || role.id===id)
   const name = c?.id ?? role?.id ?? r.route?.provider ?? '실행'
   const headline = list(
     (index === s.column ? '▶ ' : '  ') + (c ? (index+1)+'/'+(r.team?.candidates.length??1)+' ' : '') + name,
     role?.actualModel ?? role?.model ?? r.actualModel ?? r.route?.model,
-    c?.state === 'passed' ? '검토 가능' : c ? '잠금 · ' + stateLabel(c.state) : role?.state,
-    r.team?.selected === name ? '선택됨' : '',
+    c ? (candidateLock(r,c) ? '잠금 · '+stateLabel(c.state)+' · '+candidateLock(r,c) : '검토 가능') : role?.state,
+    c&&r.team?.selected === name ? '선택됨' : '',
   )
-  const info = [headline, testLine(c?.check ?? r.check)]
-  if (s.panel === 0 && s.live) {
+  const info = [headline]
+  if(byRole&&role)info.push(list('역할', '#'+(attempts.indexOf(role)+1)+'/'+attempts.length,
+    history?'이전 회차 · 읽기 전용':'현재 회차',role.provider,role.attemptId.slice(0,8)))
+  else info.push(testLine(c?.check ?? r.check))
+  const total=c?.usageTotal??role?.attemptUsage
+  if(!history&&r.team?.usageTotal)info.push('실행 전송 '+r.team.usageTotal.sent+'건 · '+activitySummary(r.team.usageTotal.activity))
+  if(total?.activity)info.push(activitySummary(total.activity))
+  if(total)info.push(list(c?'후보 작성':history?'이전 시도':'현재 시도','전송 '+total.sent+' · 예약 '+total.reserved+' · 미전송 '+total.unsent,
+    '입력 '+(total.input_tokens??'—')+' · 출력 '+(total.output_tokens??'—')+' · 미보고 '+total.unknown))
+  if (c) for (const x of authors) {
+    const usage = (x.attemptUsage??x.usage) as {input_tokens?:unknown;output_tokens?:unknown}|undefined
+    const count = (n:unknown) => typeof n==='number' && Number.isSafeInteger(n) && n>=0 ? n : '미보고'
+    info.push(list(x.id, x.provider, x.actualModel ?? x.model,
+      x.sourceAttempt ? '재사용' : x.elapsedMs != null ? x.elapsedMs+' ms' : '',
+      usage ? '입력 '+count(usage.input_tokens)+' · 출력 '+count(usage.output_tokens) : '사용량 미보고'))
+  }
+  if (s.panel === 0 && s.live && !history) {
     // Once candidates exist they occupy the columns. Keep other active
     // roles (e.g. the final reviewer) visible beside the selected candidate.
     for (const turn of consoleStatus(s.live, r)) {
@@ -222,33 +260,38 @@ function runPanel(s: State, r: RunView, index: number) {
       info.push(list(turn.role, turn.provider, turn.model, turn.phase))
     }
   }
-  if (s.panel === 0 && s.column === index && r.input.graph) {
+  if (s.panel === 0 && s.column === index && r.input.graph && !history) {
     const q = canvasQuestion(s, r)
     if (q) info.push(list('답변 대상', q.id, q.provider, q.question, q.questionExpiresAt))
     else if (!s.live?.controllable && Object.values(r.team?.roles ?? {}).some(x=>x.state === 'question'))
       info.push('이 질문은 PC 웹 캔버스에서 검토하세요.')
   }
-  const paths = new Set(c?.groups?.flatMap((g) => g.paths) ?? r.review?.changed)
+  const paths = new Set(c?.groups?.flatMap((g) => g.paths) ?? (byRole?[]:r.review?.changed))
   const updated = r.input.tests?.filter((f) => paths.has(f)).length
   if (updated) info.push('기존 테스트 수정 ' + updated)
   if (s.panel === 1) {
-    const diff = s.patch && (!c || r.team?.selected === c.id) ? s.patch : (c?.patch ?? role?.patch)
+    const prepared = s.patch!==undefined && !byRole && (!c || r.team?.selected===c.id)
+    const diff = prepared ? s.patch : (c?.patch ?? role?.patch)
     return [
       ...info,
-      c?.patchHash ?? role?.patchHash ?? r.patchHash ?? '',
+      prepared ? (r.review ? '최종본 '+r.review.finalHash : '선택 결과 '+r.patchHash) :
+        (c?.patchHash ?? role?.patchHash ?? (byRole?'':r.patchHash) ?? ''),
       diff || '아직 표시할 차이가 없습니다.',
     ].join('\n')
   }
   if (s.panel === 2) {
     if (!supports(s, 'hooks')) return headline + '\n이 구성에는 훅 관리가 포함되지 않습니다.'
+    if(history&&role)return [...info,'이 회차의 훅 실행 기록',
+      ...attemptRows(r,role).filter(x=>x.kind==='hook').map(x=>list(stamp(x.at),x.text))].join('\n')
     const hooks = s.hooks
     const deciding = hooks?.request && r.allowedActions.includes('hook_decision')
-    const assigned = hooks?.selected.filter((h) => !('nodeId' in h) || !role || h.nodeId === role.id)
+    const assigned = hooks?.selected.filter((h) => !('nodeId' in h) || belongs(h.nodeId))
     return [
       headline,
       '실행 기록',
       ...(r.hookEvents ?? [])
-        .filter((h) => !h.nodeId || !role || h.nodeId === role.id)
+        .filter((h) => belongs(h.nodeId)&&(!byRole||!h.nodeId||
+          (h.attemptId?h.attemptId===role?.attemptId:attempts.length===1)))
         .map((h) => list(stamp(h.at), h.id, h.status, h.durationMs + ' ms')),
       '선택한 훅',
       hooks?.trust?.trusted?'같은 조건에서 실행 허용 · Ctrl+B 6 승인 회수':'저장한 승인 없음',
@@ -266,6 +309,15 @@ function runPanel(s: State, r: RunView, index: number) {
       '제공자 내부 훅은 관측할 수 없습니다.',
     ].join('\n')
   }
+  if(byRole&&role){
+    const rows=attemptRows(r,role,s.events,s.live?.runId===r.id?s.live.events:undefined)
+    return [...info,role.reason,role.question,role.summary,role.sourceAttempt&&'재사용 · '+role.sourceAttempt,
+      ...r.team!.reviews.filter(v=>v.roleId===role.id&&v.attemptId===role.attemptId)
+        .map(v=>list(v.verdict,v.reason,v.summary)),
+      '선택 회차 기록 · 최근 순',
+      ...rows.reverse().map(row=>list(stamp(row.at),row.kind,row.route,row.text,row.files?.join(' · '))),
+      '실행 '+r.id,'시도 '+role.attemptId].filter(Boolean).join('\n')
+  }
   return [
     ...info,
     list(c?.reason, role?.reason, r.reason),
@@ -278,15 +330,15 @@ function runPanel(s: State, r: RunView, index: number) {
       : []),
     ...(r.team?.reviews ?? []).map((v) => list(v.roleId, v.verdict, v.reason, v.summary)),
     ...(r.trace ?? [])
-      .filter((e) => !role || e.id === role.id)
+      .filter((e) => belongs(e.id))
       .map((e) => list(stamp(e.at), e.id, e.state, e.detail)),
-    '실행 기록 · 최근 순',
+    '실행 공통 기록 · 최근 순',
     ...s.events.map((e) => list(stamp(e.at), stateLabel(e.state), e.phase)),
     r.receiptId && '영수증 ' + r.receiptId,
     r.postTest && '적용 후 검사 ' + stateLabel(r.postTest),
-    r.rejection?.status === 'pending' && '반려 철회 기한 ' + stamp(r.rejection.deadline),
+    r.rejection?.status === 'pending' && countdown(r.rejection.deadline)+'반려 철회 기한 ' + stamp(r.rejection.deadline),
     '실행 ' + r.id,
-    '시도 ' + r.attemptId,
+    '시도 ' + (c?.attemptId ?? role?.attemptId ?? r.attemptId),
     r.hostSessionId && '세션 ' + r.hostSessionId,
     r.requestKey && '요청 ' + r.requestKey,
   ]
@@ -324,13 +376,18 @@ function botPanel(s: State, b: BotView) {
     i.question?.text,
     ...(i.question?.choices ?? []).map((x, n) => n + 1 + '. ' + x),
     i.answer && '답변 · ' + i.answer,
-    i.question?.deadline && '철회 기한 ' + stamp(i.question.deadline),
+    i.question?.deadline && countdown(i.question.deadline)+'철회 기한 ' + stamp(i.question.deadline),
     i.response,
     i.reason,
     i.runId && '연결된 실행 ' + i.runId,
   ]
     .filter(Boolean)
     .join('\n')
+}
+function countdown(deadline?:string) {
+  if(!deadline)return ''
+  const seconds=Math.ceil((Date.parse(deadline)-Date.now())/1000)
+  return seconds>0 ? seconds+'초 남음 · ' : '기한 종료 · '
 }
 function available(s: State) {
   if (s.bot) {
@@ -349,32 +406,37 @@ function available(s: State) {
   }
   const r = selected(s)?.run
   if (!r) return ''
+  if(s.historyAttempt)return '[ ] 회차 이동 · Esc 현재 회차 · 이전 회차에서는 입력할 수 없습니다.'
   const can = (k: string) => r.allowedActions.includes(k)
   const bindings = candidateKeys(r)
   const pending = canvasQuestions(s,r)
-  const focus = candidates(r)[s.column]
-  const selectable = focus?.state==='passed' && (!r.team?.winner || r.team.winner===focus.id)
+  const focus = roleColumns(s,r)?undefined:candidates(r)[s.column]
+  const selectable = focus && !candidateLock(r,focus)
   const keys = r.team
     ? candidates(r)
         .slice(0, 2)
         .map((c, i) =>
-          c.state === 'passed' && (!r.team?.winner || r.team.winner === c.id) ? bindings[i] : '',
+          !candidateLock(r,c) ? bindings[i] : '',
         )
         .filter(Boolean)
         .join('/')
     : 'a'
   return list(
+    r.team ? roleColumns(s,r)?'[ ] 회차 · Tab 후보':'Tab 역할별 기록' : '',
     r.team?.candidates.length && (can('approve') || can('prepare')) ?
-      (selectable?'Enter 현재 후보 검토 · ':'')+'l 번호 선택':'',
+      (selectable && can('prepare')?'g 묶음 선택 · ':'')+(selectable?'Enter 현재 후보 검토 · ':'')+'l 번호 선택':'',
     keys && (can('approve') || can('prepare')) ? keys + ' 후보 검토' : '',
     can('reject') ? 'x 반려' : '',
     can('withdraw') ? 'u 반려 철회' : '',
     can('undo') ? 'z 영수증 선택 및 Undo' : '',
     can('recover') ? 'r 복구' : '',
     can('proceed') ? 'f 합류' : '',
+    (supports(s,'sessions') && can('revise_turn')) || s.live?.checkRevision?.stateVersion===r.stateVersion
+      ? 'e 지시 변경 검토' : '',
     supports(s, 'manual_handoff') && can('handoff') ? 'Enter 셸 · o 편집기 · h 인계' : '',
     canIsolate(s,r) ? 'i 격리 셸 · m 격리 에이전트' : '',
-    (supports(s, 'hooks') && can('hook_decision')) || can('decide') ? 'd 일회 허용 · n 거절' : '',
+    (supports(s,'hooks')&&can('hook_decision'))||(can('decide')&&toolAccess(r,'cli').allow)
+      ? 'd 일회 허용 · n 거절' : can('decide')&&toolAccess(r,'cli').deny?'유료 전송은 PC에서 승인 · n 거절':'',
     (supports(s, 'sessions') && r.questionId && !isPaid(r.route?.provider)) ||
       (supports(s, 'role_retry') &&
         can('retry') &&
@@ -395,11 +457,13 @@ const help = [
   'Ctrl+B 뒤 w 프로젝트 목록 · Enter 선택 · Ctrl+B 뒤 0 전체 보기',
   '↑ ↓ 또는 j k   프로젝트 실행과 봇 선택',
   '← →   후보, 역할, 봇 업무와 자동화 규칙 선택',
+  'Tab 후보·역할 전환   [ ] 역할 회차 이동   Esc 현재 회차로 복귀',
   '1 로그   2 Diff   3 훅   PgUp/PgDn 스크롤',
   '←→로 후보 이동 후 Ctrl+B Enter 검토 · Ctrl+B l 전체 후보 번호로 선택',
+  'Ctrl+B g 현재 후보 묶음 번호 선택 · 포함·제외·필수 경로 검토 후 준비',
   'a/b 빠른 후보 선택   선택 전에는 준비만 합니다. 최종본 대조 후 y 승인, n 취소',
   'x 반려   u 10초 안에 반려 또는 봇 답변 철회',
-  'z 영수증 선택 후 전체 Undo   r 미완료 복구 확인',
+  'z 영수증 끝 6자리로 전체 Undo · 뒤에 공백과 번호로 일부 Undo   r 미완료 복구 확인',
   'd 도구 또는 훅 일회 허용   n 거절   f 최소 성공 후 합류',
   '허용된 경우 4 동일 조건 훅 승인 저장   5 선택 훅 제외   6 저장 승인 회수',
   'p 단독·팀 일시정지·재개   c 실행 취소',
@@ -431,7 +495,7 @@ export function render(s: State, cols: number, height: number, color = true) {
       '', '↑ ↓ 탐색 · Enter 열기 · Ctrl+B 후 0 전체 보기'].join('\n')
     if (s.bot) return botPanel(s, s.bot)
     const q = s.live?.questions?.find(x=>x.questionId===s.liveQuestion)
-    const live = s.live?.controllable && s.live.runId === r?.id && !index && s.panel===0
+    const live = !s.historyAttempt && s.live?.controllable && s.live.runId === r?.id && !index && s.panel===0
       ? ['팀 · '+liveStatus(s.live).phase,q && ('['+q.role+'] '+q.question+' · '+q.expiresAt),''].filter(x=>x!==undefined).join('\n') : ''
     return r
       ? live + runPanel(s, r, index)
@@ -452,7 +516,7 @@ export function render(s: State, cols: number, height: number, color = true) {
           s.offline ? '연결 끊김' : 'PC',
           position,
           screen?.title ??
-            (s.help ? '도움말' : s.bot ? '개인 봇' : ['1 실행 로그', '2 Diff', '3 훅'][s.panel]),
+            (s.help ? '도움말' : s.bot ? '개인 봇' : (r?.team?(roleColumns(s,r)?'역할 · ':'후보 · '):'')+['1 실행 로그', '2 Diff', '3 훅'][s.panel]),
           max ? '줄 ' + (s.scroll + 1) + '/' + (max + 1) : '',
         ),
         width,
@@ -489,7 +553,7 @@ export function render(s: State, cols: number, height: number, color = true) {
       s.busy
         ? '처리 중 · 중복 요청 차단'
         : s.choice
-          ? s.choice.confirm
+          ? countdown(s.choice.watch?.deadline)+s.choice.confirm
           : s.draft
             ? 'Enter 검토 · Esc 취소'
             : s.help
@@ -505,7 +569,7 @@ export function render(s: State, cols: number, height: number, color = true) {
           ? 'y 확인   n 취소   PgUp/Dn 검토'
           : s.prefix
             ? 'Ctrl+B · 명령 대기 중'
-            : 'Ctrl+B 명령   ↑↓ 항목   ←→ 후보   1/2/3 화면   ? 도움말   q 종료',
+            : 'Ctrl+B 명령   ↑↓ 항목   ←→ 이동   Tab 후보/역할   1/2/3 화면   ? 도움말   q 종료',
         width,
       ),
     ),

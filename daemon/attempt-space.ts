@@ -1,11 +1,46 @@
 import { join, relative, resolve, isAbsolute, parse, sep } from 'node:path'
 import { mkdir, statfs, access } from 'node:fs/promises'
-import { constants, existsSync, lstatSync, realpathSync } from 'node:fs'
+import { constants, existsSync, lstatSync, realpathSync, statfsSync } from 'node:fs'
 import { Problem, type Run } from '../shared/contracts.ts'
 import { secureHome } from './profile.ts'
 import type { Store } from './store.ts'
 
 type Pin={parent:string;identity:string}
+
+// A private attempt can reside on a third volume and does not guarantee room
+// for SQLite, the ownership marker or an NTFS replacement in the project.
+// All figures are estimates. In particular this does not reserve disk space.
+export type WriteCost = { profile: number; project: number }
+export function requireWriteSpace(store: Store, registry: string, root: string, costs: WriteCost[]) {
+  const unit = 1024n * 1024n
+  const volumes = new Map<bigint, { available: bigint; required: bigint }>()
+  function account(path: string, bytes: bigint, problem: string) {
+    try {
+      const stat = lstatSync(path, { bigint: true })
+      if (stat.isSymbolicLink() || !stat.isDirectory() || relative(realpathSync.native(path), path))
+        throw new Problem(409, 'SPACE_UNAVAILABLE')
+      const fs = statfsSync(path, { bigint: true })
+      if (fs.bsize <= 0n || fs.bavail < 0n) throw new Problem(409, 'SPACE_UNAVAILABLE')
+      const free = fs.bsize * fs.bavail
+      const previous = volumes.get(stat.dev)
+      // Use the lowest quota observed for aliases on the same volume.
+      const available = previous && previous.available < free ? previous.available : free
+      const required = (previous?.required ?? 0n) + bytes
+      if (required > available) throw new Problem(409, problem)
+      volumes.set(stat.dev, { available, required })
+    } catch (err) {
+      if (err instanceof Problem) throw err
+      throw new Problem(409, 'SPACE_UNAVAILABLE')
+    }
+  }
+  const profile = costs.reduce((total, cost) => total + BigInt(cost.profile), 0n)
+  const project = costs.reduce((total, cost) => total + BigInt(cost.project), 0n)
+  // Leave room for the database and its WAL, metadata pages and the
+  // ownership transaction. Count all children before a batch starts.
+  account(registry, unit / 4n, 'OWNERSHIP_NO_SPACE')
+  account(store.dir, 2n * profile + unit, 'PROFILE_NO_SPACE')
+  account(root, project + unit, 'PROJECT_NO_SPACE')
+}
 const configured=()=>[...new Set((process.env.DAYDREAM_WORK_ROOTS??'').split(';').map(p=>p.trim())
   .filter(p=>/^[A-Za-z]:[\\/]/.test(p)&&!p.slice(2).includes(':')).slice(0,8)
   .map(p=>resolve(p,'DayDream-work')))]

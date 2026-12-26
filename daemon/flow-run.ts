@@ -177,7 +177,8 @@ export class FlowExecution extends TeamExecution {
   }
   private record(id: string, state: string, detail?: string, hash?: string) {
     this.step('flow_' + state, {
-      trace: [...(this.latest.trace ?? []), { id, state, detail, hash, at: new Date().toISOString() }],
+      trace: [...(this.latest.trace ?? []), { id, attemptId:this.team.roles[id]?.attemptId,
+        state, detail, hash, at: new Date().toISOString() }],
     })
   }
   private gate(ids: string[],renew=false) {
@@ -385,8 +386,8 @@ export class FlowExecution extends TeamExecution {
           version,
           target,
           writePaths,
-          files: [],
-          attemptId: randomUUID(),
+          files: r.files,
+          attemptId: this.reviewAttempt(id),
           state: 'queued',
         }
     }
@@ -682,7 +683,7 @@ export class FlowExecution extends TeamExecution {
       memories,
       signature,
       files,
-      attemptId: randomUUID(),
+      attemptId: this.reviewAttempt(id),
       state: 'queued',
     })
   }
@@ -889,7 +890,7 @@ export class FlowExecution extends TeamExecution {
     if (guard) ids.push(guard.source)
     return [...new Set(ids)].filter((k) => this.team.roles[k]).sort()
   }
-  private async visitRole(r: AgentRole, feedback?: string) {
+  private async visitRole(r: AgentRole, feedback?: string, selected=false) {
     this.signal.throwIfAborted()
     if (this.live.revising) return
     if (this.retained.has(r.id)) {
@@ -897,7 +898,7 @@ export class FlowExecution extends TeamExecution {
       return
     }
     await this.waitGuard(r)
-    if (!this.selected(r)) return
+    if (!selected&&!this.selected(r)) return
     const unavailable = this.parents(r.id).find((k) => this.team.roles[k].state !== 'completed')
     if (unavailable) {
       r.state = 'skipped'
@@ -939,10 +940,10 @@ export class FlowExecution extends TeamExecution {
   private summaries(wave:number){
     return this.roles.filter(r=>r.nodeRole==='plan'&&reviewWave(this.graph,r.id)===wave)
   }
-  private async summarize(wave:number){
-    await this.barrier(this.summaries(wave).map(async prior=>{
+  private async summarize(wave:number,selected?:AgentRole[]){
+    await this.barrier((selected??this.summaries(wave)).map(async prior=>{
       const r=prior.state==='queued'?prior:this.reset(prior)
-      await this.visitRole(r)
+      await this.visitRole(r,undefined,!!selected)
       const latest=this.team.roles[r.id]
       if(!this.live.revising&&latest.reason!=='BRANCH_NOT_SELECTED'&&latest.state!=='completed')
         throw Error(latest.reason??'UPSTREAM_FAILED')
@@ -1019,23 +1020,27 @@ export class FlowExecution extends TeamExecution {
       this.record('subflow', 'completed', f.name + ' v' + f.version, f.digest)
     if (this.node('Retry') && !this.node('Retry').config.limit)
       this.record(this.node('Retry').id, 'skipped', '자동 수정 꺼짐')
-    const watch = monitor(this.run.input.dir, pathsFor(this.run.input))
-    try {
-      await this.executeVersions(async () => {
+    await this.executeVersions(async () => {
+      const watch = monitor(this.run.input.dir, pathsFor(this.run.input))
+      try {
         this.retried.clear()
         if (this.team.instructionHash)
           this.record(this.node('Input').id,'completed','공통 요구사항 v'+this.team.instructionVersion,
             this.team.instructionHash)
         await this.gate(this.roles.map((r) => r.id))
         await this.schedule()
-      })
-      for(const m of this.graph.nodes.filter(n=>n.kind==='Merge'&&!this.graph.edges.some(e=>e.from===n.id+'.results')))
-        for(const ref of this.graph.edges.filter(e=>e.to===m.id+'.items'&&e.from.endsWith('.answer')))
-          await this.waitForAnswer(ref.from.split('.')[0])
-      this.collectResults()
-    } finally {
-      if (watch.stop() && !this.signal.aborted) this.step('workspace_changed', { watchedChanges: true })
-    }
+        if (this.live.revising) return
+        for(const m of this.graph.nodes.filter(n=>n.kind==='Merge'&&!this.graph.edges.some(e=>e.from===n.id+'.results')))
+          for(const ref of this.graph.edges.filter(e=>e.to===m.id+'.items'&&e.from.endsWith('.answer')))
+            await this.waitForAnswer(ref.from.split('.')[0])
+        this.collectResults()
+      } finally {
+        if (watch.stop() && !this.signal.aborted) this.step('workspace_changed', { watchedChanges: true })
+      }
+      await this.finishGraph()
+    })
+  }
+  private async finishGraph() {
     this.signal.throwIfAborted()
     await this.live.wait('graph.result',this.signal)
     ensure(!this.rejectedJob, 'JOB_UNKNOWN')
@@ -1172,7 +1177,7 @@ export class FlowExecution extends TeamExecution {
       selectedRun,
       full,
       this.signal,
-      (key, p, s) => this.allow('final', key, p, s),
+      (key,p,s,cwd) => this.allow('final',key,p,s,undefined,this.signal,{cwd}),
       async (final, report, finalPatch) => {
         if (this.node('Check').config.redGreen) {
           ensure(
@@ -1190,19 +1195,24 @@ export class FlowExecution extends TeamExecution {
         this.record('check.final', 'completed', report.status, hashBody(report))
         this.live.check(['host'], report, '최종 검사')
         await Promise.all(afterMerge.map((r) => this.waitGuard(r)))
-        const selectedReviewers = afterMerge.filter((r) => this.selected(r, this.latest.check))
-        const recipients = [...selectedReviewers,...this.summaries(3)].filter((r) => r.identity).map((r) => r.provider)
+        const selectedReviewers = afterMerge.filter((r) => this.selected(r, this.latest.check)).map(r=>t.roles[r.id])
+        const summaries=this.summaries(3)
+        await Promise.all(summaries.map(r=>this.waitGuard(r)))
+        const selectedSummaries=summaries.filter(r=>this.selected(r)).map(r=>t.roles[r.id])
+        ensure(summaries.every(r=>t.roles[r.id].reason!=='CONDITION_UNAVAILABLE'),'CONDITION_UNAVAILABLE')
+        const destinations = [...selectedReviewers,...selectedSummaries].filter(r=>r.identity && r.reason!=='BRANCH_NOT_SELECTED')
+        const recipients = destinations.map(r=>r.provider)
         if (recipients.length && suiteHash(files, this.tests) !== suiteHash(final, this.tests)) {
           const extra = await diffTrees(files, final, this.folder())
-          await this.allow(
-            'review',
+          await this.allowTransfer(
+            destinations,
             hashBody([final, report, selection, recipients]),
             '추가 변경을 포함한 검토 자료를 ' + recipients.join(', ') + '에 전송합니다.\n' + extra,
-            true,
+            final.map(f=>f.path),
           )
         }
         await this.reviewAll(selectedReviewers, { files: final, check: report, patch: finalPatch }, true)
-        await this.summarize(3)
+        await this.summarize(3,selectedSummaries)
         this.collectResults()
         this.signal.throwIfAborted()
         ensure(!this.rejectedJob, 'JOB_UNKNOWN')

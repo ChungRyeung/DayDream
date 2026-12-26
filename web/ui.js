@@ -17,6 +17,37 @@ export const clock = (value) =>
     : '—'
 export const stamp = (value) =>
   value ? e(new Date(value).toLocaleTimeString('ko-KR', { hour12: false })) : '—'
+export function writeProgress(file) {
+  if(!file)return ''
+  const en=globalThis.document?.documentElement?.lang==='en'
+  const state={checking:'상태 확인',waiting:'잠금 해제 대기',committing:'파일 처리 중',
+    confirmed:'처리 확인',stopped:'중단',unchanged:'변경 없음'}
+  const direction={apply:'적용',rollback:'복원',undo:'Undo'}
+  const parts=[en?file.direction:direction[file.direction]||file.direction,
+    en?file.status:state[file.status]||file.status,
+    en?'Attempts '+file.attempts:'시도 '+file.attempts+'회']
+  if(file.retryDelayMs!=null&&file.status==='waiting')
+    parts.push(en?'Retry in '+file.retryDelayMs+' ms':file.retryDelayMs+'ms 뒤 재시도')
+  if(file.durationMs!=null)parts.push((file.durationMs/1000).toFixed(2)+(en?' s':'초'))
+  if(file.reason)parts.push(file.reason)
+  return '<div class="note"><code>'+e(file.path)+'</code> · '+e(parts.join(' · '))+'</div>'
+}
+export function writeControl(row) {
+  if(!row)return ''
+  const en=globalThis.document?.documentElement?.lang==='en'
+  const labels={
+    apply:'적용',undo:'Undo',rollback:'역순 복원',recover:'복구',
+    'pc-file-group':'묶음 적용','pc-group-undo':'묶음 Undo','pc-group-resume':'묶음 재개',
+  }
+  const state=row.stop?.reason==='NO_PROGRESS'
+    ?(en?'Stalled for 60 seconds. Waiting for the system operation.':'60초 동안 진전 없음 · 현재 작업 결과를 기다립니다.')
+    :(en?'Stop requested. Waiting for the system operation.':'중단 요청 접수 · 현재 작업 결과를 기다립니다.')
+  return '<div class="row wrap"><span>'+e(en?row.action:labels[row.action]??row.action)+' · '+
+    e(row.id.replace(/^(file|batch)-/,'').slice(0,8))+' · '+(en?'Last progress ':'마지막 진행 ')+stamp(row.lastProgress)+'</span>'+
+    (row.stop?'<span class="ask">'+state+'</span>':
+      '<button type="button" class="tiny danger" data-write-stop="'+e(row.operation)+'">'+
+        (en?'Stop safely':'안전하게 중단')+'</button>')+'</div>'+writeProgress(row.file)
+}
 export const size = (n) =>
   n === undefined ? '—' : n >= 1024 ? (n / 1024).toFixed(1) + ' KiB' : Number(n) + ' B'
 export const filename = (p) =>
@@ -87,6 +118,11 @@ const labels = {
   paused: '일시정지',
   applying: '적용 중',
   applied: '적용 완료',
+  changed_after_apply: '적용 후 원본 변경 감지',
+  file_checking: '파일 교체 전 확인',
+  file_waiting: '파일 잠금 해제 대기',
+  write_intent: '교체 예정 기록',
+  effect_confirmed: '파일 교체 확인',
   partial: '부분 완료',
   partially_undone: '일부 되돌림',
   undone: '되돌림',
@@ -250,6 +286,23 @@ export const pathInfo = (name, path) =>
 export const fold = (title, body, open = false) =>
   `<details${open ? ' open' : ''}><summary>${e(title)}</summary><div class="inside">${body}</div></details>`
 export const json = (value) => `<pre>${e(JSON.stringify(value, null, 2))}</pre>`
+export function sharedReplay(plan){
+  const shared=plan.sharedInstructions
+  if(!shared)return ''
+  const reused=new Set(plan.reuse??plan.roles.filter(r=>r.reuse).map(r=>r.id))
+  const recipient=id=>{
+    const r=plan.roles.find(x=>x.id===id) || (id==='synthesis'&&plan.roles.find(x=>x.id==='plan'))
+    return [id,r&&(providers[r.provider]||r.provider),r?.model,
+      reused.has(id)?'기존 결과 유지':r?.reason?'배정 제외':'재실행 시 전달'].filter(Boolean).join(' · ')
+  }
+  return `<section class="card"><h3>공통 지시 v${e(shared.version)} · 수신 범위 유지</h3>
+    <p class="note">이전에 허용한 담당 중 다시 호출하는 역할에만 해당 지시를 전달합니다. 수신자나 권한을 바꾸려면 기존 실행에서 공통 지시 재계획을 여세요.</p>
+    ${shared.rules.map(rule=>'<article><b>v'+e(rule.version)+'</b><pre>'+e(rule.text)+'</pre>'+
+      rule.recipients.map(id=>kv('허용 역할',recipient(id))).join('')+
+      kv('지시 지문',rule.digest,true)+'</article>').join('')}
+    ${shared.invalidate?.length?kv('지시 근거 재확인이 필요한 역할',shared.invalidate.join(' · ')):''}
+    </section>`
+}
 export const chip = (name, val) => `<span class="meta-chip">${icon(name, 14)}${e(val)}</span>`
 export const empty = (glyph, msg) => `<div class="empty">${icon(glyph, 24)}<p>${e(msg)}</p></div>`
 export const roleName = (key) => (Object.hasOwn(names, key) ? names[key] : key)
@@ -315,10 +368,17 @@ export const subflowErrors = {
 }
 const errorMessages = {
     ...subflowErrors,
+    PROJECT_NO_SPACE: '작업 드라이브에 교체·복원용 여유 공간이 부족합니다. 공간을 확보한 뒤 기존 영수증을 먼저 확인하세요.',
+    PROFILE_NO_SPACE: '프로필 드라이브의 기록 공간이 부족합니다. 백업과 DB는 보존하고 다른 파일을 옮긴 뒤 미확인 요청과 복구 상태를 확인하세요.',
+    OWNERSHIP_NO_SPACE: 'Windows 사용자 폴더의 작업 잠금 기록 공간이 부족합니다. 잠금 파일은 유지하고 다른 파일을 옮기세요.',
+    SPACE_UNAVAILABLE: '저장 공간을 확인할 수 없습니다. 작업 폴더와 프로필 드라이브의 연결·권한을 확인하세요.',
+    BACKUP_NO_SPACE: '백업을 저장할 공간이 부족합니다. 기존 백업은 보존하고 프로필 드라이브에 공간을 확보하세요.',
+    SHARING_VIOLATION: '다른 프로그램이 파일을 사용 중입니다. 편집 내용을 보존한 뒤 파일 잠금을 해제하고 기존 영수증을 확인하세요.',
     CLAUDE_MODEL_CONFIG_INVALID: 'AC_CLAUDE_MODELS에 Opus·Sonnet·Haiku 전체 모델 ID를 쉼표로 구분해 등록하세요.',
     DIRECT_API_DISABLED: 'PC에서 별도 API 프로필을 먼저 활성화하세요.',
     UNSUPPORTED_EFFORT:'선택 모델에서 지원하는 추론 강도를 확인하세요.',
     UNSUPPORTED_OUTPUT_LIMIT:'로컬 모델의 출력 범위는 256~4096토큰입니다.',
+    RETRY_TOOL_POLICY_CHANGED:'이 역할의 추가 호출과 중간 검사 범위를 유지할 수 없습니다. PC에서 호환되는 로컬 모델을 선택하거나 새 실행으로 검토하세요.',
     TTY_OUTPUT_LIMIT_UNSUPPORTED:'직접 참여 CLI에서는 출력 상한을 강제할 수 없습니다. 자동 역할로 실행하세요.',
     GIT_REQUIRED:'Git 저장소에 있는 작업 폴더에서만 확인할 수 있습니다.',
     DIRECT_KEY_REQUIRED: '별도 API 전용 자격을 등록하세요.',
@@ -359,7 +419,9 @@ const errorMessages = {
     OUTBOX_FULL: '미확인 요청이 많습니다. 실행 목록에서 처리 내역을 대조해 주세요.',
     DELIVERY_UNCONFIRMED: '이전 요청의 전달 여부를 알 수 없습니다. 제공자 이력과 요청 키를 확인하세요.',
     HANDOFF_RESULT_UNAVAILABLE: '직접 편집할 수정안을 확인하지 못했습니다. 작업 기록을 확인하세요.',
-    NEXT_TURN_PENDING: '다음 턴이 예약되어 있어 편집권을 넘길 수 없습니다.',
+    NEXT_TURN_PENDING: '다음 턴이 예약되어 있습니다. 컨텍스트에서 예약을 취소한 뒤 지시 변경이나 편집 인계를 진행하세요.',
+    REWORK_BLOCKED: '이전 작업의 종료 상태를 확인할 수 없어 새 지시를 보내지 않았습니다.',
+    INSTRUCTION_REPLACED: '새 지시로 대체되었습니다. 이전 결과는 이력으로만 남습니다.',
     BOT_PAUSED: 'PC에서 먼저 봇을 재개하세요.',
     BOT_AUTHORITY_CHANGED: '실행 권한이 변경되었습니다. 규칙을 수정하고 새로 승인하세요.',
     BOT_PROJECT_CHANGED: '작업 폴더가 바뀌었습니다. 폴더를 확인하고 봇 설정을 다시 저장하세요.',
@@ -448,6 +510,7 @@ const errorMessages = {
     MEMORY_UNAVAILABLE:
       '기억이 만료되었거나 이 역할에 허용되지 않았습니다. 공유 설정과 허용 역할을 확인하세요.',
     INVALID_RERUN: '이전 실행과 같은 작업 폴더에서 현재 노드를 선택하세요.',
+    RERUN_INTENT_REQUIRED: '승인 대기 중입니다. 기존 실행 대체 또는 독립 비교 실행을 선택하세요.',
     PARENT_NOT_AVAILABLE: '기준 실행이 진행 중이거나 기록을 사용할 수 없습니다.',
     DAMAGED_ROLE_PATCH: '이전 변경안의 내용을 검증할 수 없어 재사용을 중단했습니다.',
     DAMAGED_ROLE_EVIDENCE: '담당자 결과의 출처를 확인할 수 없어 재사용을 중단했습니다.',
@@ -524,7 +587,7 @@ const errorMessages = {
     BUDGET_EXHAUSTED: '호출 한도에 도달했거나 필수 리뷰를 위해 남은 호출이 예약되어 있습니다.',
     SHARED_RULE_CHANGED: '공통 요구사항이 변경되었습니다. 새 시도 상태를 확인하세요.',
     SHARED_RULE_UNAVAILABLE: '지금은 공통 규칙을 변경할 수 없습니다. 호출 한도와 직접 참여·예약·일시정지 상태를 확인하세요.',
-    SHARED_RULE_REPLAN_REQUIRED: '공통 요구사항 변경 이력이 있습니다. 새 실행 지시에 변경사항을 포함하고 수신자를 다시 선택하세요.',
+    SHARED_RULE_REPLAN_REQUIRED: '공통 요구사항이 변경되었습니다. 실행 배선의 공통 지시 재계획에서 지시와 수신자를 선택하세요.',
     COST_PLAN_CHANGED: '요율을 지정한 모델 또는 역할이 달라졌습니다. 비용 계획을 다시 검토하세요.',
     COST_PLAN_EXHAUSTED: '남은 예상 예산으로 이번 호출을 예약할 수 없습니다. 비용 내역을 확인하세요.',
     COST_USAGE_UNKNOWN: '사용량 미보고로 다음 호출을 보류했습니다. 이전 호출의 실제 사용량을 확인하세요.',
@@ -538,12 +601,22 @@ const errorMessages = {
     LOCAL_NO_EDITS: '모델이 변경된 내용을 반환하지 않았습니다. 지시를 구체화해 다시 시도하세요.',
     MODEL_REQUIRED: '설치한 모델의 정확한 ID를 입력하세요.',
     STALE_APPROVAL: '최종본이 바뀌었거나 기한이 지났습니다. 다시 준비하세요.',
+    STALE_RECEIPT: '영수증 버전이 바뀌었습니다. 최신 처리 결과를 다시 확인하세요.',
+    WRITE_FINISHED: '선택한 작업이 종료되었습니다. 최신 영수증을 확인하세요.',
+    WRITE_STOP_REQUESTED: '중단을 요청했습니다. 영수증에서 완료한 변경과 복구 대상을 확인하세요.',
+    NO_PROGRESS: '60초간 확인된 진전이 없어 새 파일 교체를 중단했습니다. 영수증을 확인하세요.',
+    STALE_OBSERVATION: '복구 검토 중 파일 상태가 바뀌었습니다. 다시 검토하세요.',
+    FILE_DELETION_UNCONFIRMED: '파일이 없지만 삭제 완료 기록이 없습니다. 경로와 영수증을 확인하세요.',
+    UNDO_CONFLICT: '현재 상태가 기록과 다른 묶음이 있습니다. 대상 파일과 영수증을 확인하세요.',
     APPLY_POLICY_INVALID: 'PC 적용 정책 설정을 읽을 수 없습니다. 원본 변경을 보류했습니다.',
     APPLY_POLICY_LIMIT: 'PC에서 정한 최대 적용 경로 수를 넘었습니다. 변경 묶음을 줄이고 최종본을 다시 준비하세요.',
     APPLY_POLICY_SUFFIX: 'PC 적용 정책이 보호하는 파일입니다. 보호된 경로를 제외하고 변경안을 다시 준비하세요.',
     PLAN_CHANGED: '전송 자료가 바뀌었습니다. 다시 미리보세요.',
     BASE_CHANGED: '선택한 파일이 바뀌었습니다. 기준을 다시 확인하세요.',
     STALE_RUN: '더 최근 상태가 있습니다. 대상과 버전을 다시 확인하세요.',
+    LINE_AUTHOR_CHANGED: '선택한 작성자의 변경과 일치하지 않습니다. 현재 후보에서 담당자와 줄을 다시 확인하세요.',
+    STALE_PATCH: '메모 또는 변경안이 갱신됐습니다. 현재 회차의 변경 내용을 다시 여세요.',
+    LINE_NOT_FOUND: '이 패치에 일치하는 파일과 줄이 없습니다.',
     UNSUPPORTED_MODEL: '이 연결에서 사용할 수 없는 모델입니다.',
     CODEX_CHATGPT_LOGIN_REQUIRED: 'Codex에서 ChatGPT 계정으로 로그인한 뒤 연결을 다시 확인하세요.',
     CODEX_NOT_FOUND: 'Codex CLI 실행 파일을 찾지 못했습니다. 설치 위치와 AC_CODEX_EXE를 확인하세요.',
@@ -587,6 +660,12 @@ const errorMessages = {
     OFFLINE: '데몬과 연결되지 않았습니다. PC 연결을 확인하세요.',
 }
 const englishErrors = {
+  PROJECT_NO_SPACE: 'Insufficient workspace storage for replacement and recovery. Free space and check existing receipts first.',
+  PROFILE_NO_SPACE: 'Insufficient profile storage. Keep backups and databases, move unrelated files, then check unresolved requests and recovery status.',
+  OWNERSHIP_NO_SPACE: 'Insufficient storage for the Windows user’s workspace locks. Keep lock files and move unrelated files.',
+  SPACE_UNAVAILABLE: 'Storage information unavailable. Check project and profile drives and access permissions.',
+  BACKUP_NO_SPACE: 'Insufficient space for a backup. Preserve existing backups and free space on the profile drive.',
+  SHARING_VIOLATION: 'Another application is using the file. Preserve any edits, release the file lock and check existing receipts.',
   OFFLINE: 'Daemon disconnected. Check the connection on this PC.',
   INVALID_INPUT: 'Check the request and required fields.',
   INVALID_SELECTION: 'Check your selection and try again.',
@@ -595,7 +674,20 @@ const englishErrors = {
   UNSAFE_PATH: 'Choose an allowed path within this workspace.',
   SECRET_DETECTED: 'Remove possible credentials and review the content again.',
   STALE_APPROVAL: 'The final version changed or approval expired. Prepare it again.',
+  STALE_RECEIPT: 'The receipt changed. Check the latest outcome before continuing.',
+  WRITE_FINISHED: 'This operation has ended. Check the latest receipt.',
+  WRITE_STOP_REQUESTED: 'Stop requested. Check the receipt for completed changes and recovery steps.',
+  NO_PROGRESS: 'No confirmed progress for 60 seconds. Further replacements stopped. Check the receipt.',
+  STALE_OBSERVATION: 'File state changed during recovery review. Inspect the files again.',
+  FILE_DELETION_UNCONFIRMED: 'The file is missing and deletion was never confirmed. Check the path and receipt.',
+  UNDO_CONFLICT: 'A group differs from the recorded state. Review the files and receipt.',
   STALE_RUN: 'Run status changed. Refresh before continuing.',
+  RERUN_INTENT_REQUIRED: 'Choose whether to replace the pending review or start an independent comparison.',
+  SHARED_RULE_REPLAN_REQUIRED: 'Recipients, inputs or permissions have changed. Review the shared instructions in a fresh draft.',
+  SHARED_RULE_CHANGED: 'Shared instructions or delivery records changed. Reopen the original run.',
+  LINE_AUTHOR_CHANGED: 'This line no longer matches the selected author. Reopen the current diff and choose the author again.',
+  STALE_PATCH: 'The note or patch changed. Reopen the diff for the current attempt.',
+  LINE_NOT_FOUND: 'No matching file and line in this patch.',
   BASE_CHANGED: 'The original files changed. Review the new baseline.',
   PLAN_CHANGED: 'The plan changed. Review the latest version.',
   STALE_FLOW_PLAN: 'The workspace or run settings changed. Review the run plan again.',
@@ -613,6 +705,7 @@ const englishErrors = {
   UNSUPPORTED_MODEL: 'Choose a model supported by this connection.',
   UNSUPPORTED_EFFORT: 'Check the reasoning levels supported by this model.',
   UNSUPPORTED_OUTPUT_LIMIT: 'Local model output must be between 256 and 4,096 tokens.',
+  RETRY_TOOL_POLICY_CHANGED: 'This retry cannot preserve the local tool budget and checks. Select a compatible local model on the PC or review a new run.',
   LOCAL_ONLY: 'Check local-only settings. Local-only workflows cannot use external events.',
   LOCAL_INFERENCE_REQUIRED: 'Bots, automation and remote runs require local models for every role.',
   LOCAL_ONLY_REQUIRED: 'Choose a verified local model for this task.',

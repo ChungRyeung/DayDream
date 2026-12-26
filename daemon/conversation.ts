@@ -12,7 +12,7 @@ import {
   id,
   memoryInput,
   retryInput,
-  lineComment,canvasLineComment,
+  pcLineComment,canvasLineComment,resolveComment,
   type Retry,
   messageInput,
   Problem,
@@ -23,7 +23,8 @@ import {
 } from '../shared/contracts.ts'
 import { recipient } from './providers.ts'
 import { codeOf, Engine, validateRun, inspectInput } from './engine.ts'
-import { ensure, newTeam, teamPlan, comment, retryRequest, type TeamPlan } from './team-plan.ts'
+import { ensure, newTeam, teamPlan, comment, changeComment, retryRequest, type TeamPlan } from './team-plan.ts'
+import { bindRuleReplay } from './rule-replay.ts'
 import type { Plan } from './sessions.ts'
 import { changePoint, pointInput } from './session-points.ts'
 import { features } from './edition.ts'
@@ -38,9 +39,9 @@ type Message = ReturnType<typeof messageInput.parse>
 type Reader = (req: FastifyRequest) => string
 export function conversation(app: FastifyInstance, engine: Engine, key: Reader, param: Reader) {
   const { store, home, sessions } = engine
-  async function planFor(input: RunInput) {
+  async function planFor(input: RunInput, reviseVersion?: number) {
     validateRun(home, input)
-    return sessions.plan(input, !!engine.model)
+    return sessions.plan(input, !!engine.model, reviseVersion)
   }
   const printable = ({ context, instruction, sent, resources, preview, host }: Plan) => ({
     context,
@@ -52,7 +53,9 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
     preview,
   })
   function create(key: string, input: RunInput, plan: Plan) {
-    if (engine.stopped || engine.slots.size >= 4) throw new Problem(409, 'ENGINE_BUSY')
+    const replacing = plan.context.revisionOf && plan.context.source
+    if (replacing && !engine.slots.has(replacing)) throw new Problem(409, 'STALE_TURN')
+    if (engine.stopped || (!replacing && engine.slots.size >= 4)) throw new Problem(409, 'ENGINE_BUSY')
     const pending = input.session && plan.context.source && store.pending(plan.context.source)
     if (pending && pending.key !== key) throw new Problem(409, 'NEXT_TURN_PENDING')
     if (input.scope === 'applicable') engine.writer.registry.check(input.dir)
@@ -66,7 +69,7 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
     prepare: () => Promise<RunInput>,
   ) {
     const input = store.receipt(requestKey) ? undefined : await prepare()
-    const plan = input ? await planFor(input) : undefined
+    const plan = input ? await planFor(input, action === 'message' ? (body as Message).reviseVersion : undefined) : undefined
     if (plan && input?.checkpoint && (plan.carriedOperations || !store.get(input.checkpoint).patchHash) && !input.planHash)
       throw new Problem(409, 'PLAN_REQUIRED')
     if (
@@ -77,7 +80,7 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
       throw new Problem(409, 'PLAN_REQUIRED')
     if (plan && action === 'message') {
       const msg = body as Message
-      if ((plan.context.mode === 'sanitized' || plan.carriedOperations || msg.sourceTurn || input?.nativeCodex) && !msg.planHash)
+      if ((plan.context.revisionOf || plan.context.mode === 'sanitized' || plan.carriedOperations || msg.sourceTurn || input?.nativeCodex) && !msg.planHash)
         throw new Problem(409, 'PLAN_REQUIRED')
       if (plan.context.source !== msg.parentId || plan.context.parentVersion !== msg.stateVersion)
         throw new Problem(409, 'STALE_TURN')
@@ -108,15 +111,20 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
         const current = store.get(parent.id)
         ensure(!engine.slots.has(current.id), 'ENGINE_BUSY')
         retryRequest(current, retry!)
-        store.updateTeam(current.id, {
-          team: current.team,
+      }
+      const run=bindRuleReplay(store,store.create(requestKey,plan.input,{
+        parentId:parent?.id,team:newTeam(plan),
+      }),parent,plan.summary.sharedInstructions)
+      if(parent){
+        store.updateTeam(parent.id, {
+          team: parent.team,
+          supersededBy: run.id,
           state: 'superseded',
           phase: 'superseded',
           review: undefined,
           decisionHash: undefined,
         })
       }
-      const run = store.create(requestKey, plan.input, { parentId: parent?.id, team: newTeam(plan) })
       rememberBindings(store, run, plan.choices)
       if (plan.summary.feedback) store.save('role-feedback', run.id, plan.summary.feedback)
       return run
@@ -136,8 +144,13 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
   })
   app.post('/api/runs/:id/comments', async (req) => {
     const id = param(req),
-      body = (store.get(id).input.recipe==='canvas'?canvasLineComment:lineComment).parse(req.body)
+      body = (store.get(id).input.recipe==='canvas'?canvasLineComment:pcLineComment).parse(req.body)
     store.claim(key(req), 'comment', id, body, () => comment(store, store.get(id), body))
+    return view(store.get(id))
+  })
+  app.post('/api/runs/:id/comments/status', async (req) => {
+    const id=param(req),body=resolveComment.parse(req.body)
+    store.claim(key(req),'comment-status',id,body,()=>changeComment(store,store.get(id),body))
     return view(store.get(id))
   })
   app.post('/api/runs/:id/proceed', async (req) => {
@@ -319,7 +332,7 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
   app.post('/api/sessions/:id/preview', async (req) => {
     const session = param(req),
       body = messageInput.parse(req.body)
-    const plan = await planFor(await followup(session, body))
+    const plan = await planFor(await followup(session, body), body.reviseVersion)
     if (plan.context.source !== body.parentId || plan.context.parentVersion !== body.stateVersion)
       throw new Problem(409, 'STALE_TURN')
     return printable(plan)
@@ -334,6 +347,7 @@ export function conversation(app: FastifyInstance, engine: Engine, key: Reader, 
       const r = store.get(body.parentId)
       if (
         body.planHash ||
+        body.reviseVersion ||
         body.sourceTurn ||
         body.questionId ||
         !r.route ||

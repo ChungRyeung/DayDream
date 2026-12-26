@@ -134,6 +134,14 @@ export function patchReferences(graph:Graph,id:string):string[]
 export function workspaceCode(workspace?:Config):string[]
 export function workspaceTests(workspace?:{tests?:string[];create?:string[]}):string[]
 export function settingsMode(config:Config,field:'skills'|'hooks'|'memoryIds'|'context'):'inherit'|'replace'|'empty'
+export type SettingField='skills'|'hooks'|'memoryIds'|'context'
+export function effectiveSettings(graph:Graph,n:Node):{
+  sources:Node[];inherit:'inherit'|'replace'|'empty'
+  mode:(field:SettingField)=>ReturnType<typeof settingsMode>
+  contributors:(field:SettingField)=>Node[]
+  shared:(field:Exclude<SettingField,'context'>)=>string[]
+  sourceModel?:Node;fieldsFrom:(source:Node)=>string[]
+}
 export function workspaceOps(workspace?:Config):{create:string[];remove:string[];moves:{from:string;to:string}[]}
 export function compatible(output: Port | undefined, input: Port | undefined): boolean
 export function template(name?: string, defaults?: Pick<Config, 'dir' | 'files' | 'tests' | 'goal'>): Graph

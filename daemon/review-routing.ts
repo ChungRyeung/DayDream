@@ -3,7 +3,7 @@ import { clean,looksSecret,view,Problem,type Run,type Team } from '../shared/con
 import { hashBody } from '../shared/local.ts'
 import { candidateGroups,semantic } from '../web/graph.js'
 import type { FlowInput } from '../shared/flow.ts'
-import { sealRole } from './team-evidence.ts'
+import { sealRole,requireCandidateNote } from './team-evidence.ts'
 import { assertCanvas } from './flow-guard.ts'
 import { policy } from './review.ts'
 import { requiresLocalInference } from './provider-policy.ts'
@@ -32,7 +32,9 @@ export function routingOptions(engine:Engine,parent:Run){
     changes.set(r.id,new Set(asset.edits.map(e=>e.path)))
     const candidate=compete?groups.find(g=>g.ids.includes(r.id))?.id:'combined'
     if(!candidate)return []
-    return [{role:r.id,attempt:r.attemptId,patchHash:r.patchHash,candidate}]
+    const combined=team.candidates.find(c=>c.id===candidate&&!!c.patchHash)
+    return [{role:r.id,attempt:r.attemptId,patchHash:r.patchHash,candidate,
+      candidateAttempt:combined?.attemptId,candidatePatchHash:combined?.patchHash}]
   })
   const rows:Issue[]=[]
   const append=(row:Omit<Issue,'ref'>)=>{
@@ -40,8 +42,10 @@ export function routingOptions(engine:Engine,parent:Run){
     rows.push({...row,ref:hashBody([parent.id,parent.stateVersion,parent.snapshotHash,team.selectionHash,row])})
   }
   for(const note of team.comments){
-    if(note.stale)continue
-    const recipients=authors.filter(a=>a.role===note.role&&a.attempt===note.attemptId&&note.patchHash===a.patchHash)
+    if(note.stale||note.resolvedAt)continue
+    requireCandidateNote(engine.store,parent,note)
+    const recipients=authors.filter(a=>a.role===note.role&&a.attempt===note.attemptId&&note.patchHash===a.patchHash&&
+      (!note.candidate||note.candidate.id===a.candidate))
     append({source:note.id,path:note.path,line:note.line,side:note.side,text:note.text,recipients})
   }
   for(const review of team.reviews){

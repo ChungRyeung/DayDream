@@ -14,7 +14,7 @@ import { readWindows,inspectPlan } from './local-actions.ts'
 type Callbacks={
   invoke:(request: ProviderRequest)=>Promise<Proposal>
   guard:()=>Promise<void>
-  approve:(binding:string,patch:string,commands?:string[])=>Promise<void>
+  approve:(binding:string,patch:string,commands:string[]|undefined,cwd:string)=>Promise<void>
   checkHook:(phase:'beforeCheck'|'afterCheck')=>Promise<void>
   phase:(phase:string)=>void
   canRepeat?:()=>boolean
@@ -194,7 +194,7 @@ export async function localLoop(
         })
         await ops.checkHook('beforeCheck')
         await ops.guard()
-        await ops.approve(binding,patch,inspect?.commands)
+        await ops.approve(binding,patch,inspect?.commands,inspect?join(attemptDir,prefix):join(attemptDir,prefix,'slot'))
         await ops.guard()
         if(inspect&&action){
           ops.phase('local_'+action+'_running')
@@ -217,7 +217,7 @@ export async function localLoop(
       await ops.checkHook('afterCheck')
       await ops.guard()
       report=recordToolOutput(store,run,role?.id??'single',prefix,digest,cases,
-        [...draft,...references],!!policy.localDetail)
+        [...draft,...references],!!policy.localDetail,undefined,role?{roleAttempt:role.attemptId}:undefined)
       request.onLocalTurn?.({kind:'check',...report})
       ops.phase('local_check_completed')
       finish(report.failed||report.skipped?'failed':'ok',{passed:report.passed,failed:report.failed,skipped:report.skipped})
