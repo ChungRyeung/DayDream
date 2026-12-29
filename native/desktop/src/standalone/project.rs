@@ -27,13 +27,34 @@ fn regular(m: &fs::Metadata) -> bool {
     !m.is_symlink()
 }
 pub fn plain(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| regular(&m) && m.is_file())
+    fs::symlink_metadata(path).is_ok_and(|m| regular(&m) && source_file(&m))
+}
+fn source_file(m: &fs::Metadata) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        m.is_file() && m.nlink() == 1
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        m.is_file()
+    }
+}
+
+/// Read or exclusively create a file beneath a descriptor-pinned parent.
+#[cfg(target_os = "linux")]
+pub(super) fn open_local(path: &Path, create: bool) -> Result<fs::File> {
+    use dd_owner::ntfs;
+    let name = path.to_str().ok_or(HIDDEN)?;
+    let (_, pins) = ntfs::pin_parent(name).map_err(|_| HIDDEN)?;
+    ntfs::pinned_file(name, &pins, create).map_err(|_| HIDDEN)
 }
 pub fn directory(path: &Path) -> bool {
     let Some(s) = path.to_str() else { return false };
     if !path.is_absolute()
         || path.parent().is_none()
         || s.encode_utf16().count() > 2048
+        || (cfg!(target_os = "linux") && s.contains(['\\', ':']))
         || s.chars().any(char::is_control)
     {
         return false;
@@ -64,6 +85,11 @@ pub fn directory(path: &Path) -> bool {
 fn protects(root: &Path, private: &Path) -> bool {
     let key = |path: &Path| {
         let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        #[cfg(target_os = "linux")]
+        {
+            canon
+        }
+        #[cfg(not(target_os = "linux"))]
         PathBuf::from(
             canon
                 .to_string_lossy()
@@ -172,13 +198,22 @@ impl Project {
         if !directory(root) || dir.len() > 4096 {
             return Err(BAD);
         }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            let home = std::env::var_os("AC_HOME")
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| local.join("ac"));
+        #[cfg(target_os = "linux")]
+        let canonical = fs::canonicalize(root).map_err(|_| BAD)?;
+        #[cfg(target_os = "linux")]
+        let (root, dir, local) = (
+            canonical.as_path(),
+            canonical.to_str().ok_or(BAD)?,
+            Some(dd_client::data_dir().ok_or(BAD)?),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        if let Some(local) = local {
+            let home = dd_client::home().map_err(|_| BAD)?;
             if [
                 home,
+                #[cfg(target_os = "linux")]
+                local.join("desktop-ui"),
                 local.join("AgentCanvas-ownership"),
                 local.join("DayDream-Drafts"),
             ]
@@ -216,6 +251,7 @@ impl Project {
                     continue;
                 };
                 if name.starts_with('.')
+                    || (cfg!(target_os = "linux") && name.contains(['\\', ':']))
                     || name.chars().any(char::is_control)
                     || matches!(
                         name.as_str(),
@@ -243,7 +279,7 @@ impl Project {
                     } else {
                         folders.push((p, depth + 1))
                     }
-                } else if m.is_file()
+                } else if source_file(&m)
                     && source(&p)
                     && let Some(rel) = p.strip_prefix(root).ok().and_then(Path::to_str)
                     && rel.len() <= 512
@@ -275,16 +311,21 @@ impl Project {
     }
     pub fn preview(&self, name: &str) -> Result<String> {
         let path = self.resolve(name)?;
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
-        }
-        let f = options.open(&path).map_err(|_| HIDDEN)?;
+        #[cfg(target_os = "linux")]
+        let f = open_local(&path, false)?;
+        #[cfg(not(target_os = "linux"))]
+        let f = {
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+            }
+            options.open(&path).map_err(|_| HIDDEN)?
+        };
         let m = f.metadata().map_err(|_| HIDDEN)?;
-        if !regular(&m) || !m.is_file() {
+        if !regular(&m) || !source_file(&m) {
             return Err(HIDDEN);
         }
         let mut buf = Vec::new();

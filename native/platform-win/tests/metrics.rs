@@ -1,5 +1,5 @@
 //! Exercise the real local counters without enumerating or controlling other processes.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 #![forbid(unsafe_code)]
 
 use dd_platform_win::measure;
@@ -9,6 +9,7 @@ use std::{thread::sleep, time::Duration};
 fn real_sampler_rates_and_shutdown() {
     let me = [std::process::id()];
     let first = measure(&me, &[], true);
+    #[cfg(windows)]
     assert_eq!(first.gpu, None);
     assert_eq!(first.cpu, None);
     sleep(Duration::from_millis(450));

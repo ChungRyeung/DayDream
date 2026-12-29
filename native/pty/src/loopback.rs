@@ -189,7 +189,7 @@ impl Peer {
             path.into(),
         ];
         let deadline = Instant::now() + Duration::from_millis(400);
-        // Keep the original socket and withhold all data until Windows
+        // Keep the original socket and withhold all data until the OS
         // publishes the accepted endpoint and both process checks succeed.
         let evidence = loop {
             active(stop)?;

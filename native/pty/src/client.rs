@@ -1,11 +1,9 @@
-//! Rust client for a single private ConPTY job. A separate channel carries
+//! Rust client for a single private PTY job. A separate channel carries
 //! registration and exit evidence. Provider output cannot forge either.
 #![forbid(unsafe_code)]
 use crate::harness::{Launch, pin};
 use std::{
-    env,
     io::{Read, Write},
-    os::windows::process::CommandExt,
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -31,19 +29,33 @@ pub(crate) fn quarantine() -> String {
     "PTY_LOST".to_owned()
 }
 pub(crate) fn command(exe: &Path) -> Result<Command, String> {
-    let root = env::var_os("SystemRoot").ok_or("UNSUPPORTED_HOST")?;
-    let system = Path::new(&root).join("System32");
-    let mut cmd = Command::new(exe);
-    cmd.creation_flags(0x08000000)
-        .current_dir(&system)
-        .env_clear()
-        .env("SystemRoot", &root)
-        .env("WINDIR", &root)
-        .env("PATH", &system)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    Ok(cmd)
+    #[cfg(windows)]
+    {
+        use std::{env, os::windows::process::CommandExt};
+        let root = env::var_os("SystemRoot").ok_or("UNSUPPORTED_HOST")?;
+        let system = Path::new(&root).join("System32");
+        let mut cmd = Command::new(exe);
+        cmd.creation_flags(0x08000000)
+            .current_dir(&system)
+            .env_clear()
+            .env("SystemRoot", &root)
+            .env("WINDIR", &root)
+            .env("PATH", &system)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(cmd)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = Command::new(exe);
+        cmd.current_dir("/")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(cmd)
+    }
 }
 
 enum Update {

@@ -283,7 +283,11 @@ fn project_file_operations(root: &Path, private: &Path) {
         command(&["mapping", &renamed.0]).unwrap(),
         "new.png\tNEW.png"
     );
-    assert!(fs::canonicalize(&source).unwrap().ends_with("NEW.png"));
+    assert!(
+        fs::canonicalize(root.join("NEW.png"))
+            .unwrap()
+            .ends_with("NEW.png")
+    );
     undo(&renamed).unwrap();
     assert_eq!(
         command(&["mapping", &renamed.0]).unwrap(),
@@ -292,7 +296,7 @@ fn project_file_operations(root: &Path, private: &Path) {
     assert!(fs::canonicalize(&source).unwrap().ends_with("new.png"));
     let folder = act("move", "Art", "art");
     assert!(
-        fs::canonicalize(&target)
+        fs::canonicalize(root.join("art/icons/logo.png"))
             .unwrap()
             .ends_with("art/icons/logo.png")
     );

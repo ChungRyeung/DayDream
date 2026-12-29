@@ -35,6 +35,40 @@ use std::{
 };
 type Result<T> = std::result::Result<T, String>;
 
+#[cfg(target_os = "linux")]
+const JOB_BIN: &str = "daydream-job";
+#[cfg(target_os = "linux")]
+const PTY_BIN: &str = "daydream-pty";
+#[cfg(not(target_os = "linux"))]
+const JOB_BIN: &str = r"dist\DayDream-Job-windows-x64.exe";
+#[cfg(not(target_os = "linux"))]
+const PTY_BIN: &str = r"dist\DayDream-Pty-windows-x64.exe";
+
+#[cfg(target_os = "linux")]
+fn canonical_text(path: &Path) -> Option<&str> {
+    path.to_str()
+}
+#[cfg(not(target_os = "linux"))]
+fn canonical_text(path: &Path) -> Option<&str> {
+    path.to_str()?.strip_prefix(r"\\?\")
+}
+
+fn read_options() -> fs::OpenOptions {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    opts
+}
+
 /// Check an inline canvas with the same expansion and validation used by the
 /// host, without opening a profile or starting an agent. A stored reference
 /// must first be resolved by the host's profile-aware preview operation.
@@ -225,7 +259,9 @@ impl Core {
                     .collect::<Vec<_>>()
                     .join("\n");
                 Ok(format!(
-                    "DayDream 1.11.0 · Rust · HTTP / ConPTY\n실행 기록 {} · 활동 중 {} / 16\n{names}\n기록 확인 필요 {}\n{}",
+                    "DayDream {} · Rust · HTTP / {}\n실행 기록 {} · 활동 중 {} / 16\n{names}\n기록 확인 필요 {}\n{}",
+                    env!("CARGO_PKG_VERSION"),
+                    if cfg!(windows) { "ConPTY" } else { "Linux PTY" },
                     self.runs.len(),
                     self.active(),
                     self.missing.len(),
@@ -319,6 +355,9 @@ impl Drop for Endpoint {
 }
 
 pub fn serve(root: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    #[allow(deprecated)] // rustls ring provider is available in the Linux cross build
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let folder = dd_client::folder()?;
     let mut core = Core::open(root, &folder)?;
     let (tx, rx) = mpsc::sync_channel(16);

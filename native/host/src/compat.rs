@@ -274,11 +274,13 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("dd-compat-{}", nonce().unwrap()));
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("daydream")).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "compat::tests::isolated_owner", "--nocapture"])
             .current_dir(&root)
-            .env("LOCALAPPDATA", &root)
+            .env("LOCALAPPDATA", root.join("daydream"))
+            .env("XDG_DATA_HOME", &root)
+            .env("HOME", root.join("profile-home"))
             .env("USERPROFILE", root.join("profile-home"))
             .env("AC_HOME", root.join("private"))
             .env("DAYDREAM_COMPAT_TEST_ROOT", &root)
@@ -305,7 +307,9 @@ mod tests {
                 .starts_with("dd-compat-")
         );
         for (key, path) in [
-            ("LOCALAPPDATA", root.clone()),
+            ("LOCALAPPDATA", root.join("daydream")),
+            ("XDG_DATA_HOME", root.clone()),
+            ("HOME", home.clone()),
             ("USERPROFILE", home.clone()),
             ("AC_HOME", root.join("private")),
         ] {
@@ -316,7 +320,10 @@ mod tests {
         let repo = root.join("work");
         fs::create_dir(&repo).unwrap();
         fs::write(repo.join("file.py"), "x=1").unwrap();
-        let file = home.join(r".codex\plugins\cache\owner\bundle\1.0\skills\sample\SKILL.md");
+        let file = home.join(
+            ".codex/plugins/cache/owner/bundle/1.0/skills/sample/SKILL.md"
+                .replace('/', std::path::MAIN_SEPARATOR_STR),
+        );
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "private sample instructions").unwrap();
         let p = file.to_str().unwrap();

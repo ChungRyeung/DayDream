@@ -1,7 +1,7 @@
 //! Offline engine handoff. No user content or paths appear on stdout.
 //! V2 SQLite data and the shared ownership registry stay at their original
 //! paths, so neither Windows profile bindings nor existing checkpoints move.
-mod files;
+pub(crate) mod files;
 mod profile;
 mod reader;
 mod records;
@@ -9,12 +9,13 @@ mod snapshot;
 pub use profile::Profile;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use std::fs::File;
 
 use crate::{session::SCHEMA, sqlite::Database};
 use files::*;
 use std::{
-    env,
-    fs::{self, File},
+    env, fs,
     path::{Path, PathBuf},
 };
 type Check<T> = Result<T, &'static str>;
@@ -57,7 +58,10 @@ struct Paths {
 }
 impl Paths {
     fn locate() -> Check<Self> {
+        #[cfg(windows)]
         let local = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or(UNSAFE)?);
+        #[cfg(target_os = "linux")]
+        let local = crate::local_data()?;
         let home = env::var_os("AC_HOME")
             .filter(|x| !x.is_empty())
             .map(PathBuf::from)
@@ -66,14 +70,17 @@ impl Paths {
     }
     fn new(home: PathBuf, reg: PathBuf) -> Check<Self> {
         let clean = |path: &Path| -> Check<PathBuf> {
+            #[cfg(target_os = "linux")]
+            let target = path.to_owned();
+            #[cfg(windows)]
             let target = PathBuf::from(name(path)?.replace('/', "\\").trim_end_matches('\\'));
             validate(&target)?;
             Ok(target)
         };
         let home = clean(&home)?;
         let reg = clean(&reg)?;
-        let a = PathBuf::from(name(&home)?.to_lowercase());
-        let b = PathBuf::from(name(&reg)?.to_lowercase());
+        let a = PathBuf::from(path_key(&home)?);
+        let b = PathBuf::from(path_key(&reg)?);
         require(!a.starts_with(&b) && !b.starts_with(&a), UNSAFE)?;
         let key = hash(name(&a)?.as_bytes())?;
         let stage = home.join(".daydream-m9");
@@ -105,8 +112,8 @@ impl Paths {
         hash(
             format!(
                 "{}\n{}\n{home}\n{reg}",
-                name(&self.home)?.to_lowercase(),
-                name(&self.reg)?.to_lowercase()
+                path_key(&self.home)?,
+                path_key(&self.reg)?
             )
             .as_bytes(),
         )
@@ -204,7 +211,7 @@ fn create_db(path: &Path) -> Check<Database> {
     for key in ["-wal", "-shm", "-journal"] {
         require(!exists(Path::new(&format!("{file}{key}")))?, INCOMPLETE)?;
     }
-    File::create_new(path).map_err(|_| "M9_DATABASE_CREATE_FAILED")?;
+    new_file(path).map_err(|_| "M9_DATABASE_CREATE_FAILED")?;
     Database::open(file, 2).map_err(|_| "M9_DATABASE_OPEN_FAILED")
 }
 

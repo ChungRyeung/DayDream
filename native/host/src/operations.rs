@@ -233,7 +233,7 @@ impl Core {
         };
         report(r, &record)?;
         let cwd = folder.clone();
-        let helper = self.root.join(r"dist\DayDream-Job-windows-x64.exe");
+        let helper = self.root.join(crate::JOB_BIN);
         let timeout = r.flow().timeout_sec;
         let job = jobs::Job::spawn(move |stop| {
             let result = jobs::check(&helper, &cwd, &tool, timeout, stop)?;
@@ -339,7 +339,7 @@ impl Core {
                 };
                 report(r, &record)?;
                 let cwd = folder.clone();
-                let helper = self.root.join(r"dist\DayDream-Job-windows-x64.exe");
+                let helper = self.root.join(crate::JOB_BIN);
                 let timeout = r.flow().timeout_sec.min(60);
                 let job =
                     jobs::Job::spawn(move |stop| jobs::script(&helper, &cwd, &ext, timeout, stop));

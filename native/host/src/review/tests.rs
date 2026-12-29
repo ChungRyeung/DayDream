@@ -8,7 +8,8 @@ fn isolated_project_review() {
     fs::create_dir_all(&parent).unwrap();
     let folder = parent.join(format!("dd-host-review-{}", nonce().unwrap()));
     fs::create_dir(&folder).unwrap();
-    fs::create_dir(folder.join("appdata")).unwrap();
+    fs::create_dir(folder.join("daydream")).unwrap();
+    fs::create_dir(folder.join("profile-home")).unwrap();
     let output = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
@@ -16,7 +17,10 @@ fn isolated_project_review() {
             "--nocapture",
         ])
         .env("DD_REVIEW_TEST_ROOT", &folder)
-        .env("LOCALAPPDATA", folder.join("appdata"))
+        .env("LOCALAPPDATA", folder.join("daydream"))
+        .env("XDG_DATA_HOME", &folder)
+        .env("USERPROFILE", folder.join("profile-home"))
+        .env("HOME", folder.join("profile-home"))
         .env("AC_HOME", folder.join("local"))
         .current_dir(&folder)
         .output()
@@ -42,9 +46,19 @@ fn inside_review_profile() {
             .starts_with("dd-host-review-")
     );
     assert_eq!(
-        Some(base.join("appdata").as_os_str()),
+        Some(base.join("daydream").as_os_str()),
         env::var_os("LOCALAPPDATA").as_deref()
     );
+    assert_eq!(
+        Some(base.as_os_str()),
+        env::var_os("XDG_DATA_HOME").as_deref()
+    );
+    for key in ["USERPROFILE", "HOME"] {
+        assert_eq!(
+            Some(base.join("profile-home").as_os_str()),
+            env::var_os(key).as_deref()
+        );
+    }
     assert_eq!(
         Some(base.join("local").as_os_str()),
         env::var_os("AC_HOME").as_deref()
@@ -221,6 +235,7 @@ fn inside_review_profile() {
     let point = core.runs[&r]
         .folder()
         .join(format!("point-{checkpoint}.json"));
+    #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         let _held = fs::File::options()
@@ -235,9 +250,18 @@ fn inside_review_profile() {
         );
         assert!(point.is_file());
     }
-    let retry = stamp(&mut core);
-    assert!(act(&mut core, "cleanup", &approved).is_err());
-    act(&mut core, "cleanup", &retry).unwrap();
+    #[cfg(windows)]
+    {
+        let retry = stamp(&mut core);
+        assert!(act(&mut core, "cleanup", &approved).is_err());
+        act(&mut core, "cleanup", &retry).unwrap();
+    }
+    // POSIX allows unlinking a file while a reader holds an open descriptor.
+    #[cfg(target_os = "linux")]
+    {
+        act(&mut core, "retire", &approved).unwrap();
+        assert!(act(&mut core, "retire", &approved).is_err());
+    }
     assert!(!point.exists());
     assert_eq!(dashboard(&mut core)["rows"][0]["actions"], json!([]));
     assert!(core.runs[&r].workspace().backup_info().is_ok());

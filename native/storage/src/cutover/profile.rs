@@ -19,6 +19,13 @@ impl Profile {
         pins.extend(pin(&paths.reg)?.1);
         let first = paths.root_status()?;
         require(first.state == "active", INCOMPLETE)?;
+        // Keep the Linux flock for the profile lifetime, across SQLite opens and closes.
+        #[cfg(target_os = "linux")]
+        {
+            let instance = paths.home.join("instance.sqlite");
+            require(super::files::exists(&instance)?, INCOMPLETE)?;
+            pins.push(super::files::session(&instance).map_err(|_| "PROFILE_BUSY")?);
+        }
         let lock = Database::open(name(&paths.home.join("instance.sqlite"))?, 2)
             .map_err(|_| INCOMPLETE)?;
         lock.exec("PRAGMA trusted_schema=OFF; BEGIN EXCLUSIVE;")

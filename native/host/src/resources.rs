@@ -10,7 +10,6 @@ mod plugin;
 use std::{
     fs::{self, File},
     io::Read,
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 #[cfg(test)]
@@ -64,25 +63,33 @@ fn ordinary(attributes: u32, links: u32) -> bool {
     // Reject directories, devices, reparse points and shared file identities.
     attributes & 0x0044_1450 == 0 && links == 1
 }
+fn admissible(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.is_file() && m.file_attributes() & 0x0044_1c40 == 0
+    }
+    #[cfg(not(windows))]
+    {
+        m.is_file()
+    }
+}
 fn plain(path: &Path, limit: u64) -> Result<(File, Vec<File>)> {
-    use std::os::windows::fs::MetadataExt;
     let raw = path.to_str().ok_or(PATH)?;
     let (_, pins) = ntfs::pin_parent(raw).map_err(|_| PATH)?;
     // Ignore link and cloud placeholder attributes before opening a stream.
-    if !ordinary(
-        fs::symlink_metadata(path)
-            .map_err(|_| PATH)?
-            .file_attributes(),
-        1,
-    ) {
+    if !admissible(&fs::symlink_metadata(path).map_err(|_| PATH)?) {
         return Err(PATH.into());
     }
-    let f = File::options()
-        .read(true)
-        .share_mode(1)
-        .custom_flags(0x0020_0000)
-        .open(path)
-        .map_err(|_| PATH)?;
+    let options = crate::read_options();
+    #[cfg(windows)]
+    let options = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut flags = options;
+        flags.share_mode(1);
+        flags
+    };
+    let f = options.open(path).map_err(|_| PATH)?;
     let m = ntfs::info(&f).map_err(|_| PATH)?;
     if !ordinary(m.dwFileAttributes, m.nNumberOfLinks)
         || m.nFileSizeHigh != 0
@@ -92,11 +99,8 @@ fn plain(path: &Path, limit: u64) -> Result<(File, Vec<File>)> {
     }
     ntfs::streams(raw).map_err(|_| PATH)?;
     let canonical = fs::canonicalize(path).map_err(|_| PATH)?;
-    let actual = canonical
-        .to_str()
-        .and_then(|s| s.strip_prefix(r"\\?\"))
-        .ok_or(PATH)?;
-    if !actual.eq_ignore_ascii_case(raw) {
+    let actual = crate::canonical_text(&canonical).ok_or(PATH)?;
+    if !actual.eq_ignore_ascii_case(raw) || (cfg!(unix) && actual != raw) {
         return Err(PATH.into());
     }
     Ok((f, pins))
@@ -113,13 +117,22 @@ fn validate(base: &Path, path: &Path) -> Result<()> {
     if !path.is_absolute()
         || raw.len() > 1024
         || raw.chars().any(hidden)
-        || raw.contains(['~', '?', '*', '/', '<', '>', '"', '|'])
+        || raw.contains([
+            '~',
+            '?',
+            '*',
+            if cfg!(windows) { '/' } else { '\\' },
+            '<',
+            '>',
+            '"',
+            '|',
+        ])
         || Path::new(&lower).starts_with(&reserved)
         || dd_pty::looks_secret(raw)
     {
         return Err(PATH.into());
     }
-    for p in lower.split('\\').skip(1) {
+    for p in lower.split(std::path::MAIN_SEPARATOR).skip(1) {
         let stem = p.split('.').next().unwrap_or_default().trim();
         if p.starts_with(".env")
             || matches!(
@@ -166,7 +179,7 @@ fn validate(base: &Path, path: &Path) -> Result<()> {
 fn inspect(base: &Path, path: &Path) -> Result<Source> {
     validate(base, path)?;
     let lower = path.to_str().ok_or(PATH)?.to_lowercase();
-    let file = lower.rsplit('\\').next().ok_or(PATH)?;
+    let file = lower.rsplit(std::path::MAIN_SEPARATOR).next().ok_or(PATH)?;
     let settings = matches!(file, "settings.json" | "settings.local.json");
     let ext = file.rsplit_once('.').ok_or(PATH)?.1;
     let hook = settings

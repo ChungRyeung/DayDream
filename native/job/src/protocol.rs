@@ -45,6 +45,10 @@ fn terminated(r: &mut impl Read) -> io::Result<Vec<u16>> {
     Ok(text)
 }
 fn absolute(path: &[u16]) -> bool {
+    #[cfg(target_os = "linux")]
+    if path.starts_with(&[47]) {
+        return true;
+    }
     matches!(path, [65..=90 | 97..=122, 58, 47 | 92, ..] | [92, 92, ..])
 }
 fn valid_env(bytes: &[u16]) -> bool {

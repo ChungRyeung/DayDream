@@ -84,7 +84,7 @@ impl Run {
         root: &Path,
         values: &[&str],
     ) -> Result<Activity> {
-        let helper = root.join(r"dist\DayDream-Pty-windows-x64.exe");
+        let helper = root.join(crate::PTY_BIN);
         let node = &self.record.flow.nodes[i];
         let (provider, model) = (
             node.field("provider").to_owned(),

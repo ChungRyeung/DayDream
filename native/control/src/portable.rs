@@ -1,10 +1,11 @@
 //! No scripting host. The CLI, workbench and local HTTP owner all pin the
 //! same release payload, storage profile and service executable.
+#[cfg(windows)]
+use crate::system;
 use crate::{
     Result, VERSION,
     package::{self, NATIVE, Release, Scope},
     profile::{Profile, directory, status},
-    system,
 };
 use std::{
     env,
@@ -89,6 +90,7 @@ fn editor(
     workbench: bool,
     check: bool,
 ) -> Result<i32> {
+    #[cfg(windows)]
     if !check {
         system::board();
     }
@@ -305,13 +307,20 @@ fn tui() -> Result<i32> {
         match args.as_slice() {
             [] => {}
             ["quit" | "exit"] => return Ok(0),
-            ["help"] => println!("{HELP}"),
+            ["help"] => help(),
             [op, rest @ ..] => {
                 if let Err(error) = remote(op, rest, true) {
                     eprintln!("{error}");
                 }
             }
         }
+    }
+}
+fn help() {
+    if cfg!(target_os = "linux") {
+        println!("{}", HELP.replace("DayDream.exe", "daydream"));
+    } else {
+        println!("{HELP}")
     }
 }
 pub fn launch() -> Result<i32> {
@@ -326,7 +335,7 @@ pub fn launch() -> Result<i32> {
         return Ok(0);
     }
     if matches!(args, ["--help" | "help"]) {
-        println!("{HELP}");
+        help();
         return Ok(0);
     }
     let release = Release::load()?;

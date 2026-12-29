@@ -8,7 +8,6 @@ license-file = "../../LICENSE"
 
 [dependencies]
 serde_json = "1"
-ureq = {version="3", default-features=false, features=["native-tls","json"]}
 dd-platform-win = { path = "../platform-win" }
 dd-client = { path = "../client" }
 dd-terminal = { path = "../terminal" }
@@ -16,6 +15,16 @@ dd-observer = { path = "../observer" }
 
 [dev-dependencies]
 dd-host = { path = "../host" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dd-owner = { path = "../owner" }
+rustix = {version="1", features=["fs","process"]}
+eframe = {version="0.31.1", default-features=false, features=["default_fonts", "glow", "x11", "wayland"]}
+ureq = {version="3", default-features=false, features=["rustls-no-provider","rustls-webpki-roots","json"]}
+rustls = {version="0.23", default-features=false, features=["ring","std","tls12"]}
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ureq = {version="3", default-features=false, features=["native-tls","json"]}
 
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.3"

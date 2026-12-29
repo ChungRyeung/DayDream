@@ -269,6 +269,9 @@ fn continuity(status: &str, version: &str, exe: &Path, args: &[String]) -> Resul
 }
 fn check_claude(helper: &Path, spec: &Launch, remember: bool) -> Result<Option<String>, String> {
     const BLOCKED: &str = "CLAUDE_MANAGED_POLICY";
+    #[cfg(target_os = "linux")]
+    let base = PathBuf::from("/etc/claude-code");
+    #[cfg(windows)]
     let base = PathBuf::from(spec.env.get("PROGRAMFILES").ok_or(BLOCKED)?).join("ClaudeCode");
     for file in [
         "managed-settings.json",
@@ -279,24 +282,27 @@ fn check_claude(helper: &Path, spec: &Launch, remember: bool) -> Result<Option<S
             return Err(BLOCKED.into());
         }
     }
-    let ps = PathBuf::from(spec.env.get("SYSTEMROOT").ok_or(BLOCKED)?)
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let _pin = pin(&ps)?;
-    // Constant registry check only. No workspace data in this command.
-    const POLICY: &str = r"$ErrorActionPreference='Stop'; if ((Test-Path 'HKLM:\SOFTWARE\Policies\ClaudeCode') -or (Test-Path 'HKCU:\SOFTWARE\Policies\ClaudeCode')) {exit 1}; exit 0";
-    run(
-        helper,
-        spec,
-        &ps,
-        &[
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            POLICY,
-        ],
-    )
-    .map_err(|_| BLOCKED)?;
+    #[cfg(windows)]
+    {
+        let ps = PathBuf::from(spec.env.get("SYSTEMROOT").ok_or(BLOCKED)?)
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let _pin = pin(&ps)?;
+        // Constant registry check only. No workspace data in this command.
+        const POLICY: &str = r"$ErrorActionPreference='Stop'; if ((Test-Path 'HKLM:\SOFTWARE\Policies\ClaudeCode') -or (Test-Path 'HKCU:\SOFTWARE\Policies\ClaudeCode')) {exit 1}; exit 0";
+        run(
+            helper,
+            spec,
+            &ps,
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                POLICY,
+            ],
+        )
+        .map_err(|_| BLOCKED)?;
+    }
     let check = |args: &[&str]| run(helper, spec, &spec.exe, args);
     let version = check(&["--version"])?.0;
     if !version
@@ -375,6 +381,9 @@ pub(crate) fn authorize_scoped(
     }) {
         return Err(CONFLICT.into());
     }
+    #[cfg(target_os = "linux")]
+    let job = pty.with_file_name("daydream-job");
+    #[cfg(windows)]
     let job = pty.with_file_name(
         if pty
             .file_name()

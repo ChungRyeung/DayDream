@@ -79,30 +79,52 @@ fn linked(v: &Value) -> bool {
             .is_none_or(|p| p.as_array().is_some_and(Vec::is_empty)))
 }
 fn link() -> Result<String, String> {
-    let path =
+    #[cfg(target_os = "linux")]
+    let requested = PathBuf::from(env::var_os("HOME").ok_or(LINK)?).join(".lmstudio/bin/lms");
+    #[cfg(windows)]
+    let requested =
         PathBuf::from(env::var_os("USERPROFILE").ok_or(LINK)?).join(r".lmstudio\bin\lms.exe");
+    #[cfg(target_os = "linux")]
+    let path = requested.canonicalize().map_err(|_| LINK)?;
+    #[cfg(windows)]
+    let path = requested.clone();
     let _pin = pin(&path).map_err(|_| LINK)?;
-    let check = || dd_owner::admit(&["link".into(), path.to_str()?.to_owned()]);
+    let check = || {
+        #[cfg(target_os = "linux")]
+        if requested.canonicalize().ok()? != path {
+            return None;
+        }
+        dd_owner::admit(&["link".into(), requested.to_str()?.to_owned()])
+    };
     let identity = check().ok_or(LINK)?;
     let exe = env::current_exe().map_err(|_| LINK)?;
-    let mut job = if exe
-        .file_name()
-        .is_some_and(|v| v.eq_ignore_ascii_case("DayDream.exe"))
-    {
-        exe.parent()
-            .ok_or(LINK)?
-            .join(r"dist\DayDream-Job-windows-x64.exe")
-    } else {
-        exe.with_file_name("DayDream-Job-windows-x64.exe")
+    #[cfg(target_os = "linux")]
+    let job = exe.with_file_name("daydream-job");
+    #[cfg(windows)]
+    let job = {
+        let mut job = if exe
+            .file_name()
+            .is_some_and(|v| v.eq_ignore_ascii_case("DayDream.exe"))
+        {
+            exe.parent()
+                .ok_or(LINK)?
+                .join(r"dist\DayDream-Job-windows-x64.exe")
+        } else {
+            exe.with_file_name("DayDream-Job-windows-x64.exe")
+        };
+        if cfg!(debug_assertions) && !job.is_file() {
+            job = exe.with_file_name("daydream-job.exe")
+        }
+        job
     };
-    if cfg!(debug_assertions) && !job.is_file() {
-        job = exe.with_file_name("daydream-job.exe")
-    }
     let _helper = pin(&job).map_err(|_| LINK)?;
     let mut env = harness::environment("ollama")?;
     env.retain(|k, _| !k.starts_with("OLLAMA_"));
     let spec = Launch {
         exe: path.clone(),
+        #[cfg(target_os = "linux")]
+        dir: PathBuf::from("/"),
+        #[cfg(windows)]
         dir: PathBuf::from(env.get("SYSTEMROOT").ok_or(LINK)?).join("System32"),
         args: vec![],
         env,
@@ -135,13 +157,21 @@ fn weights(info: &Value, size: u64) -> Option<()> {
     let root = env::var_os("OLLAMA_MODELS")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
-        .or_else(|| env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(r".ollama\models")))?;
-    if !path
+        .or_else(|| {
+            #[cfg(windows)]
+            let home = env::var_os("USERPROFILE");
+            #[cfg(target_os = "linux")]
+            let home = env::var_os("HOME");
+            home.map(|p| PathBuf::from(p).join(".ollama").join("models"))
+        })?;
+    #[cfg(windows)]
+    let same = path
         .parent()?
         .as_os_str()
-        .eq_ignore_ascii_case(root.join("blobs").as_os_str())
-        || !harness::normal(path)
-    {
+        .eq_ignore_ascii_case(root.join("blobs").as_os_str());
+    #[cfg(target_os = "linux")]
+    let same = path.parent()? == root.join("blobs");
+    if !same || !harness::normal(path) {
         return None;
     }
     let meta = fs::symlink_metadata(path).ok()?;
@@ -255,13 +285,15 @@ impl Inventory {
                 "/api/tags",
             )
         } else {
-            (
-                peer.identity.lines().nth(1).ok_or(BAD)?.to_owned(),
-                Some(link()?),
-                "/api/v1/models",
-            )
+            // Linux ELF files lack the Windows product version. Use the
+            // exact, operator-pinned binary hash verified by dd-owner.
+            #[cfg(target_os = "linux")]
+            let stamp = peer.identity.lines().nth(4).filter(|h| hex(h)).ok_or(BAD)?;
+            #[cfg(windows)]
+            let stamp = peer.identity.lines().nth(1).ok_or(BAD)?;
+            (stamp.to_owned(), Some(link()?), "/api/v1/models")
         };
-        if !version(&v) {
+        if (cfg!(windows) || provider == "ollama") && !version(&v) {
             return Err("LOCAL_VERSION_UNVERIFIED".into());
         }
         let mut data = peer.json(path, None, stop)?;

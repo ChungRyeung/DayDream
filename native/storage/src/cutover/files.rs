@@ -3,15 +3,22 @@
 //! creating a WAL, checkpointing a DB, or touching its instance lock.
 use super::{Check, require};
 use dd_owner::ntfs;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    fs::OpenOptions,
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
+};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::Path,
 };
 const SIGNATURE: &str = "Agent Canvas private profile v1\n";
 const BAD: &str = "M9_PROFILE_UNSAFE";
@@ -19,6 +26,9 @@ const BAD: &str = "M9_PROFILE_UNSAFE";
 pub fn exists(path: &Path) -> Check<bool> {
     match fs::symlink_metadata(path) {
         Ok(m) => {
+            #[cfg(target_os = "linux")]
+            require(!m.is_symlink(), BAD)?;
+            #[cfg(windows)]
             require(m.file_attributes() & 0x400 == 0, BAD)?;
             Ok(true)
         }
@@ -30,6 +40,39 @@ pub fn exists(path: &Path) -> Check<bool> {
 pub fn name(path: &Path) -> Check<&str> {
     path.to_str().ok_or(BAD)
 }
+pub fn path_key(path: &Path) -> Check<String> {
+    let value = name(path)?;
+    Ok(if cfg!(windows) {
+        value.to_lowercase()
+    } else {
+        value.to_owned()
+    })
+}
+pub fn new_file(path: &Path) -> io::Result<File> {
+    let mut opts = File::options();
+    #[cfg(target_os = "linux")]
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    opts.read(true).write(true).create_new(true).open(path)
+}
+
+#[cfg(target_os = "linux")]
+pub fn validate(path: &Path) -> Check<()> {
+    let s = name(path)?;
+    require(
+        s.starts_with('/')
+            && !s.chars().any(char::is_control)
+            && s[1..]
+                .split('/')
+                .all(|p| !matches!(p, "" | ".." | ".") && !p.contains('\\')),
+        BAD,
+    )?;
+    for item in path.ancestors() {
+        exists(item)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub fn validate(path: &Path) -> Check<()> {
     let s = name(path)?;
     require(
@@ -51,6 +94,36 @@ pub fn pin(path: &Path) -> Check<(String, Vec<File>)> {
     ntfs::pin_parent(name(&path.join("anchor"))?).map_err(|_| BAD)
 }
 
+#[cfg(target_os = "linux")]
+pub fn private(path: &Path, initialize: bool) -> Check<()> {
+    validate(path)?;
+    if initialize && !exists(path)? {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .map_err(|_| BAD)?;
+    }
+    let _pins = pin(path)?;
+    let dir = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(path)
+        .map_err(|_| BAD)?;
+    let m = dir.metadata().map_err(|_| BAD)?;
+    require(
+        m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o777 == 0o700,
+        BAD,
+    )?;
+    let marker = path.join(".ac-owner");
+    if initialize && fs::read_dir(path).map_err(|_| BAD)?.next().is_none() {
+        publish(&marker, SIGNATURE)?;
+        dir.sync_all().map_err(|_| BAD)?;
+    }
+    require(read(&marker)? == SIGNATURE, BAD)
+}
+
+#[cfg(windows)]
 pub fn private(path: &Path, initialize: bool) -> Check<()> {
     // Same owner-only ACL and marker as daemon/profile.ts. Never change an
     // existing non-empty ACL. The PowerShell program is fixed, not interpolated.
@@ -125,7 +198,7 @@ pub fn check_layout(path: &Path) -> Check<()> {
         let file = entry.path();
         require(exists(&file)?, BAD)?;
         let key = name(&file)?
-            .rsplit('\\')
+            .rsplit(std::path::MAIN_SEPARATOR)
             .next()
             .ok_or(BAD)?
             .to_ascii_lowercase();
@@ -145,7 +218,39 @@ pub fn check_layout(path: &Path) -> Check<()> {
     Ok(())
 }
 
+/// Open database and marker files relative to a pinned parent directory.
+/// Never follow symlinks, block on FIFOs, or use files with hard links.
+#[cfg(target_os = "linux")]
+pub(crate) fn secure_open(path: &Path, create: bool) -> Check<File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let (_, parents) = ntfs::pin_parent(name(path)?).map_err(|_| BAD)?;
+    let access = if create {
+        OFlags::RDWR | OFlags::CREATE
+    } else {
+        OFlags::RDONLY
+    };
+    let fd = openat(
+        parents.last().ok_or(BAD)?,
+        path.file_name().ok_or(BAD)?,
+        access | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|_| BAD)?;
+    let file = File::from(fd);
+    let m = file.metadata().map_err(|_| BAD)?;
+    require(
+        m.is_file() && m.nlink() == 1 && m.uid() == rustix::process::geteuid().as_raw(),
+        BAD,
+    )?;
+    Ok(file)
+}
+
 pub fn hold(path: &Path) -> Check<File> {
+    #[cfg(target_os = "linux")]
+    let f = secure_open(path, false)?;
+    #[cfg(target_os = "linux")]
+    f.try_lock_shared().map_err(|_| "M9_PROFILE_BUSY")?;
+    #[cfg(windows)]
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(0x0020_0000)
@@ -197,7 +302,7 @@ pub fn fingerprint(mut file: &File) -> Check<String> {
 }
 
 pub fn publish(path: &Path, body: &str) -> Check<()> {
-    let mut f = File::create_new(path).map_err(|e| match e.kind() {
+    let mut f = new_file(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => "M9_STAGE_EXISTS",
         std::io::ErrorKind::PermissionDenied => "M9_STAGE_ACCESS_DENIED",
         _ => "M9_SAVE_FAILED",
@@ -208,6 +313,11 @@ pub fn publish(path: &Path, body: &str) -> Check<()> {
 }
 
 pub fn session(path: &Path) -> Check<File> {
+    #[cfg(target_os = "linux")]
+    let file = secure_open(path, true)?;
+    #[cfg(target_os = "linux")]
+    file.try_lock().map_err(|_| "M9_PROFILE_BUSY")?;
+    #[cfg(windows)]
     let file = OpenOptions::new()
         .read(true)
         .write(true)

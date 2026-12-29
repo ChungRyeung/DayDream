@@ -15,8 +15,14 @@ native-service = ["dep:dd-client", "dep:dd-host"]
 name = "daydream"
 path = "src/main.rs"
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 dd-owner = { path = "../owner" }
 dd-client = { path = "../client", optional = true }
 dd-host = { path = "../host", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2 = "0.10"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }

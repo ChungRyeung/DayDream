@@ -31,7 +31,11 @@ fn release(data: &Value) -> Option<String> {
     }
     let tag = data["tag_name"].as_str()?.strip_prefix('v')?;
     let newer = version(tag)? > version(RELEASE)?;
-    let zip = format!("DayDream-{tag}-native-windows-x64.zip");
+    let zip = if cfg!(target_os = "linux") {
+        format!("DayDream-{tag}-linux-preview-x86_64.tar.gz")
+    } else {
+        format!("DayDream-{tag}-native-windows-x64.zip")
+    };
     let found = |file: &str| {
         data["assets"].as_array().is_some_and(|items| {
             items.iter().any(|v| {
@@ -43,7 +47,12 @@ fn release(data: &Value) -> Option<String> {
     let artifacts = if found(&zip) && found(&format!("{zip}.sha256")) {
         format!("{zip}\n{zip}.sha256")
     } else {
-        "Windows ZIP + SHA-256  —".into()
+        if cfg!(target_os = "linux") {
+            "Linux tar.gz + SHA-256  —"
+        } else {
+            "Windows ZIP + SHA-256  —"
+        }
+        .into()
     };
     let note = match (crate::prefs::english(), newer) {
         (true, true) => "New release available",
@@ -55,8 +64,16 @@ fn release(data: &Value) -> Option<String> {
 }
 fn check_now() -> Option<String> {
     let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
+        .provider(if cfg!(target_os = "linux") {
+            TlsProvider::Rustls
+        } else {
+            TlsProvider::NativeTls
+        })
+        .root_certs(if cfg!(target_os = "linux") {
+            RootCerts::WebPki
+        } else {
+            RootCerts::PlatformVerifier
+        })
         .build();
     let config = Agent::config_builder()
         .https_only(true)
@@ -110,6 +127,12 @@ impl Releases {
             } else {
                 "로컬 전용 작업에서는 외부 조회를 사용할 수 없습니다."
             }
+        } else if cfg!(target_os = "linux") {
+            if en {
+                "Check GitHub on request. Use only the Linux x86_64 tar.gz if listed and verify SHA-256."
+            } else {
+                "요청 시 공개 릴리스를 조회합니다. Linux x86_64 tar.gz가 있는 경우에만 SHA-256을 확인한 뒤 사용하세요."
+            }
         } else if en {
             "Check GitHub only on request. Results cached for 10 min. Install the verified ZIP in a new folder. Keep the previous version."
         } else {
@@ -122,7 +145,14 @@ impl Releases {
         };
         let mut p = Page::new(
             "버전 정보",
-            format!("DayDream v{RELEASE}  ·  Windows x64  ·  Rust\n\n{intro}\n\n{latest}"),
+            format!(
+                "DayDream v{RELEASE}  ·  {}  ·  Rust\n\n{intro}\n\n{latest}",
+                if cfg!(target_os = "linux") {
+                    "Linux x86_64"
+                } else {
+                    "Windows x64"
+                }
+            ),
         );
         if !local {
             p.confirm("업데이트 확인","updates.check",if en{"Check the public GitHub release now? GitHub receives standard network information. No files or credentials are sent."}else{"GitHub에서 정식 버전을 조회할까요? IP 등 통신 정보가 전송됩니다. 작업 파일과 인증 정보는 보내지 않습니다."});

@@ -6,6 +6,7 @@ use std::{
     ptr::{null, null_mut},
     slice, str,
 };
+#[cfg(windows)]
 use windows::{
     Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     core::{PCSTR, w},
@@ -20,6 +21,36 @@ macro_rules! api {
     ($($name:ident($($p:ty),*) -> $ret:ty),+ $(,)?)=>{
         struct Api { $( $name:unsafe extern "C" fn($($p),*) -> $ret ),+ }
         impl Api {
+
+            #[cfg(target_os="linux")]
+            fn load()->Result<Self>{
+                // SAFETY: the SQLite ABI below is shared by both OS bindings.
+                // Only fixed absolute paths are tried. Keep one reference alive
+                // for the process so every loaded function pointer stays valid.
+                static API: std::sync::OnceLock<Result<Api>>=std::sync::OnceLock::new();
+                let api=API.get_or_init(|| unsafe {
+                    let paths = [
+                        c"/usr/lib/x86_64-linux-gnu/libsqlite3.so.0",
+                        c"/usr/lib/aarch64-linux-gnu/libsqlite3.so.0",
+                        c"/usr/lib64/libsqlite3.so.0",
+                        c"/usr/lib/libsqlite3.so.0",
+                        c"/lib64/libsqlite3.so.0",
+                        c"/lib/libsqlite3.so.0",
+                    ];
+                    let lib=paths.iter().map(|path|libc::dlopen(path.as_ptr(),libc::RTLD_LOCAL|libc::RTLD_NOW))
+                        .find(|h|!h.is_null()).ok_or(14)?;
+                    Ok(Self{$(
+                        $name: {
+                            let symbol=concat!("sqlite3_",stringify!($name),"\0");
+                            let p=libc::dlsym(lib,symbol.as_ptr().cast());
+                            if p.is_null(){return Err(14)}
+                            std::mem::transmute::<Ptr, unsafe extern "C" fn($($p),*)->$ret>(p)
+                        }
+                    ),+})
+                }).as_ref().map_err(|&e| e)?;
+                Ok(Self{$($name:api.$name),+})
+            }
+            #[cfg(windows)]
             fn load()->Result<Self>{
                 // SAFETY: system DLL path only. This one-shot host keeps the DLL
                 // loaded until exit. Signatures below match the SQLite C API.

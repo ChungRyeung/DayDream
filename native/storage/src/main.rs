@@ -1,6 +1,6 @@
 //! Private SQLite storage host for isolated M7 profiles.
 #![forbid(unsafe_code)]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if !args.is_empty() {
@@ -13,7 +13,7 @@ fn main() {
         std::process::exit(41)
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
     std::process::exit(41)
 }

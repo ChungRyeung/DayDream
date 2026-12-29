@@ -4,6 +4,14 @@
 use super::*;
 use std::collections::BTreeMap;
 
+pub(super) fn path_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_owned()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Inventory {
     pub(super) rows: BTreeMap<String, String>,
@@ -67,12 +75,9 @@ impl Inventory {
         };
         // Inspect directory metadata only. Offline placeholders, links and
         // oversized candidates should never be opened for discovery.
-        use std::os::windows::fs::MetadataExt;
-        if fs::symlink_metadata(&path).is_ok_and(|m| {
-            m.is_file() && (m.file_attributes() & 0x0044_1c40) == 0 && m.len() <= LIMIT
-        }) {
+        if fs::symlink_metadata(&path).is_ok_and(|m| super::admissible(&m) && m.len() <= LIMIT) {
             self.rows
-                .entry(p.to_lowercase())
+                .entry(path_key(p))
                 .or_insert_with(|| format!("{kind}\t{label}\t{key}\t{p}"));
         }
     }
@@ -137,7 +142,7 @@ impl Inventory {
                 "hook",
                 &format!("{scope} · agents"),
                 "agents-hooks",
-                root.join(r".agents\hooks.json"),
+                root.join(".agents").join("hooks.json"),
             );
             for tool in ["agents", "codex", "claude", "gemini"] {
                 let label = format!("{scope} · {tool}");
@@ -223,7 +228,9 @@ pub(super) fn list(project: Option<&str>, bundles_only: bool) -> Result<String> 
         let _pin = ntfs::pin_parent(path.join("list").to_str().ok_or(PATH)?).map_err(|_| PATH)?;
         found.scan(path, true);
     }
-    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+    if let Some(home) =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+    {
         if !home.is_absolute() {
             return Err(PATH.into());
         }
@@ -244,15 +251,15 @@ mod tests {
     fn candidates_are_not_registered_or_loaded() {
         let base = std::env::temp_dir().join(crate::nonce().unwrap());
         let files = [
-            r".codex\plugins\cache\owner\plug\1.2.3\skills\unit\SKILL.md",
-            r".agents\skills\fix\SKILL.md",
-            r".claude\hooks.json",
+            ".codex/plugins/cache/owner/plug/1.2.3/skills/unit/SKILL.md",
+            ".agents/skills/fix/SKILL.md",
+            ".claude/hooks.json",
             r"CLAUDE.md",
-            r".codex\plugins\cache\owner\plug\1.2.3\scripts\SKILL.md",
-            r".codex\auth.json",
+            ".codex/plugins/cache/owner/plug/1.2.3/scripts/SKILL.md",
+            ".codex/auth.json",
         ];
         for file in files {
-            let p = base.join(file);
+            let p = base.join(file.replace('/', std::path::MAIN_SEPARATOR_STR));
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, b"never include contents").unwrap();
         }
@@ -260,11 +267,9 @@ mod tests {
         i.scan(&base, true);
         i.plugins(&base);
         assert_eq!(i.rows.len(), 4);
-        assert!(
-            i.rows
-                .values()
-                .any(|line| line.contains("plug\\1.2.3") && line.contains("\tunit\t"))
-        );
+        assert!(i.rows.values().any(
+            |line| line.replace('\\', "/").contains("plug/1.2.3") && line.contains("\tunit\t")
+        ));
         assert!(
             !i.rows
                 .values()
@@ -278,11 +283,15 @@ mod tests {
         let base = std::env::temp_dir().join(crate::nonce().unwrap());
         let catalog = base.join("catalog");
         fs::create_dir_all(&catalog).unwrap();
-        let plugin = base.join(r".claude\plugins\cache\lab\utils\2.0");
+        let plugin = base.join(
+            ".claude/plugins/cache/lab/utils/2.0".replace('/', std::path::MAIN_SEPARATOR_STR),
+        );
         let mut inventory = Inventory::default();
-        let script = plugin.join(r"hooks\review.py");
-        let settings = base.join(r".claude\settings.json");
-        let context = plugin.join(r"commands\explain.md");
+        let script = plugin.join("hooks/review.py".replace('/', std::path::MAIN_SEPARATOR_STR));
+        let settings =
+            base.join(".claude/settings.json".replace('/', std::path::MAIN_SEPARATOR_STR));
+        let context =
+            plugin.join("commands/explain.md".replace('/', std::path::MAIN_SEPARATOR_STR));
         for (path, text) in [
             (script.clone(), "raise RuntimeError('do not run')"),
             (
@@ -290,13 +299,33 @@ mod tests {
                 r#"{"unrelated":"private-field","hooks":{"onStart":[]}}"#,
             ),
             (context.clone(), "Explain this selection"),
-            (plugin.join(r"agents\qa.md"), "Review this selection"),
-            (plugin.join(r"hooks\hooks.json"), r#"{"hooks":{}}"#),
-            (plugin.join(r"scripts\side-effect.py"), "do not load"),
-            (plugin.join(r"hooks\bad.exe"), "unsupported"),
-            (base.join(r".gemini\extensions\demo\GEMINI.md"), "rules"),
             (
-                base.join(r".daydream\plugins\demo\hooks\check.ps1"),
+                plugin.join("agents/qa.md".replace('/', std::path::MAIN_SEPARATOR_STR)),
+                "Review this selection",
+            ),
+            (
+                plugin.join("hooks/hooks.json".replace('/', std::path::MAIN_SEPARATOR_STR)),
+                r#"{"hooks":{}}"#,
+            ),
+            (
+                plugin.join("scripts/side-effect.py".replace('/', std::path::MAIN_SEPARATOR_STR)),
+                "do not load",
+            ),
+            (
+                plugin.join("hooks/bad.exe".replace('/', std::path::MAIN_SEPARATOR_STR)),
+                "unsupported",
+            ),
+            (
+                base.join(
+                    ".gemini/extensions/demo/GEMINI.md".replace('/', std::path::MAIN_SEPARATOR_STR),
+                ),
+                "rules",
+            ),
+            (
+                base.join(
+                    ".daydream/plugins/demo/hooks/check.ps1"
+                        .replace('/', std::path::MAIN_SEPARATOR_STR),
+                ),
                 "throw 'do not run'",
             ),
         ] {

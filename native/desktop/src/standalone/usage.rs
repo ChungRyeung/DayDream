@@ -209,7 +209,7 @@ impl Runner {
         self.view(Tab::Reports);
         self.report = "usage".into();
         self.data = if candidate.tab == "resources" {
-            "PC 자원 · 2초마다 갱신\nWindows가 제공하는 현재 CPU, 메모리, GPU와 참여 터미널 지표를 표시합니다.\n앱은 이 창과 로컬 서비스 프로세스만 합산합니다.\nCLI는 실행에 연결된 터미널 프로세스만 포함합니다.\n사용량 필터는 PC 전체 수치에 적용되지 않습니다.\n값을 확인할 수 없으면 —로 표시합니다.".into()
+            "PC 자원 · 2초마다 갱신\n운영체제가 제공하는 현재 CPU, 메모리, GPU와 참여 터미널 지표를 표시합니다.\n앱은 이 창과 로컬 서비스 프로세스만 합산합니다.\nCLI는 실행에 연결된 터미널 프로세스만 포함합니다.\n사용량 필터는 PC 전체 수치에 적용되지 않습니다.\n값을 확인할 수 없으면 —로 표시합니다.".into()
         } else {
             body.into()
         };

@@ -15,7 +15,10 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
         }
     }
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "")
@@ -27,7 +30,11 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
             "-c",
             "core.fsmonitor=false",
             "-c",
-            "core.hooksPath=NUL",
+            if cfg!(windows) {
+                "core.hooksPath=NUL"
+            } else {
+                "core.hooksPath=/dev/null"
+            },
             "-c",
             "protocol.allow=never",
         ])
@@ -96,7 +103,7 @@ pub(super) fn guard_file_target(root: &Path, fields: &[&str]) -> Result<()> {
     {
         return Err("UNSAFE_PATH".into());
     }
-    if (*kind == "move" && from.eq_ignore_ascii_case(&to))
+    if (cfg!(windows) && *kind == "move" && from.eq_ignore_ascii_case(&to))
         || (*kind == "binary" && root.join(&to).try_exists().map_err(|_| "GIT_ROOT")?)
     {
         return Ok(());
@@ -107,13 +114,18 @@ pub(super) fn guard_file_target(root: &Path, fields: &[&str]) -> Result<()> {
     else {
         return Ok(());
     };
-    let relative = root
-        .strip_prefix(repo)
-        .map_err(|_| "GIT_ROOT")?
-        .join(to.to_lowercase());
+    let key = |path: &str| {
+        if cfg!(windows) {
+            path.to_lowercase()
+        } else {
+            path.to_owned()
+        }
+    };
+    let relative = root.strip_prefix(repo).map_err(|_| "GIT_ROOT")?.join(&to);
+    let relative = PathBuf::from(key(relative.to_str().ok_or("GIT_UTF8")?));
     let guard = |raw: &[u8]| -> Result<()> {
         for row in utf(raw)?.split('\0').filter(|s| !s.is_empty()) {
-            let path = PathBuf::from(row.to_lowercase());
+            let path = PathBuf::from(key(row));
             if path.starts_with(&relative) || relative.starts_with(path) {
                 return Err(
                     "대상 경로가 Git에 이미 등록되어 있습니다. 새 경로를 지정하세요.".into(),

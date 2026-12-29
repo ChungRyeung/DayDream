@@ -24,11 +24,12 @@ use std::sync::{
 
 pub(crate) use ui::NAV;
 pub(crate) fn native_core() -> bool {
-    std::env::var("DD_NATIVE_CORE").as_deref() == Ok("1")
+    cfg!(target_os = "linux") || std::env::var("DD_NATIVE_CORE").as_deref() == Ok("1")
 }
 type Result<T> = std::result::Result<T, &'static str>;
 pub(crate) static DIRTY: AtomicBool = AtomicBool::new(false);
 pub(crate) static HANDOFF: OnceLock<(String, String)> = OnceLock::new();
+#[cfg(windows)]
 pub(crate) fn active() -> bool {
     std::env::args_os()
         .nth(1)
@@ -453,7 +454,11 @@ impl State {
                 next.name = field(0)?.trim().into();
                 let id = catalog::save(&catalog::folder()?, &self.project, &next)?;
                 self.change(next)?;
-                self.notice = format!("저장 완료 · %LOCALAPPDATA%\\DayDream-Drafts\\{id}.json");
+                self.notice = if cfg!(target_os = "linux") {
+                    format!("저장 완료 · daydream/DayDream-Drafts/{id}.json")
+                } else {
+                    format!("저장 완료 · %LOCALAPPDATA%\\DayDream-Drafts\\{id}.json")
+                };
                 self.saved = id;
                 self.dirty = false;
                 Screen::Home

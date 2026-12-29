@@ -1,14 +1,14 @@
-//! Dedicated one-session ConPTY host.
+//! Dedicated one-session terminal host.
 #![forbid(unsafe_code)]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod host;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() -> std::process::ExitCode {
     host::run().into()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() -> std::process::ExitCode {
     41.into()
 }

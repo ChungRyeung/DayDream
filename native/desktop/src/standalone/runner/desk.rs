@@ -387,7 +387,7 @@ impl Runner {
       }
       "groups" if !self.choices.is_empty()=>{
          q.choice("후보","",&self.choices);q.choice("검사기","cargo",&["cargo","python","pytest","node","vitest"].map(|k|(k.into(),k.into())));
-         q.btn("변경 비교","rt.desk_candidate");q.confirm("후보 검사","rt.desk_group_check","선택 후보의 스크립트를 내 Windows 계정으로 실행할까요?");
+         q.btn("변경 비교","rt.desk_candidate");q.confirm("후보 검사","rt.desk_group_check","선택 후보의 스크립트를 현재 사용자 계정으로 실행할까요?");
       }
       "candidate"=>{q.confirm("후보 선택","rt.desk_choose","검사를 통과한 이 후보의 변경을 작업 사본으로 옮길까요? 최종 검사와 승인이 필요합니다.");q.btn("후보 목록","rt.desk_candidates");}
       "log"=>{q.btn("실행 그래프","rt.desk_graph");q.btn("실행 이력","rt.desk_events");if self.data.trim_start().starts_with('{'){q.btn("복사 편집","rt.desk_write");}}
@@ -411,7 +411,7 @@ impl Runner {
       "git" if !self.choices.is_empty()=>{q.choice("비교 원본","",&self.choices);q.choice("파일","",&self.desk.files);q.btn("비교","rt.desk_compare");}
       "compare" if self.data!="identical"=>q.confirm("초안으로 가져오기","rt.desk_take","작업 사본의 이 파일을 비교한 커밋의 내용으로 바꿀까요?"),
       "hook" if !self.choices.is_empty()=>{q.choice("훅","",&self.choices);q.btn("스크립트 확인","rt.desk_script");}
-      "script"=>q.confirm("한 번 실행","rt.desk_run","내 Windows 계정 권한으로 실행됩니다. 작업 폴더 밖과 네트워크에도 접근할 수 있습니다. 이 스크립트를 신뢰하고 실행할까요?"),
+      "script"=>q.confirm("한 번 실행","rt.desk_run","현재 사용자 계정 권한으로 실행됩니다. 작업 폴더 밖과 네트워크에도 접근할 수 있습니다. 이 스크립트를 신뢰하고 실행할까요?"),
       "jobs"=>{
         if self.data.lines().any(|s|s.starts_with("post  running")||s.starts_with("hook  running")){q.btn("중지","rt.desk_stop");}
         else if self.snap.state=="applied"{q.choice("다시 검사","cargo",&["cargo","python","pytest","node","vitest"].map(|s|(s.into(),s.into())));q.confirm("검사 실행","rt.desk_post","적용된 파일의 사본에서 내 PC 권한으로 검사기를 실행할까요?");}

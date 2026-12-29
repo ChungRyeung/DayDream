@@ -377,10 +377,15 @@ impl State {
                 q
             }
             Screen::Save => {
+                let drafts = if cfg!(target_os = "linux") {
+                    "XDG 사용자 데이터 폴더의 daydream/DayDream-Drafts"
+                } else {
+                    r"%LOCALAPPDATA%\DayDream-Drafts"
+                };
                 let mut q = Page::new(
                     "새 버전으로 저장",
                     format!(
-                        "{ready}\n{files}\n\n%LOCALAPPDATA%\\DayDream-Drafts에 경로·요청 및 역할 지시를 담은 JSON과 편집 기록을 저장합니다. 비밀번호나 키를 입력하지 마세요. 프로젝트 원본은 변경하지 않습니다."
+                        "{ready}\n{files}\n\n{drafts}에 경로·요청 및 역할 지시를 담은 JSON과 편집 기록을 저장합니다. 비밀번호나 키를 입력하지 마세요. 프로젝트 원본은 변경하지 않습니다."
                     ),
                 );
                 q.entry("워크플로우 이름", 'e', &draft.name);

@@ -5,18 +5,42 @@
 <h1 align="center">DayDream</h1>
 
 <p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="CHANGELOG.md">Release notes</a></p>
-<p align="center">A Windows workspace for coding with multiple AI agents, from the first plan to the final review.</p>
+<p align="center">A workspace for coding with multiple AI agents, from the first plan to the final review.</p>
 
-[Getting started](#getting-started) · [Portable build guide](migration/native/portable.md#english) · [Previous web and transitional builds](docs/legacy.en.md)
+[Linux installation and usage](#linux-installation-and-usage) · [Windows setup](#getting-started) · [Portable build guide](migration/native/portable.md#english) · [Previous web and transitional builds](docs/legacy.en.md)
 
 ## Choose an edition
 
-| Windows x64 | Download | Start |
+| Platform and edition | Download | Start |
 |---|---|---|
-| **Native v1.11.0** · [main](https://github.com/ChungRyeung/DayDream/tree/main) | [Windows ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip.sha256) | Extract the entire ZIP and run `DayDream.exe`. |
-| **Web v1.0.0** · [web](https://github.com/ChungRyeung/DayDream/tree/web) | [Original web ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip.sha256) | Follow the [Node.js and pnpm setup](https://github.com/ChungRyeung/DayDream/blob/web/README.en.md#installation), then run `daydream.cmd ui`. |
+| **Windows x64 Native v1.11.0** · [main](https://github.com/ChungRyeung/DayDream/tree/main) | [Windows ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip.sha256) | Extract the entire ZIP and run `DayDream.exe`. |
+| **Linux x86-64 Preview v1.11.0** | [Linux tar.gz](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256) | [Verify and extract](#linux-installation-and-usage), then run `./daydream`. |
+| **Windows Web v1.0.0** · [web](https://github.com/ChungRyeung/DayDream/tree/web) | [Original web ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip.sha256) | Follow the [Node.js and pnpm setup](https://github.com/ChungRyeung/DayDream/blob/web/README.en.md#installation), then run `daydream.cmd ui`. |
 
 The web edition runs a local server on your PC and opens in a browser. Keep separate installation folders. Stop the service using the same profile before switching. The [web branch](https://github.com/ChungRyeung/DayDream/tree/web) tracks the browser edition. The original web ZIP can also show native releases when you check for updates.
+
+## Linux installation and usage
+
+The **GNU/Linux x86-64 preview** connects an egui canvas and Linux PTYs to the same Rust engine as the Windows edition. DayDream runs without Node.js or a Rust toolchain. We recommend glibc 2.31 or newer. You need system SQLite 3 with JSON support, `/proc` and devpts. The desktop uses Wayland or X11 with OpenGL. ARM64 and musl builds are unavailable.
+
+Save the [Linux archive](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz) and [checksum](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256) **in the same directory**. From that directory, run these commands as a regular user. They check both the archive and the extracted files before launching DayDream. Extract to a fresh location and keep the files together. This build is unsigned.
+
+```sh
+sha256sum -c DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256 &&
+  tar -xzf DayDream-1.11.0-linux-preview-x86_64.tar.gz &&
+  cd DayDream-1.11.0-linux-preview-x86_64 &&
+  sha256sum -c SHA256SUMS &&
+  ./daydream doctor &&
+  ./daydream
+```
+
+- **First project** — Live Linux testing is pending. Start with a disposable copy of your project. From the extracted directory, run `./daydream --project "$HOME/projects/example"` with your actual project path. Choose **New**, select source and test files, then assign a model to each role.
+- **Run and intervene** — Use Codex or Claude Code signed in on Linux, or a local Ollama server running under your user account. Select **Review run** and open **Live studio** to follow nodes and terminals together. Press F9 for the team tree and Esc to release direct keyboard input. Review the diff and test results before approval. After applying changes, you can select **Undo** in the same run.
+- **Terminal and storage** — Run `./daydream tui` for the terminal interface, `./daydream list` to list runs and `./daydream down` to stop the service after work finishes. Data lives in `~/.local/share/daydream` or `$XDG_DATA_HOME/daydream` if configured. Keep your Linux profile separate from the Windows and web editions.
+
+[Linux quick start](migration/linux/README.md#english-quick-start) · [Build guide](migration/linux/README.md#building-from-the-repository) · [Linux source (main)](https://github.com/ChungRyeung/DayDream/tree/main)
+
+The Linux port was added after the original v1.11.0 tag. For a source build, use the Linux source linked above. GitHub's automatic source archives for that tag contain the earlier Windows snapshot.
 
 ## Windows x64 · v1.11.0
 

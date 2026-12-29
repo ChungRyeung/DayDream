@@ -1,12 +1,23 @@
-//! Windows x64 release entry point. The offline board has no script host.
+//! Native Windows and Linux release entry point. The offline board has no script host.
 #![deny(unsafe_code)]
 #[cfg(all(windows, not(feature = "native-service")))]
 mod bootstrap;
 #[cfg(windows)]
 mod package;
-#[cfg(all(windows, feature = "native-service"))]
+#[cfg(all(target_os = "linux", feature = "native-service"))]
+#[path = "linux.rs"]
+#[allow(unsafe_code)]
+mod package;
+#[cfg(all(target_os = "linux", feature = "native-service"))]
+mod system {
+    // Existing profiles require explicit "migrate" subcommands on Linux.
+    pub fn consent() -> bool {
+        false
+    }
+}
+#[cfg(all(any(windows, target_os = "linux"), feature = "native-service"))]
 mod portable;
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", feature = "native-service")))]
 mod profile;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -33,8 +44,23 @@ fn main() {
     };
     std::process::exit(code)
 }
-#[cfg(not(windows))]
+#[cfg(all(target_os = "linux", feature = "native-service"))]
 fn main() {
-    eprintln!("DayDream {VERSION} requires Windows x64");
+    let status = package::init()
+        .and_then(|_| portable::launch())
+        .unwrap_or_else(|err| {
+            eprintln!("DayDream {VERSION} · {err}");
+            6
+        });
+    std::process::exit(status)
+}
+#[cfg(all(target_os = "linux", not(feature = "native-service")))]
+fn main() {
+    eprintln!("Build the Linux launcher with --features native-service");
+    std::process::exit(2)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() {
+    eprintln!("DayDream {VERSION} requires Windows x64 or Linux x86-64");
     std::process::exit(2)
 }

@@ -7,8 +7,8 @@ const MANIFEST: &str = "INVALID_PLUGIN_MANIFEST";
 pub(super) const MANIFESTS: [&str; 5] = [
     "daydream-plugin.json",
     "plugin.json",
-    r".claude-plugin\plugin.json",
-    r".codex-plugin\plugin.json",
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
     "gemini-extension.json",
 ];
 #[derive(Serialize, Deserialize)]
@@ -69,7 +69,7 @@ impl Pin {
         let (pin, found) = members(base, manifest)?;
         let row = found
             .rows
-            .get(&path.to_str().ok_or(PATH)?.to_lowercase())
+            .get(&discover::path_key(path.to_str().ok_or(PATH)?))
             .ok_or(CHANGED)?;
         let mut fields = row.split('\t');
         if pin.digest != digest || fields.next() != Some(k) || fields.nth(2) != path.to_str() {

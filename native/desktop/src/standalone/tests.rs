@@ -306,6 +306,8 @@ fn local_project_open_and_preview_limit_file_access() {
     }
     assert!(Project::open("relative").is_err());
     assert!(Project::open("C:\\").is_err());
+    #[cfg(target_os = "linux")]
+    assert!(Project::open("/").is_err());
     assert!(Project::open("\\\\server\\folder").is_err());
 }
 #[test]
@@ -397,7 +399,12 @@ fn schema_one_export() {
     draft.files.push("app.mjs".into());
     draft.tests.push("app.test.mjs".into());
     draft.nodes[0].task = "Fix quoted \"x\" and preserve \\ separators.\n추가".into();
-    let json = draft.json("C:\\projects\\sample").unwrap();
+    let dir = if cfg!(windows) {
+        r"C:\projects\sample"
+    } else {
+        "/projects/sample"
+    };
+    let json = draft.json(dir).unwrap();
     assert!(json.contains("d7.approval"));
     assert!(json.contains(r#"\"x\""#));
     assert_eq!(json.matches(r#""from""#).count(), 16);

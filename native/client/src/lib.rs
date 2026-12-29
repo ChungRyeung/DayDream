@@ -17,27 +17,56 @@ pub fn home() -> Result<PathBuf> {
     let dir = env::var_os("AC_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .or_else(|| env::var_os("LOCALAPPDATA").map(|s| PathBuf::from(s).join("ac")))
+        .or_else(|| {
+            #[cfg(target_os = "linux")]
+            {
+                data_dir().map(|p| p.join("ac"))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                env::var_os("LOCALAPPDATA").map(|s| PathBuf::from(s).join("ac"))
+            }
+        })
         .ok_or(OFF)?;
     if !dir.is_absolute() {
         return Err(OFF.into());
     }
     Ok(dir)
 }
+#[cfg(target_os = "linux")]
+pub fn data_dir() -> Option<PathBuf> {
+    env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".local/share"))
+        })
+        .map(|p| p.join("daydream"))
+}
 pub fn folder() -> Result<PathBuf> {
     Ok(home()?.join(".native-v1"))
 }
 fn exe() -> Result<PathBuf> {
     let p = env::current_exe().map_err(|_| OFF)?;
-    if p.file_name()
-        .is_some_and(|s| s.eq_ignore_ascii_case("DayDream.exe"))
+    #[cfg(target_os = "linux")]
     {
-        return Ok(p);
+        Ok(p.with_file_name("daydream"))
     }
-    Ok(p.parent()
-        .and_then(|p| p.parent())
-        .ok_or(OFF)?
-        .join("DayDream.exe"))
+    #[cfg(not(target_os = "linux"))]
+    {
+        if p.file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("DayDream.exe"))
+        {
+            return Ok(p);
+        }
+        Ok(p.parent()
+            .and_then(|p| p.parent())
+            .ok_or(OFF)?
+            .join("DayDream.exe"))
+    }
 }
 fn connect() -> Result<(TcpStream, String, u16)> {
     let p = folder()?.join("endpoint");
@@ -60,7 +89,7 @@ fn connect() -> Result<(TcpStream, String, u16)> {
         Duration::from_millis(500),
     )
     .map_err(|_| OFF)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let peer = exe()?;
         let local = s.local_addr().map_err(|_| OFF)?.port();
@@ -106,7 +135,12 @@ pub fn request(op: &str, args: &[&str], allow_start: bool) -> Result<String> {
                     || (child.try_wait().map_err(|_| OFF)?.is_some()
                         && start.elapsed() > Duration::from_secs(2))
                 {
-                    return Err("NATIVE_START_FAILED · DayDream.exe serve".into());
+                    return Err(if cfg!(target_os = "linux") {
+                        "NATIVE_START_FAILED · daydream serve"
+                    } else {
+                        "NATIVE_START_FAILED · DayDream.exe serve"
+                    }
+                    .into());
                 }
             }
         }

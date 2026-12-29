@@ -145,12 +145,12 @@ fn export(base: &Path, r: &Run, target: &str) -> Result<String> {
     let parent = dir.parent().ok_or("INVALID_EXPORT_PATH")?;
     if !dir.is_absolute()
         || target.starts_with('\\')
-        || target.starts_with('/')
-        || target.contains('/')
+        || (cfg!(windows) && target.contains('/'))
+        || (cfg!(unix) && target.contains(['\\', ':']))
         || dir
             .components()
             .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
-        || target.get(2..).is_none_or(|s| s.contains(':'))
+        || (cfg!(windows) && target.get(2..).is_none_or(|s| s.contains(':')))
         || !parent.is_dir()
         || dir.try_exists().map_err(|_| "INVALID_EXPORT_PATH")?
     {
@@ -159,10 +159,7 @@ fn export(base: &Path, r: &Run, target: &str) -> Result<String> {
     let normalized = |s: &Path| PathBuf::from(s.to_string_lossy().to_lowercase());
     let _lock = dd_owner::ntfs::pin_parent(target).map_err(|_| "INVALID_EXPORT_PATH")?;
     let approved = fs::canonicalize(parent).map_err(|_| "INVALID_EXPORT_PATH")?;
-    let resolved = approved
-        .to_str()
-        .and_then(|s| s.strip_prefix(r"\\?\"))
-        .ok_or("INVALID_EXPORT_PATH")?;
+    let resolved = crate::canonical_text(&approved).ok_or("INVALID_EXPORT_PATH")?;
     if !resolved.eq_ignore_ascii_case(parent.to_str().ok_or(NO)?)
         || [base, r.workspace().root()]
             .iter()
@@ -312,7 +309,9 @@ impl Core {
                 normalized.starts_with(&key) || key.starts_with(&normalized)
             };
             if dd_pty::looks_secret(&canonical)
-                || canonical[3..].split('\\').any(|s| s.starts_with('.'))
+                || canonical
+                    .split(std::path::MAIN_SEPARATOR)
+                    .any(|s| s.starts_with('.'))
                 || [
                     "SystemRoot",
                     "ProgramFiles",
@@ -326,7 +325,7 @@ impl Core {
                 .filter_map(std::env::var_os)
                 .filter(|s| !s.is_empty())
                 .any(|path| overlaps(Path::new(&path)))
-                || std::env::var("USERPROFILE")
+                || std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                     .is_ok_and(|home| Path::new(&home.to_lowercase()).starts_with(&normalized))
             {
                 return Err("OVERLAPPING_WORKSPACE".into());

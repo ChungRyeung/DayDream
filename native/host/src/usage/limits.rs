@@ -80,7 +80,7 @@ pub(super) fn start(core: &Core, target: &str) -> Result<String> {
     if epoch().saturating_sub(state.last[i]) < 30 {
         return Err("같은 제공사는 30초 후에 다시 조회할 수 있습니다.".into());
     }
-    let helper = core.root.join(r"dist\DayDream-Pty-windows-x64.exe");
+    let helper = core.root.join(crate::PTY_BIN);
     let dir = core.dir.clone();
     state.busy = true;
     state.last[i] = epoch();

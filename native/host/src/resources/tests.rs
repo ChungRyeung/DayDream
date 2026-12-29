@@ -12,7 +12,9 @@ impl Temp {
         command(&self.0.join("catalog"), "resource", args)
     }
     fn write(&self, file: &str, content: &str) -> String {
-        let p = self.0.join(file);
+        let p = self
+            .0
+            .join(file.replace('\\', std::path::MAIN_SEPARATOR_STR));
         fs::write(&p, content).unwrap();
         p.to_str().unwrap().to_string()
     }
@@ -116,7 +118,7 @@ fn deny_special_files_and_secrets() {
 fn declarations_only_register_reviewed_files_and_revocation_applies_to_existing_refs() {
     let t = Temp::make();
     let base = t.0.join("catalog");
-    let plugin = t.0.join(r".daydream\plugins\sample");
+    let plugin = t.0.join(".daydream").join("plugins").join("sample");
     fs::create_dir_all(plugin.join("guides")).unwrap();
     fs::create_dir_all(plugin.join("checks")).unwrap();
     let memo = t.write(r".daydream\plugins\sample\guides\build.md", "read only");

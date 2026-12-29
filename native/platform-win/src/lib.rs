@@ -1,6 +1,8 @@
 //! Read-only desktop metrics for the DayDream resource scheduler.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(target_os = "linux")]
+mod linux_host;
 #[cfg(windows)]
 mod windows_host;
 
@@ -11,9 +13,9 @@ pub struct Sample {
     pub cpu: Option<u32>,
     /// Application CPU, excluding CLI processes, normalized to the same capacity.
     pub app_cpu: Option<u32>,
-    /// Private commit in MiB of the application processes.
+    /// Private memory in MiB. Windows commit or Linux private resident pages.
     pub app_mib: Option<u64>,
-    /// Private commit in MiB of the separate CLI process set.
+    /// Private memory in MiB of the separate CLI process set.
     pub cli_mib: Option<u64>,
     /// Physical system memory available in MiB.
     pub available_mib: Option<u64>,
@@ -38,7 +40,9 @@ pub struct Sample {
 pub fn measure(app_pids: &[u32], cli_pids: &[u32], detail: bool) -> Sample {
     #[cfg(windows)]
     return windows_host::measure(app_pids, cli_pids, detail);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return linux_host::measure(app_pids, cli_pids, detail);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (app_pids, cli_pids, detail);
         Sample::default()

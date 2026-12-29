@@ -88,7 +88,12 @@ fn drain(mut reader: File) -> io::Result<()> {
     let mut output = io::stdout().lock();
     let mut bytes = [0; 16384];
     loop {
-        let n = reader.read(&mut bytes)?;
+        let n = match reader.read(&mut bytes) {
+            #[cfg(target_os = "linux")]
+            Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
         if n == 0 {
             return Ok(());
         }

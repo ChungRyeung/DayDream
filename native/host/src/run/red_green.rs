@@ -219,7 +219,7 @@ impl Run {
             }
             copies.push((dir, copy));
         }
-        let helper = root.join(r"dist\DayDream-Job-windows-x64.exe");
+        let helper = root.join(crate::JOB_BIN);
         let limit = self.record.flow.timeout_sec;
         self.checking = Some(hash);
         self.group_check = idx;

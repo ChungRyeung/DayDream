@@ -9,6 +9,7 @@ pub(super) fn map(code: u8) -> String {
     match code {
         31 => "PROJECT_LOCKED",
         32 => CONFLICT,
+        33 if cfg!(target_os = "linux") => "FILESYSTEM_TRANSACTION_UNAVAILABLE",
         33 => "NTFS_TRANSACTION_UNAVAILABLE",
         34 => "UNSUPPORTED_METADATA",
         35 => RECOVERY,
@@ -133,6 +134,8 @@ impl Workspace {
         let _claim = disk::lease()?;
         current.matches()?;
         let tx = Transaction::new().map_err(map)?;
+        #[cfg(target_os = "linux")]
+        tx.bind(&current.root, &self.log).map_err(map)?;
         let mut after = current.clone();
         after.key = format!("{receipt}:{}", self.fingerprint);
         let mut changed = false;

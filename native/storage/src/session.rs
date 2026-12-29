@@ -34,7 +34,11 @@ fn guard(ok: bool) -> Result<()> {
 // an actual WAL or hot journal, which can contain the newest claim.
 pub(crate) fn probe_uri(path: &str) -> String {
     use std::fmt::Write as _;
-    let mut uri = String::from("file:///");
+    let mut uri = String::from(if path.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
     for b in path.bytes() {
         match b {
             b'\\' | b'/' => uri.push('/'),

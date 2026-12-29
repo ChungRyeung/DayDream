@@ -9,9 +9,14 @@ license-file = "../../LICENSE"
 name = "daydream-storage"
 path = "src/main.rs"
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 dd-engine = { path = "../engine" }
 dd-owner = { path = "../owner" }
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs","process"] }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
   "Win32_Foundation", "Win32_System_LibraryLoader",
 ] }

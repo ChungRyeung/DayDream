@@ -20,7 +20,7 @@ fn relative(raw: &str) -> Result<String> {
             && !p
                 .chars()
                 .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-            && !p.split('\\').any(|s| {
+            && !p.split(std::path::MAIN_SEPARATOR).any(|s| {
                 s.starts_with('.')
                     || s.trim() != s
                     || [
@@ -97,6 +97,11 @@ fn binary(path: &Path, b: &[u8]) -> Result<()> {
 // destination compare its parent, not the nonexistent final component.
 fn exact(path: &Path) -> Result<()> {
     let resolved = fs::canonicalize(path).map_err(|_| CONFLICT)?;
+    #[cfg(target_os = "linux")]
+    {
+        require(name(&resolved)? == name(path)?, "CHECK_PATH_CASE")
+    }
+    #[cfg(windows)]
     require(
         name(&resolved)?.strip_prefix(r"\\?\") == Some(name(path)?),
         "CHECK_PATH_CASE",
@@ -197,7 +202,7 @@ impl Tree {
             let sub = if tail.is_empty() {
                 relative(&part)?
             } else {
-                relative(&format!("{tail}\\{part}"))?
+                relative(&format!("{tail}/{part}"))?
             };
             let mut handle = sys::current(name(&entry)?, false, true)
                 .map_err(commit::map)?
@@ -240,7 +245,7 @@ fn describe(value: &Snapshot) -> Result<String> {
 fn new_directories(root: &Path, target: &str) -> Result<Plan> {
     let to = relative(target)?;
     let mut partial = PathBuf::new();
-    for component in to.split('\\') {
+    for component in to.split(std::path::MAIN_SEPARATOR) {
         partial.push(component);
         let path = root.join(&partial);
         let (parent, pins) = ntfs::pin_parent(name(&path)?).map_err(commit::map)?;
@@ -293,11 +298,20 @@ fn directories(
     let (mut proof, parents) = ntfs::pin_parent(name(&paths[0])?).map_err(commit::map)?;
     pins.extend(parents);
     let mut inherited = None;
+    #[cfg(target_os = "linux")]
+    let mut batch = tx
+        .directories(&paths, undo.is_none())
+        .map_err(commit::map)?
+        .into_iter();
     for p in &paths {
+        #[cfg(windows)]
         if undo.is_none() {
             tx.empty_directory(name(p)?, true).map_err(commit::map)?
         }
+        #[cfg(windows)]
         let file = tx.moving(name(p)?).map_err(commit::map)?;
+        #[cfg(target_os = "linux")]
+        let file = batch.next().ok_or(DAMAGED)?;
         let (id, attrs) = ntfs::directory(&file).map_err(commit::map)?;
         if undo.is_some() {
             exact(p)?;
@@ -314,6 +328,7 @@ fn directories(
     let seal = hash(proof.as_bytes())?;
     if let Some(expected) = undo {
         require(seal == expected, CONFLICT)?;
+        #[cfg(windows)]
         for p in paths.iter().rev() {
             tx.empty_directory(name(p)?, false)
                 .map_err(|_| "FOLDER_CHANGED_OR_NOT_EMPTY")?;
@@ -358,11 +373,10 @@ fn plan(
         let same = from.eq_ignore_ascii_case(&to);
         require(from != to && (!same || src.parent() == dst.parent()), BAD)?;
         require(
-            !Path::new(&to.to_lowercase()).starts_with(format!("{}\\", from.to_lowercase()))
-                || same,
+            !Path::new(&to.to_lowercase()).starts_with(from.to_lowercase()) || same,
             BAD,
         )?;
-        if !same {
+        if !same || cfg!(target_os = "linux") {
             require(
                 sys::current(name(&dst)?, false, true)
                     .map_err(commit::map)?
@@ -479,7 +493,7 @@ impl Desk<'_> {
         let source = self.root.join(&p.from);
         let dest = self.root.join(&p.to);
         let mut path = name(&source)?.to_owned();
-        if p.from.eq_ignore_ascii_case(&p.to) {
+        if cfg!(windows) && p.from.eq_ignore_ascii_case(&p.to) {
             let tmp = temporary(&path).map_err(commit::map)?;
             tx.move_staged(&tmp, Some(&path), false)
                 .map_err(commit::map)?;
@@ -493,6 +507,8 @@ impl Desk<'_> {
         let receipt = self.log.join(format!("{id}.dd"));
         require(!plain(&receipt)?, "APPROVAL_CONSUMED")?;
         let tx = Transaction::new().map_err(commit::map)?;
+        #[cfg(target_os = "linux")]
+        tx.bind(self.root, &self.log).map_err(commit::map)?;
         let mut p = plan(self.root, kind, from, to, Some(&tx), self.secret)?;
         require(self.ticket(&p, id)? == ticket, STALE)?;
         let post = if kind == MKDIR {
@@ -577,6 +593,8 @@ impl Desk<'_> {
             STALE,
         )?;
         let tx = Transaction::new().map_err(commit::map)?;
+        #[cfg(target_os = "linux")]
+        tx.bind(self.root, &self.log).map_err(commit::map)?;
         let mut pins = vec![];
         if r.kind == MKDIR {
             directories(&tx, self.root, &r.from, &r.to, Some(&r.post), &mut pins)?;
@@ -667,6 +685,8 @@ pub fn project_files(
     let (log_id, _lock) = folder(&log)?;
     let _gate = guard(&log)?;
     let _lease = disk::lease()?;
+    #[cfg(target_os = "linux")]
+    sys::recover(root, &log).map_err(|_| RECOVERY)?;
     let (repo, _repo) = git(root)?;
     let binding = hash(format!("{project}\t{log_id}\t{repo}").as_bytes())?;
     let desk = Desk {

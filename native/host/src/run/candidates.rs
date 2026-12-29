@@ -351,7 +351,7 @@ impl Run {
         let folder = base.join(format!("verify-{}", nonce()?));
         let copy = ws.test_copy(&folder, false)?;
         let hash = copy.hash.clone();
-        let helper = root.join(r"dist\DayDream-Job-windows-x64.exe");
+        let helper = root.join(crate::JOB_BIN);
         let timeout = self.record.flow.timeout_sec;
         let tool = tool.to_string();
         self.checking = Some(hash);

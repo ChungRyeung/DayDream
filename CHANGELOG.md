@@ -1,5 +1,12 @@
 # DayDream 변경 기록
 
+## 1.11.0 · Linux x86-64 프리뷰 / Linux x86-64 Preview
+
+[Linux tar.gz](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256) · [한국어](README.md#linux-설치-및-사용) · [English](README.en.md#linux-installation-and-usage)
+
+- v1.11.0의 Rust 엔진에 Linux용 egui 화면, PTY, 프로세스 그룹, SQLite, 파일 적용과 복구 경로를 연결했습니다. [실행 안내와 격리 시험](migration/linux/README.md)을 포함합니다. Linux 실기 확인은 남아 있습니다.
+- Added an x86-64 GNU/Linux preview with an egui desktop, Linux PTYs, process groups, SQLite and file recovery using the shared v1.11.0 engine. See the [build guide and isolated smoke test](migration/linux/README.md). Live Linux testing is pending.
+
 ## 1.11.0 · Windows x64 네이티브 / Windows x64 Native
 
 공개판 v1.0.0 이후 데스크톱 화면과 실행 엔진을 Rust로 전환했습니다. [네이티브 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip)은 Node.js 없이 실행되며 이번 빌드는 코드 서명이 없습니다. 기존 브라우저 사용자는 [웹 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)와 [웹 v1.0.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0)을 계속 사용할 수 있습니다. 설치 폴더를 분리하고, 같은 프로필의 서비스를 전환하기 전에 종료하세요.

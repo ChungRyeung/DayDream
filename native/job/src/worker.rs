@@ -1,6 +1,10 @@
 //! One-shot protocol with explicit authorization and a monotonic deadline.
 #![forbid(unsafe_code)]
-use crate::{protocol::decode, windows_host::Child};
+#[cfg(target_os = "linux")]
+use crate::linux::Child;
+use crate::protocol::decode;
+#[cfg(windows)]
+use crate::windows_host::Child;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};

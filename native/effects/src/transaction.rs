@@ -15,12 +15,16 @@ use std::{
 };
 pub use workspace::{Workspace, project_files};
 
-fn temporary(path: &str) -> Outcome<String> {
+pub(crate) fn temporary(path: &str) -> Outcome<String> {
     let parent = Path::new(path)
         .parent()
         .and_then(Path::to_str)
         .ok_or(INVALID)?;
-    Ok(format!("{parent}\\.ac-{}.tmp", sys::nonce()?))
+    Ok(format!(
+        "{parent}{}.ac-{}.tmp",
+        std::path::MAIN_SEPARATOR,
+        sys::nonce()?
+    ))
 }
 
 fn metadata(s: &str) -> Outcome<(u32, i64, i64, &str)> {
@@ -32,7 +36,8 @@ fn metadata(s: &str) -> Outcome<(u32, i64, i64, &str)> {
     let created = created.parse().map_err(|_| INVALID)?;
     let modified = modified.parse().map_err(|_| INVALID)?;
     check(
-        matches!(flags, 0x20 | 0x2020)
+        ((cfg!(windows) && matches!(flags, 0x20 | 0x2020))
+            || (cfg!(target_os = "linux") && flags <= 0o777 && created == 1))
             && created > 0
             && modified >= 0
             && hash.len() == 64
@@ -59,6 +64,10 @@ fn stage(
         let (flags, created, modified, _) = metadata(wanted)?;
         tx.restore(temp, flags, created, modified)?;
     }
+    // Bind the Linux transfer to the same staged bytes that appear in the
+    // receipt. The retained lock also covers the gap before publication.
+    #[cfg(target_os = "linux")]
+    tx.lock(temp)?;
     let (planned, observed) = ntfs::inspect(&tx.inspect(temp)?, parent, limit)?;
     check(
         planned.ends_with(&format!(":{}", ntfs::digest(bytes)?)),
@@ -148,6 +157,7 @@ pub(crate) fn apply(input: &mut Input, limit: u32) -> Outcome<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     #[test]
     fn only_roundtrippable_attributes_are_accepted() {
         let s = "a".repeat(64);

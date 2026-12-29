@@ -5,18 +5,42 @@
 <h1 align="center">DayDream</h1>
 
 <p align="center"><strong>한국어</strong> · <a href="README.en.md">English</a> · <a href="CHANGELOG.md">변경 기록</a></p>
-<p align="center">여러 AI에게 코딩과 테스트, 리뷰를 나눠 맡기고 실제 터미널에서 함께 작업하는 Windows 앱</p>
+<p align="center">여러 AI에게 코딩과 테스트, 리뷰를 나눠 맡기고 실제 터미널에서 함께 작업하는 앱</p>
 
-[English](README.en.md) · [시작하기](#시작하기) · [네이티브 사용 안내](migration/native/portable.md) · [이전 HTML 사용 안내](docs/legacy.md)
+[English](README.en.md) · [Linux 설치 및 사용](#linux-설치-및-사용) · [Windows 시작하기](#시작하기) · [네이티브 사용 안내](migration/native/portable.md) · [이전 HTML 사용 안내](docs/legacy.md)
 
 ## 버전 선택
 
-| Windows x64 | 다운로드 | 실행 방법 |
+| 플랫폼 및 버전 | 다운로드 | 실행 방법 |
 |---|---|---|
-| **네이티브 v1.11.0** · [main](https://github.com/ChungRyeung/DayDream/tree/main) | [Windows ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip.sha256) | ZIP 전체를 풀고 `DayDream.exe` 실행 |
-| **웹 v1.0.0** · [web](https://github.com/ChungRyeung/DayDream/tree/web) | [기존 웹 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip.sha256) | [설치 안내](https://github.com/ChungRyeung/DayDream/blob/web/README.md#설치)에 따라 Node.js와 pnpm을 준비한 뒤 `daydream.cmd ui` 실행 |
+| **Windows x64 네이티브 v1.11.0** · [main](https://github.com/ChungRyeung/DayDream/tree/main) | [Windows ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip.sha256) | ZIP 전체를 풀고 `DayDream.exe` 실행 |
+| **Linux x86-64 프리뷰 v1.11.0** | [Linux tar.gz](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256) | [해시 확인 및 압축 해제](#linux-설치-및-사용) 후 `./daydream` 실행 |
+| **Windows 웹 v1.0.0** · [web](https://github.com/ChungRyeung/DayDream/tree/web) | [기존 웹 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip.sha256) | [설치 안내](https://github.com/ChungRyeung/DayDream/blob/web/README.md#설치)에 따라 Node.js와 pnpm을 준비한 뒤 `daydream.cmd ui` 실행 |
 
-웹판은 PC에서 로컬 서버와 브라우저로 사용합니다. 두 버전은 서로 다른 폴더에 풀고 같은 프로필을 사용하는 이전 서비스를 종료한 뒤 전환하세요. 웹판을 유지하려면 [웹 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)를 선택하세요. 기존 웹 ZIP은 수동 업데이트 확인 시 네이티브 버전도 안내할 수 있습니다.
+웹판은 PC에서 로컬 서버와 브라우저로 사용합니다. Windows 네이티브판과 웹판은 서로 다른 폴더에 풀고 같은 프로필을 사용하는 이전 서비스를 종료한 뒤 전환하세요. 웹판을 유지하려면 [웹 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)를 선택하세요. 기존 웹 ZIP은 수동 업데이트 확인 시 네이티브 버전도 안내할 수 있습니다.
+
+## Linux 설치 및 사용
+
+**GNU/Linux x86-64 프리뷰**는 Windows판의 Rust 엔진에 egui 캔버스와 Linux 가상 터미널(PTY)을 연결합니다. 앱 자체에 Node.js나 Rust 개발 도구는 필요하지 않습니다. glibc 2.31 이상을 권장하며 시스템 SQLite 3(JSON 지원), `/proc`, devpts가 필요합니다. 데스크톱은 Wayland 또는 X11과 OpenGL을 사용합니다. ARM64와 musl용 빌드는 제공하지 않습니다.
+
+[Linux 압축 파일](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz)과 [체크섬](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256)을 **같은 폴더**에 저장하세요. 그 폴더에서 일반 사용자로 아래 명령을 실행하면 해시와 내부 파일을 확인한 뒤 앱이 열립니다. 새 위치에 전체를 풀고 파일을 함께 보관하세요. 이 빌드에는 배포자 서명이 없습니다.
+
+```sh
+sha256sum -c DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256 &&
+  tar -xzf DayDream-1.11.0-linux-preview-x86_64.tar.gz &&
+  cd DayDream-1.11.0-linux-preview-x86_64 &&
+  sha256sum -c SHA256SUMS &&
+  ./daydream doctor &&
+  ./daydream
+```
+
+- **첫 작업** — Linux 실기 검증이 남아 있어 복제한 프로젝트부터 권장합니다. 위에서 압축을 푼 폴더에서 `./daydream --project "$HOME/projects/example"`의 경로를 실제 작업 폴더로 바꿔 실행하세요. **새 흐름**에서 소스와 테스트를 선택하고 각 노드에 모델을 배정합니다.
+- **실행과 개입** — Linux에서 직접 로그인한 Codex·Claude Code 또는 같은 사용자로 실행 중인 로컬 Ollama를 선택합니다. **실행 검토** 후 **라이브 스튜디오**에서 참여 노드와 터미널을 확인합니다. F9로 팀 구조를 보고 직접 입력은 Esc로 해제합니다. 변경과 검사 결과를 검토한 뒤 승인·적용하고, 필요하면 같은 실행에서 **Undo**를 선택합니다.
+- **터미널과 데이터** — `./daydream tui`로 터미널 화면을 열고 `./daydream list`로 실행 목록을 봅니다. 작업이 끝나면 `./daydream down`으로 서비스를 종료합니다. 데이터는 기본적으로 `~/.local/share/daydream`에 저장하며 `XDG_DATA_HOME`을 설정하면 그 아래 `daydream`을 사용합니다. Windows·웹판 프로필은 분리하세요.
+
+[모델 연결, 한글 글꼴, 격리 시험 및 빌드 안내](migration/linux/README.md) · [Linux 소스(main)](https://github.com/ChungRyeung/DayDream/tree/main)
+
+Linux 전환은 기존 v1.11.0 태그 이후에 추가했습니다. 릴리스에 자동 생성된 소스 압축 파일은 Windows 출시 시점의 코드입니다. 직접 빌드할 때는 위 Linux 소스를 사용하세요.
 
 ## Windows x64 · v1.11.0
 

@@ -84,7 +84,6 @@ fn timezone(zone: &str) -> Result<Tz> {
 // symlink or inspect the rest of a project directory during a precheck.
 pub(super) fn fingerprint(flow: &Flow) -> Result<String> {
     use dd_owner::ntfs;
-    use std::os::windows::fs::OpenOptionsExt;
     let (root, files) = flow.files()?;
     let mut hash = Sha256::new();
     for name in files {
@@ -102,11 +101,7 @@ pub(super) fn fingerprint(flow: &Flow) -> Result<String> {
             .map_err(|_| "UNSAFE_WORKSPACE")?;
         hash.update(name.as_bytes());
         hash.update([0]);
-        match fs::File::options()
-            .read(true)
-            .custom_flags(0x0020_0000)
-            .open(path)
-        {
+        match crate::read_options().open(path) {
             Ok(f) => {
                 let (digest, _) =
                     ntfs::inspect(&f, &parent, 1_048_576).map_err(|_| "UNSAFE_WORKSPACE")?;

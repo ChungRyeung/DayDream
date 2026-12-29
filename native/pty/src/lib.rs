@@ -1,34 +1,40 @@
-//! Length-bounded daemon input and a narrow Windows ConPTY adapter.
+//! Length-bounded daemon input and native ConPTY and Linux PTY adapters.
 //! No terminal bytes share the daemon's status channel.
 #![deny(unsafe_code)]
 
 use std::io::{self, Error, ErrorKind, Read};
 mod privacy;
 pub use privacy::looks_secret;
+#[cfg(target_os = "linux")]
+mod discovery;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod platform;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+#[allow(unsafe_code)]
+mod platform;
+#[cfg(any(windows, target_os = "linux"))]
 pub use platform::{Console, Session};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod client;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod harness;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod local;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod loopback;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod probe;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod quota;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use client::Terminal;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use harness::{Conversation, available, launch};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use local::verify_local;
 
 /// Executable, full command, working folder and environment supplied by the
@@ -53,7 +59,7 @@ impl Drop for Config {
 pub struct Size(i16, i16);
 
 fn invalid() -> Error {
-    Error::new(ErrorKind::InvalidData, "invalid ConPTY packet")
+    Error::new(ErrorKind::InvalidData, "invalid PTY packet")
 }
 fn fixed<const N: usize>(r: &mut impl Read) -> io::Result<[u8; N]> {
     let mut b = [0; N];
@@ -90,6 +96,9 @@ fn utf16(r: &mut impl Read, limit: usize) -> io::Result<Vec<u16>> {
 }
 
 fn path(v: &[u16]) -> bool {
+    if cfg!(target_os = "linux") && v.starts_with(&[47]) {
+        return !v.iter().any(|n| matches!(n, 0 | 10 | 13 | 34));
+    }
     v.len() >= 3
         && char::from_u32(v[0] as u32).is_some_and(|c| c.is_ascii_alphabetic())
         && v[1] == b':' as u16
@@ -115,15 +124,21 @@ impl Config {
         let mut cwd = utf16(r, 65534)?;
         let env = utf16(r, 1024 * 1024)?;
         let size = dimensions(r)?;
-        if !path(&exe)
-            || !path(&cwd)
-            || !String::from_utf16_lossy(&exe)
+        let linux = cfg!(target_os = "linux") && exe.starts_with(&[47]);
+        let valid_command = if linux {
+            cwd.starts_with(&[47]) && command.first() == Some(&(b'[' as u16))
+        } else {
+            String::from_utf16_lossy(&exe)
                 .to_ascii_lowercase()
                 .ends_with(".exe")
+                && command.first() == Some(&34)
+                && command[1..].starts_with(&exe)
+                && command.get(exe.len() + 1) == Some(&34)
+        };
+        if !path(&exe)
+            || !path(&cwd)
+            || !valid_command
             || command.contains(&0)
-            || command.first() != Some(&34)
-            || !command[1..].starts_with(&exe)
-            || command.get(exe.len() + 1) != Some(&34)
             || !env.ends_with(&[0, 0])
             || env[..env.len() - 1].windows(2).any(|pair| pair == [0, 0])
         {

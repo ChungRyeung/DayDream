@@ -4,16 +4,24 @@
 use crate::{Terminal, client, local, probe};
 use std::{
     collections::BTreeMap,
-    env,
-    fs::{self, File, OpenOptions},
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+#[cfg(target_os = "linux")]
+pub(crate) use crate::discovery::{find, normal, pin};
+#[cfg(windows)]
+use std::{
+    fs::{File, OpenOptions},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::{Component, Path, PathBuf},
+    path::Component,
 };
 
 pub(crate) const UNSAFE: &str = "PTY_PROFILE_MISMATCH";
 pub(crate) const MODEL: &str = "MODEL_NOT_AVAILABLE";
 const HANDOFF: &str = "MANUAL_HANDOFF_REQUIRED";
 
+#[cfg(windows)]
 pub(crate) fn normal(p: &Path) -> bool {
     let Some(name) = p.to_str() else { return false };
     p.is_absolute()
@@ -24,6 +32,7 @@ pub(crate) fn normal(p: &Path) -> bool {
         && p.ancestors()
             .all(|part| fs::symlink_metadata(part).is_ok_and(|m| m.file_attributes() & 0x400 == 0))
 }
+#[cfg(windows)]
 pub(crate) fn pin(p: &Path) -> Result<File, String> {
     if !normal(p) || !p.is_file() {
         return Err(UNSAFE.into());
@@ -42,6 +51,7 @@ pub(crate) fn empty(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub(crate) fn find(provider: &str) -> Option<PathBuf> {
     let file = format!("{provider}.exe");
     let usable = |p: &PathBuf| {
@@ -106,27 +116,40 @@ pub fn available(provider: &str) -> bool {
 
 pub(crate) fn environment(provider: &str) -> Result<BTreeMap<String, String>, String> {
     let mut vars = BTreeMap::new();
-    for key in [
-        "SystemRoot",
-        "WINDIR",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "ProgramData",
-        "HOMEDRIVE",
-        "HOMEPATH",
-        "USERNAME",
-        "SYSTEMDRIVE",
-        "ProgramFiles",
-        "TEMP",
-        "TMP",
-    ] {
-        if let Ok(val) = env::var(key) {
-            vars.insert(key.to_ascii_uppercase(), val);
+    #[cfg(windows)]
+    {
+        for key in [
+            "SystemRoot",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ProgramData",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "USERNAME",
+            "SYSTEMDRIVE",
+            "ProgramFiles",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Ok(val) = env::var(key) {
+                vars.insert(key.to_ascii_uppercase(), val);
+            }
         }
+        let root = vars.get("SYSTEMROOT").ok_or(UNSAFE)?;
+        vars.insert("PATH".into(), format!(r"{root}\System32"));
     }
-    let root = vars.get("SYSTEMROOT").ok_or(UNSAFE)?;
-    vars.insert("PATH".into(), format!(r"{root}\System32"));
+    #[cfg(target_os = "linux")]
+    {
+        let home = env::var("HOME").map_err(|_| UNSAFE)?;
+        if !normal(Path::new(&home)) {
+            return Err(UNSAFE.into());
+        }
+        vars.insert("HOME".into(), home);
+        vars.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+        vars.insert("LANG".into(), "C.UTF-8".into());
+    }
     vars.insert("TERM".into(), "xterm-256color".into());
     vars.insert("COLORTERM".into(), "truecolor".into());
     match provider {
@@ -168,6 +191,7 @@ pub(crate) struct Launch {
 
 // CreateProcessW + CRT quoting, including empty args and trailing backslashes.
 // No shell, interpolation, .cmd shim, executable script or PATH lookup at spawn.
+#[cfg(windows)]
 fn quote(arg: &str) -> String {
     let mut out = String::from("\"");
     let mut slashes = 0;
@@ -190,14 +214,27 @@ impl Launch {
     pub(crate) fn packet(&self, job_ms: Option<u32>) -> Result<Vec<u8>, String> {
         let exe = self.exe.to_str().ok_or(UNSAFE)?;
         let dir = self.dir.to_str().ok_or(UNSAFE)?;
-        let mut cmd = quote(exe);
-        for arg in &self.args {
-            if arg.contains('\0') {
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = quote(exe);
+            for arg in &self.args {
+                if arg.contains('\0') {
+                    return Err(UNSAFE.into());
+                }
+                cmd.push(' ');
+                cmd.push_str(&quote(arg));
+            }
+            cmd
+        };
+        #[cfg(target_os = "linux")]
+        let cmd = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = pin(&self.exe)?.metadata().map_err(|_| UNSAFE)?;
+            if self.args.iter().any(|s| s.contains('\0')) {
                 return Err(UNSAFE.into());
             }
-            cmd.push(' ');
-            cmd.push_str(&quote(arg));
-        }
+            serde_json::to_string(&(meta.dev(), meta.ino(), &self.args)).map_err(|_| UNSAFE)?
+        };
         let mut env = String::new();
         for (key, value) in &self.env {
             if key.contains(['=', '\0']) || key.is_empty() || value.contains('\0') {
@@ -438,6 +475,7 @@ mod tests {
         assert!(session.bind("alice".into(), &mut args).is_err());
     }
     use super::*;
+    #[cfg(windows)]
     #[test]
     #[ignore = "read-only installed executable discovery, no provider invocation"]
     fn packaged_codex_without_path() {
@@ -458,6 +496,7 @@ mod tests {
             }
         }
     }
+    #[cfg(windows)]
     #[test]
     #[ignore = "requires native daydream-pty.exe and daydream-job.exe siblings"]
     fn native_conpty_roundtrip() {
@@ -545,6 +584,7 @@ mod tests {
             }
         }
     }
+    #[cfg(windows)]
     #[test]
     fn command_framing() {
         let spec = Launch {

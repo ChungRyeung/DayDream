@@ -3,7 +3,9 @@
 use crate::{Result, list, require, text};
 use dd_rules::V;
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+#[cfg(not(target_os = "linux"))]
+use std::fs;
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -99,11 +101,12 @@ fn pin(dir: &Path) -> Result<File> {
     )?;
     Ok(file)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn pin(_dir: &Path) -> Result<File> {
     Err(UNSAFE)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn unique_dir(dir: &Path) -> Result<File> {
     fs::create_dir(dir).map_err(|_| CHANGED)?;
     pin(dir)
@@ -126,26 +129,78 @@ pub fn copy(v: &V) -> Result<V> {
         require(local, UNSAFE)?;
     }
     let selections = entries(v)?;
-    let chain = parent.ancestors().collect::<Vec<_>>();
-    let _pins = chain
-        .into_iter()
-        .rev()
-        .map(pin)
-        .collect::<Result<Vec<_>>>()?;
-    let root = parent.join(format!(".dd-copy-{token}"));
-    let _root = unique_dir(&root)?;
-    let mut locked = HashMap::<PathBuf, File>::new();
-    for (path, content) in &selections {
-        let mut dest = root.clone();
-        let mut parts = path.split('/').peekable();
-        while let Some(part) = parts.next() {
-            dest.push(part);
-            if parts.peek().is_some() && !locked.contains_key(&dest) {
-                locked.insert(dest.clone(), unique_dir(&dest)?);
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{Mode, OFlags, mkdirat, openat};
+        let parent_name = parent.join(".dd-anchor");
+        let (_, pins) =
+            dd_owner::ntfs::pin_parent(parent_name.to_str().ok_or(UNSAFE)?).map_err(|_| UNSAFE)?;
+        let create = |base: &File, name: &str| -> Result<File> {
+            mkdirat(base, name, Mode::from_raw_mode(0o700)).map_err(|_| CHANGED)?;
+            openat(
+                base,
+                name,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .map(File::from)
+            .map_err(|_| CHANGED)
+        };
+        let root = create(pins.last().ok_or(UNSAFE)?, &format!(".dd-copy-{token}"))?;
+        let mut dirs = HashMap::<PathBuf, File>::new();
+        for (path, content) in &selections {
+            let mut rel = PathBuf::new();
+            let mut parts = path.split('/').peekable();
+            while let Some(part) = parts.next() {
+                let base = dirs.get(&rel).unwrap_or(&root);
+                if parts.peek().is_none() {
+                    let mut file = File::from(
+                        openat(
+                            base,
+                            part,
+                            OFlags::WRONLY
+                                | OFlags::CREATE
+                                | OFlags::EXCL
+                                | OFlags::NOFOLLOW
+                                | OFlags::CLOEXEC,
+                            Mode::from_raw_mode(0o600),
+                        )
+                        .map_err(|_| CHANGED)?,
+                    );
+                    file.write_all(content.as_bytes()).map_err(|_| CHANGED)?;
+                } else {
+                    rel.push(part);
+                    if !dirs.contains_key(&rel) {
+                        let child = create(base, part)?;
+                        dirs.insert(rel.clone(), child);
+                    }
+                }
             }
         }
-        let mut file = File::create_new(&dest).map_err(|_| CHANGED)?;
-        file.write_all(content.as_bytes()).map_err(|_| CHANGED)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let chain = parent.ancestors().collect::<Vec<_>>();
+        let _pins = chain
+            .into_iter()
+            .rev()
+            .map(pin)
+            .collect::<Result<Vec<_>>>()?;
+        let root = parent.join(format!(".dd-copy-{token}"));
+        let _root = unique_dir(&root)?;
+        let mut locked = HashMap::<PathBuf, File>::new();
+        for (path, content) in &selections {
+            let mut dest = root.clone();
+            let mut parts = path.split('/').peekable();
+            while let Some(part) = parts.next() {
+                dest.push(part);
+                if parts.peek().is_some() && !locked.contains_key(&dest) {
+                    locked.insert(dest.clone(), unique_dir(&dest)?);
+                }
+            }
+            let mut file = File::create_new(&dest).map_err(|_| CHANGED)?;
+            file.write_all(content.as_bytes()).map_err(|_| CHANGED)?;
+        }
     }
     Ok((selections.len() as i64).into())
 }

@@ -27,7 +27,7 @@ struct Manifest {
 impl Manifest {
     fn collect(input: &mut Input, source: &str, publish: bool) -> Outcome<Self> {
         let mut members = BTreeMap::new();
-        let prefix = format!("{source}\\");
+        let prefix = format!("{source}{}", std::path::MAIN_SEPARATOR);
         for _ in 0..input.count(256)? {
             let name = input.path()?;
             check(name == source || name.starts_with(&prefix), INVALID)?;

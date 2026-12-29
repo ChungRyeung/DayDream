@@ -1,23 +1,38 @@
 //! Private one-connection SQLite session for the M7 host.
 //! Client calls are serialized; parameters and column values have explicit types.
 #![deny(unsafe_code)]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod session;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[allow(unsafe_code)]
 mod sqlite;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use session::serve;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod cutover;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use cutover::Profile;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use cutover::command;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod registry_guard;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use registry_guard::{RegistryLease, claim_registry};
+
+/// Isolate the ownership registry from the project and the working directory.
+#[cfg(target_os = "linux")]
+pub fn local_data() -> std::result::Result<std::path::PathBuf, &'static str> {
+    use std::{env, path::PathBuf};
+    let absolute = |key| {
+        env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("LOCALAPPDATA")
+        .or_else(|| absolute("XDG_DATA_HOME").map(|p| p.join("daydream")))
+        .or_else(|| absolute("HOME").map(|p| p.join(".local/share/daydream")))
+        .ok_or("M9_PROFILE_UNSAFE")
+}
 
 type Result<T> = std::result::Result<T, i32>;
 const MAX_FRAME: usize = 128 * 1024 * 1024;

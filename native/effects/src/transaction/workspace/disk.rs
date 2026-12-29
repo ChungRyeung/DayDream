@@ -1,9 +1,9 @@
 //! Pinned local paths, explicit content limits and Git evidence.
 use super::*;
-use std::{
-    io::{Read, Seek, Write},
-    os::windows::fs::OpenOptionsExt,
-};
+use std::io::{Read, Seek, Write};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
 const OPEN_REPARSE: u32 = 0x0020_0000;
 
 pub(super) fn name(p: &Path) -> Result<&str> {
@@ -16,17 +16,25 @@ pub(super) fn folder(path: &Path) -> Result<(String, Vec<File>)> {
     let (id, pins) = ntfs::pin_parent(name(&path.join("pinned"))?).map_err(|_| UNSAFE)?;
     let real = fs::canonicalize(path).map_err(|_| UNSAFE)?;
     let original = name(path)?;
+    #[cfg(target_os = "linux")]
+    require(original == name(&real)?, UNSAFE)?;
+    #[cfg(windows)]
     let expected = name(&real)?.strip_prefix(r"\\?\").ok_or(UNSAFE)?;
+    #[cfg(windows)]
     require(original.eq_ignore_ascii_case(expected), UNSAFE)?;
     Ok((id, pins))
 }
 pub(super) fn valid_path(rel: &str) -> Result<String> {
-    let s = rel.replace('/', "\\");
+    #[cfg(target_os = "linux")]
+    require(!rel.contains('\\'), UNSAFE)?;
+    let s = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
     require(
-        s.len() <= 1024 && s.split('\\').count() <= 32 && !s.chars().any(char::is_control),
+        s.len() <= 1024
+            && s.split(std::path::MAIN_SEPARATOR).count() <= 32
+            && !s.chars().any(char::is_control),
         UNSAFE,
     )?;
-    for p in s.split('\\') {
+    for p in s.split(std::path::MAIN_SEPARATOR) {
         let lower = p.to_lowercase();
         let stem = lower.split('.').next().unwrap_or("").trim();
         require(
@@ -82,6 +90,9 @@ pub(super) fn plain(path: &Path) -> Result<bool> {
 }
 pub(super) fn guard(path: &Path) -> Result<File> {
     let _pins = folder(path)?;
+    #[cfg(target_os = "linux")]
+    let file = sys::guard(&path.join("operation.lock")).map_err(|_| "PROJECT_LOCKED")?;
+    #[cfg(windows)]
     let file = File::options()
         .write(true)
         .create(true)
@@ -98,6 +109,9 @@ pub(super) fn guard(path: &Path) -> Result<File> {
     Ok(file)
 }
 pub(super) fn lease() -> Result<dd_storage::RegistryLease> {
+    #[cfg(target_os = "linux")]
+    let local = dd_storage::local_data()?;
+    #[cfg(windows)]
     let local = std::env::var_os("LOCALAPPDATA").ok_or(UNSAFE)?;
     dd_storage::claim_registry(name(
         &Path::new(&local)
@@ -107,6 +121,9 @@ pub(super) fn lease() -> Result<dd_storage::RegistryLease> {
 }
 pub(super) fn journal(path: &Path, body: &[u8]) -> Result<()> {
     let (_id, _pins) = ntfs::pin_parent(name(path)?).map_err(|_| UNSAFE)?;
+    #[cfg(target_os = "linux")]
+    let mut f = ntfs::pinned_file(name(path)?, &_pins, true).map_err(|_| IO)?;
+    #[cfg(windows)]
     let mut f = File::options()
         .write(true)
         .create_new(true)
@@ -115,7 +132,10 @@ pub(super) fn journal(path: &Path, body: &[u8]) -> Result<()> {
         .map_err(|_| IO)?;
     f.write_all(body)
         .and_then(|_| f.sync_all())
-        .map_err(|_| IO.into())
+        .map_err(|_| IO)?;
+    #[cfg(target_os = "linux")]
+    sys::flush_parent(name(path)?).map_err(|_| IO)?;
+    Ok(())
 }
 pub(super) fn read_record(path: &Path) -> Result<Vec<u8>> {
     let (_id, _pins) = ntfs::pin_parent(name(path)?).map_err(|_| UNSAFE)?;
@@ -199,7 +219,7 @@ pub(super) fn git(root: &Path) -> Result<(String, Vec<File>)> {
                 .trim()
                 .strip_prefix("gitdir: ")
                 .ok_or(UNSAFE)?
-                .replace('/', "\\");
+                .replace('/', std::path::MAIN_SEPARATOR_STR);
             let meta = PathBuf::from(target);
             require(
                 meta.is_absolute()
@@ -223,7 +243,7 @@ pub(super) fn git(root: &Path) -> Result<(String, Vec<File>)> {
                 std::str::from_utf8(&back)
                     .map_err(|_| UNSAFE)?
                     .trim()
-                    .replace('/', "\\")
+                    .replace('/', std::path::MAIN_SEPARATOR_STR)
                     .eq_ignore_ascii_case(name(&dir)?)
                     && std::str::from_utf8(&parent).map_err(|_| UNSAFE)?.trim() == "../..",
                 UNSAFE,

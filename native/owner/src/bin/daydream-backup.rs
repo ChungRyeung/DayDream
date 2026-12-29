@@ -22,18 +22,22 @@ fn name(receipt: &str) -> Result<String, u8> {
     Ok(format!("{receipt}.json"))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn run() -> Result<(), u8> {
     use dd_owner::ntfs;
+    #[cfg(windows)]
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
     use std::{
-        fs::OpenOptions,
         io::{self, Read, Seek, Write},
-        os::windows::fs::OpenOptionsExt,
         path::Path,
     };
+    #[cfg(windows)]
     use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let map = |e: io::Error| match e.raw_os_error() {
+        #[cfg(windows)]
         Some(39 | 112 | 1816) => NO_SPACE,
+        #[cfg(target_os = "linux")]
+        Some(28 | 122) => NO_SPACE,
         _ => CHANGED,
     };
     let mut packet = Vec::new();
@@ -71,6 +75,9 @@ fn run() -> Result<(), u8> {
     }
     let path = path.to_str().ok_or(INVALID)?;
     let (_, _pins) = ntfs::pin_parent(path)?;
+    #[cfg(target_os = "linux")]
+    let f = ntfs::pinned_file(path, &_pins, create)?;
+    #[cfg(windows)]
     let f = OpenOptions::new()
         .read(true)
         .create_new(create)
@@ -116,9 +123,9 @@ fn run() -> Result<(), u8> {
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return run().err().unwrap_or(0).into();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     INVALID.into()
 }
 

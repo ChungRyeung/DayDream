@@ -2,9 +2,9 @@
 //! Git's read-only plumbing results and the UTF-16 sorted relative paths.
 //! Reopen each parent by its own name and pin it until the digest is final.
 use crate::{Result, V};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use crate::{list, require, text};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn quote(value: &str) -> Result<String> {
     require(!value.chars().any(char::is_control), "UNSAFE_PATH")?;
     Ok(format!(
@@ -12,7 +12,7 @@ fn quote(value: &str) -> Result<String> {
         value.replace('\\', "\\\\").replace('"', "\\\"")
     ))
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn capture(v: &V) -> Result<V> {
     use dd_owner::ntfs;
     use std::{collections::HashSet, path::Path};
@@ -35,7 +35,7 @@ pub fn capture(v: &V) -> Result<V> {
                     .all(|part| !part.is_empty() && !part.ends_with([' ', '.'])),
             BAD,
         )?;
-        let file = root.join(name.replace('/', "\\"));
+        let file = root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
         let parent = file.parent().ok_or(BAD)?;
         if seen.insert(parent.to_owned()) {
             dirs.push(parent.to_owned());
@@ -59,7 +59,7 @@ pub fn capture(v: &V) -> Result<V> {
         .map(V::from)
         .map_err(|_| "REPOSITORY_CHANGED")
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn capture(_: &V) -> Result<V> {
     Err("UNSAFE_PATH")
 }

@@ -1,10 +1,15 @@
-//! Local provider policy. A connection is usable only while Windows confirms
-//! the peer and the signed provider image. No discovery or model calls occur.
+//! Local provider policy. A connection is usable only while the OS confirms
+//! the peer and its trusted image. This module never calls a model.
 #![deny(unsafe_code)]
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{files as ntfs, push::PushIdentity, service};
 
 /// Read-only NTFS checks shared with the isolated transaction worker.
 #[cfg(windows)]
@@ -21,13 +26,13 @@ pub fn service(server: u16, client: u16, pid: u32, exe: &std::path::Path) -> boo
 
 /// Read-only NTFS preflight. No create, rename, write or restore operation.
 /// The input is a bounded list of path and original identity pairs on stdin.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn preflight(raw: bool) -> Result<String, u8> {
-    win::files::read_batch(raw)
+    ntfs::read_batch(raw)
 }
 
 /// An unsupported host cannot inspect NTFS metadata.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn preflight(_: bool) -> Result<String, u8> {
     Err(33)
 }
@@ -58,6 +63,7 @@ impl Product {
             Self::Link => None,
         }
     }
+    #[cfg(any(test, windows))]
     fn accepts(self, name: &str, signer: &str) -> bool {
         let signer = signer.to_ascii_lowercase().replace(',', "");
         let pair = (name.to_ascii_lowercase(), signer.trim_end_matches('.'));
@@ -81,10 +87,14 @@ impl Product {
 /// let args = ["ollama", "1", "1", "POST", "/api/pull"].map(str::to_owned);
 /// assert!(dd_owner::admit(&args).is_none());
 /// ~~~
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn admit(args: &[String]) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    use linux as backend;
+    #[cfg(windows)]
+    use win as backend;
     match args {
-        [mode, path] if mode == "link" => win::link(path),
+        [mode, path] if mode == "link" => backend::link(path),
         [provider, port, pid, method, path] => {
             let product = Product::target(provider, method, path)?;
             let port = port.parse::<u16>().ok()?;
@@ -92,15 +102,15 @@ pub fn admit(args: &[String]) -> Option<String> {
             if port == 0 || port == product.port()? || pid == 0 {
                 return None;
             }
-            let identity = win::inspect(product, port, pid)?;
+            let identity = backend::inspect(product, port, pid)?;
             Some(format!("{identity}\n{method}\n{path}"))
         }
         _ => None,
     }
 }
 
-/// The admission helper only supports Windows.
-#[cfg(not(windows))]
+/// Fail closed on unsupported platforms.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn admit(_: &[String]) -> Option<String> {
     None
 }

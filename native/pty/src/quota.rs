@@ -217,6 +217,9 @@ fn duplex(job: &Path, spec: &Launch) -> Result<Reply> {
 pub fn codex(helper: &Path, dir: &Path) -> Result<Value> {
     client::healthy()?;
     empty(dir)?;
+    #[cfg(target_os = "linux")]
+    let job = helper.with_file_name("daydream-job");
+    #[cfg(windows)]
     let job = helper.with_file_name(
         if helper
             .file_name()

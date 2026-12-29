@@ -43,7 +43,11 @@ fn scope(layer: &str, key: &str) -> Result<String> {
     Ok(match layer {
         "project" => hash(&format!(
             "project/{}",
-            key.trim_end_matches(['\\', '/']).to_lowercase()
+            if cfg!(windows) {
+                key.trim_end_matches(['\\', '/']).to_lowercase()
+            } else {
+                key.trim_end_matches('/').to_owned()
+            }
         )),
         "recipe" => hash(&format!("recipe/{}", key.trim())),
         _ => return Err(BAD.into()),
@@ -158,6 +162,17 @@ pub(super) fn command(base: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_scope_uses_platform_case_rules() {
+        assert_eq!(
+            scope("project", "/work/Repo"),
+            scope("project", "/work/Repo/")
+        );
+        assert_eq!(
+            scope("project", "/work/Repo") == scope("project", "/work/repo"),
+            cfg!(windows)
+        );
+    }
     #[test]
     fn settings_pins_are_explicit_scoped_and_immutable() {
         let mut book = Book::default();

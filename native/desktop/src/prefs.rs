@@ -14,6 +14,11 @@ fn path(key: &str, create: bool) -> Option<PathBuf> {
     if !matches!(key, "theme" | "language" | "terminals" | "panel") {
         return None;
     }
+    // Do not put UI files into an uninitialized profile. Its cutover
+    // deliberately rejects foreign contents on first activation.
+    #[cfg(target_os = "linux")]
+    let root = dd_client::data_dir()?;
+    #[cfg(not(target_os = "linux"))]
     let root = dd_client::home().ok()?;
     let folder = root.join("desktop-ui");
     if create && !folder.exists() {

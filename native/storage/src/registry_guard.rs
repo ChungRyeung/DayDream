@@ -16,6 +16,7 @@ pub struct RegistryLease {
 
 fn acquire(path: &str) -> Result<RegistryLease, &'static str> {
     use dd_owner::ntfs;
+    #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
     let folder = Path::new(path).parent().ok_or(BLOCKED)?;
     if Path::new(path)
@@ -27,6 +28,9 @@ fn acquire(path: &str) -> Result<RegistryLease, &'static str> {
     let (_parent, mut pins) = ntfs::pin_parent(path).map_err(|_| BLOCKED)?;
     // Open without FILE_SHARE_DELETE and without following a link.
     let pin = |name: &Path| -> Result<File, &'static str> {
+        #[cfg(target_os = "linux")]
+        let file = crate::cutover::files::secure_open(name, false).map_err(|_| BLOCKED)?;
+        #[cfg(windows)]
         let file = File::options()
             .read(true)
             .share_mode(3)
@@ -50,6 +54,8 @@ fn acquire(path: &str) -> Result<RegistryLease, &'static str> {
     }
     pins.push(sentinel);
     pins.push(pin(Path::new(path))?);
+    #[cfg(target_os = "linux")]
+    pins.last().ok_or(BLOCKED)?.try_lock().map_err(|_| BUSY)?;
     let db = Database::open(path, 2).map_err(|_| BLOCKED)?;
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; BEGIN IMMEDIATE;")
         .map_err(|_| BUSY)?;

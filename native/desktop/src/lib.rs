@@ -7,7 +7,13 @@ mod access;
 mod draw;
 #[cfg(windows)]
 mod ime;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(windows, test))]
+#[cfg_attr(all(test, target_os = "linux"), allow(dead_code))] // Win32 layout fixtures
 mod live;
+#[cfg(any(windows, test))]
+#[cfg_attr(all(test, target_os = "linux"), allow(dead_code))]
 mod model;
 #[cfg(windows)]
 mod outline;
@@ -18,12 +24,14 @@ mod probe;
 mod scene;
 #[cfg(windows)]
 mod shell;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod standalone;
 mod work;
 
 /// Starts the application, or runs a hidden rendering check with --self-check.
 pub fn start() {
+    #[cfg(target_os = "linux")]
+    linux::start();
     #[cfg(windows)]
     if std::env::args_os()
         .nth(1)
@@ -56,6 +64,6 @@ pub fn start() {
         }
         std::process::exit(42)
     }
-    #[cfg(not(windows))]
-    eprintln!("This preview requires Windows x64.");
+    #[cfg(not(any(windows, target_os = "linux")))]
+    eprintln!("This preview requires Windows x64 or Linux x86-64.");
 }

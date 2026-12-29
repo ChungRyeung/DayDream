@@ -9,7 +9,11 @@ pub(crate) struct Input {
 
 impl Input {
     pub fn new(root: String) -> Outcome<Self> {
-        if root.len() < 4 || root.ends_with('\\') || root.chars().any(char::is_control) {
+        if root.len() < 4
+            || root.ends_with(std::path::MAIN_SEPARATOR)
+            || (cfg!(target_os = "linux") && !root.starts_with('/'))
+            || root.chars().any(char::is_control)
+        {
             return Err(INVALID);
         }
         Ok(Self {
@@ -32,13 +36,13 @@ impl Input {
         let path = self.line(98_304)?;
         let suffix = path
             .strip_prefix(&self.root)
-            .and_then(|p| p.strip_prefix('\\'))
+            .and_then(|p| p.strip_prefix(std::path::MAIN_SEPARATOR))
             .ok_or(INVALID)?;
         if suffix.is_empty()
-            || suffix.split('\\').any(|part| {
+            || suffix.split(std::path::MAIN_SEPARATOR).any(|part| {
                 part.is_empty()
                     || part.ends_with(['.', ' '])
-                    || part.contains(['/', ':', '|', '*', '?', '<', '>', '"'])
+                    || part.contains(['/', '\\', ':', '|', '*', '?', '<', '>', '"'])
                     || part.eq_ignore_ascii_case(".git")
             })
         {

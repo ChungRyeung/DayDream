@@ -333,6 +333,10 @@ impl Workspace {
         Ok(())
     }
     fn status(&self) -> Result<&'static str> {
+        #[cfg(target_os = "linux")]
+        if sys::pending(&self.log).map_err(commit::map)? {
+            return Ok("recovery_required");
+        }
         let has = |part: &str| plain(&self.log.join(part));
         let (start, applied, undo, undone, restored) = (
             has(START)?,
@@ -447,6 +451,8 @@ impl Workspace {
         let _gate = guard(&self.log)?;
         let _pins = self.verify()?;
         let _lease = disk::lease()?;
+        #[cfg(target_os = "linux")]
+        sys::recover(&self.before.root, &self.log).map_err(|_| RECOVERY)?;
         self.state = self.status()?;
         let existing = match self.state {
             "applied" => self.receipt(APPLIED)?,

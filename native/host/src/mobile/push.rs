@@ -101,8 +101,16 @@ impl Resolver for PublicOnly {
 }
 fn agent() -> Agent {
     let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
+        .provider(if cfg!(target_os = "linux") {
+            TlsProvider::Rustls
+        } else {
+            TlsProvider::NativeTls
+        })
+        .root_certs(if cfg!(target_os = "linux") {
+            RootCerts::WebPki
+        } else {
+            RootCerts::PlatformVerifier
+        })
         .build();
     let config = Agent::config_builder()
         .https_only(true)

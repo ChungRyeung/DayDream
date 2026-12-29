@@ -14,18 +14,20 @@ fn identity(dir: &str) -> Result<String> {
     if dir.len() > 4096 || dir.chars().any(char::is_control) {
         return Err(PROJECT.into());
     }
-    let (key, _pins) =
-        dd_owner::ntfs::pin_parent(&format!(r"{dir}\.daydream-project")).map_err(|_| PROJECT)?;
+    let (key, _pins) = dd_owner::ntfs::pin_parent(
+        Path::new(dir)
+            .join(".daydream-project")
+            .to_str()
+            .ok_or(PROJECT)?,
+    )
+    .map_err(|_| PROJECT)?;
     Ok(key)
 }
 pub(super) fn folder(dir: &str) -> Result<String> {
-    let normalized = dir.replace('/', r"\");
+    let normalized = dir.replace('/', std::path::MAIN_SEPARATOR_STR);
     let key = identity(&normalized)?;
     let path = fs::canonicalize(&normalized).map_err(|_| PROJECT)?;
-    let canonical = path
-        .to_str()
-        .and_then(|p| p.strip_prefix(r"\\?\"))
-        .ok_or(PROJECT)?;
+    let canonical = crate::canonical_text(&path).ok_or(PROJECT)?;
     if identity(canonical)? != key {
         return Err("FOLDER_CHANGED".into());
     }

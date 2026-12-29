@@ -16,6 +16,9 @@ use std::{
 const ERR: &str = "초안을 읽거나 저장할 수 없습니다. 프로젝트와 로컬 초안 폴더를 확인하세요.";
 const STALE: &str = "프로젝트 파일 또는 저장한 초안이 변경되었습니다. 기존 파일은 그대로 둡니다.";
 pub fn folder() -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let root = dd_client::data_dir().ok_or(ERR)?;
+    #[cfg(not(target_os = "linux"))]
     let root = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .ok_or(ERR)?;
@@ -27,10 +30,27 @@ pub fn folder() -> Result<PathBuf> {
 fn id_ok(id: &str) -> bool {
     (1..=30).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
+fn private(folder: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        project::directory(folder)
+            && fs::symlink_metadata(folder).is_ok_and(|m| {
+                m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o077 == 0
+            })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        project::directory(folder)
+    }
+}
 fn put(folder: &Path, name: &str, content: &str) -> Result<()> {
-    if !project::directory(folder) {
+    if !private(folder) {
         return Err(ERR);
     }
+    #[cfg(target_os = "linux")]
+    let mut file = project::open_local(&folder.join(name), true).map_err(|_| ERR)?;
+    #[cfg(not(target_os = "linux"))]
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -43,12 +63,15 @@ fn put(folder: &Path, name: &str, content: &str) -> Result<()> {
 fn get(folder: &Path, name: &str, max: u64) -> Result<String> {
     use std::io::Read;
     let file = folder.join(name);
-    if !project::directory(folder) || !project::plain(&file) {
+    if !private(folder) || !project::plain(&file) {
         return Err(ERR);
     }
     let mut text = String::new();
-    if fs::File::open(file)
-        .map_err(|_| ERR)?
+    #[cfg(target_os = "linux")]
+    let input = project::open_local(&file, false).map_err(|_| ERR)?;
+    #[cfg(not(target_os = "linux"))]
+    let input = fs::File::open(file).map_err(|_| ERR)?;
+    if input
         .take(max + 1)
         .read_to_string(&mut text)
         .map_err(|_| ERR)?
@@ -300,6 +323,15 @@ pub fn save(folder: &Path, project: &Project, draft: &Draft) -> Result<String> {
         return Err(ERR);
     }
     if !folder.exists() {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(folder)
+                .map_err(|_| ERR)?;
+        }
+        #[cfg(not(target_os = "linux"))]
         fs::create_dir(folder).map_err(|_| ERR)?;
     }
     put(folder, &format!("{id}.json"), &json)?;
@@ -427,7 +459,7 @@ pub(super) fn relocated(
     Ok((draft, report))
 }
 pub fn recent(folder: &Path) -> Vec<(String, String)> {
-    if !project::directory(folder) {
+    if !private(folder) {
         return vec![];
     }
     let Ok(files) = fs::read_dir(folder) else {
