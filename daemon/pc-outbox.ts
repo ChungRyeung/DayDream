@@ -4,6 +4,7 @@ import { id, Problem } from '../shared/contracts.ts'
 import { z } from '../shared/flow.ts'
 import { sha } from '../shared/local.ts'
 import type { Store } from './store.ts'
+import { executionSync, m8 } from './rust-host.ts'
 
 const kind = 'pc-web-outbox'
 const schema = z.strictObject({
@@ -55,9 +56,11 @@ export function registerOutbox(app: FastifyInstance, s: Store) {
     const row = schema.parse(req.body)
     const saved = s.tx(() => {
       const pending = list(s)
-      if (s.receipt(row.key) || pending.some((p) => p.key === row.key))
+      const receipt=!!s.receipt(row.key),found=pending.some(p=>p.key===row.key)
+      if(m8)executionSync('access.reserve',{receipt,found,pending:pending.length})
+      else if (receipt || found)
         throw new Problem(409, 'REQUEST_KEY_CONFLICT')
-      if (pending.length >= 256) throw new Problem(409, 'OUTBOX_FULL')
+      if (!m8 && pending.length >= 256) throw new Problem(409, 'OUTBOX_FULL')
       const intent = { ...row, at: new Date().toISOString() }
       s.save(kind, 'pending', [...pending, intent])
       return intent
@@ -70,7 +73,11 @@ export function registerOutbox(app: FastifyInstance, s: Store) {
     return s.tx(()=>{
       const pending = list(s)
       const original = pending.find(p=>p.key===row.key)
-      if(!reserved.has(row.key)||!original||original.entered||s.receipt(row.key)||
+      if(m8&&original)executionSync('access.retry',{
+        live:reserved.has(row.key),found:true,entered:!!original.entered,receipt:!!s.receipt(row.key),
+        expectedHash:original.hash,hash:row.hash,expectedPath:original.path,path:row.path,
+      })
+      else if(!reserved.has(row.key)||!original||original.entered||s.receipt(row.key)||
         original.hash!==row.hash||original.path!==row.path)
         throw new Problem(409,'RETRY_UNPROVEN')
       // Invalidate an original request still in transit before allowing
@@ -86,7 +93,8 @@ export function registerOutbox(app: FastifyInstance, s: Store) {
     return s.tx(() => {
       const pending = list(s)
       const row = pending.find((x) => x.key === key)
-      if (row && hash !== row.hash) throw new Problem(409, 'REQUEST_KEY_CONFLICT')
+      if(m8)executionSync('access.ack',{found:!!row,hash,expectedHash:row?.hash})
+      else if (row && hash !== row.hash) throw new Problem(409, 'REQUEST_KEY_CONFLICT')
       reserved.delete(key)
       if (row)
         s.save(
@@ -104,17 +112,21 @@ export function registerOutbox(app: FastifyInstance, s: Store) {
     const pending=list(s)
     const intent = pending.find((row) => row.key === key)
     if (!intent && !req.headers['x-canvas-recorded']) return
-    if (
-      !intent ||
-      req.url !== '/api' + intent.path ||
-      !req.body ||
-      intent.hash !== sha(JSON.stringify(req.body))
-    )
-      throw new Problem(409, 'REQUEST_KEY_CONFLICT')
+    if(!intent||!req.body)throw new Problem(409,'REQUEST_KEY_CONFLICT')
+    const hash=sha(JSON.stringify(req.body))
     const nonce=req.headers['x-canvas-retry']
-    if (intent.entered || !reserved.has(intent.key) ||
-        (intent.retry ? typeof nonce!=='string'||sha(nonce)!==intent.retry : nonce!==undefined))
-      throw new Problem(409,'RETRY_UNPROVEN')
+    if(m8){
+      executionSync('access.enter',{
+        found:true,live:reserved.has(intent.key),entered:!!intent.entered,receipt:!!s.receipt(intent.key),
+        expectedHash:intent.hash,hash,expectedPath:'/api'+intent.path,path:req.url,
+        expectedNonce:intent.retry,nonce:nonce===undefined?undefined:typeof nonce==='string'?sha(nonce):'',
+      })
+    }else{
+      if(req.url!=='/api'+intent.path||intent.hash!==hash)throw new Problem(409,'REQUEST_KEY_CONFLICT')
+      if (intent.entered || !reserved.has(intent.key) ||
+          (intent.retry ? typeof nonce!=='string'||sha(nonce)!==intent.retry : nonce!==undefined))
+        throw new Problem(409,'RETRY_UNPROVEN')
+    }
     // Persist before any handler, even ones that may fail before claim().
     // A crash from here on leaves an unknown, never a retryable request.
     intent.entered=true

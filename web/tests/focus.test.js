@@ -224,7 +224,20 @@ test('only successful candidates can be selected and permission to send for revi
   s.run = view({ ...s.run, state: 'waiting_selection' })
   assert.doesNotMatch(focus(s), /data-act="prepare" data-role="A"/)
   assert.match(focus(s), /data-act="prepare" data-role="B"/)
-  s.run = view({ ...s.run, state: 'waiting_tool_approval', tool: { stage: 'review', id: 'test' } })
+  const tool = {
+    id: 'test', fingerprint: 'scope', stage: 'review',
+    command: ['Send final files for review', 'claude'],
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  }
+  s.run = view({ ...s.run, state: 'waiting_tool_approval', tool })
   assert.match(focus(s), /최종본 전달 검토/)
   assert.doesNotMatch(focus(s), /검사 내용 검토/)
+  s.run = view({ ...s.run, tool: { ...tool, stage: 'candidate', command: ['node', '--test', 'file.test.mjs'] } })
+  assert.match(focus(s), /검사 내용 검토/)
+  assert.doesNotMatch(focus(s), /최종본 전달 검토/)
+  for (const expiresAt of [undefined, new Date(0).toISOString()]) {
+    s.run = view({ ...s.run, tool: { ...tool, expiresAt } })
+    assert.ok(!s.run.allowedActions.includes('decide'))
+    assert.doesNotMatch(focus(s), /data-act="decide"/)
+  }
 })

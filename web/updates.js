@@ -6,11 +6,13 @@ export async function showUpdates({ get, post, dialog, modal, toast, localOnly }
   const t = (kr, eng) => (en ? eng : kr)
   const restricted = () => (typeof localOnly === 'function' ? localOnly() : localOnly)
   const health = await get('/health')
+  const native=health.engine==='M9'
+  const diagnosis=native?'.\\DayDream.exe doctor':'.\\install-daydream.cmd --check'
   const head = en
     ? `<article class="card"><b>DayDream · Windows x64</b><p>Running v${e(health.version)}</p>
-    <p class="note">Run <code>.\\install-daydream.cmd --check</code> in the extracted folder to check prerequisites.</p></article>`
+    <p class="note">Run <code>${diagnosis}</code> in the extracted folder to check prerequisites.</p></article>`
     : `<article class="card"><b>DayDream · Windows x64</b><p>실행 중인 버전 v${e(health.version)}</p>
-    <p class="note">설치 자료 확인은 압축을 푼 폴더에서 <code>.\\install-daydream.cmd --check</code>로 진행하세요.</p></article>`
+    <p class="note">설치 자료 확인은 압축을 푼 폴더에서 <code>${diagnosis}</code>로 진행하세요.</p></article>`
   const denied = t(
     '로컬 전용 작업에서는 외부 버전 조회를 사용할 수 없습니다.',
     'External update checks are disabled for local-only work.',
@@ -54,7 +56,10 @@ export async function showUpdates({ get, post, dialog, modal, toast, localOnly }
             ? t('현재 버전이 공개 릴리스보다 앞섭니다', 'This build is newer than the published release')
             : t('최신 정식 버전입니다', 'You have the latest release')
       if (reply.status === 'available') toast('DayDream v' + reply.latest + t(' 업데이트 가능', ' available'))
-      const steps = t(
+      const steps = native?t(
+        '<p>Windows ZIP과 SHA-256 파일을 받아 체크섬을 확인하세요. 작업 완료 후 <code>.\\DayDream.exe down</code>으로 데몬을 종료하세요. 새 폴더에 압축을 풀고 <code>.\\DayDream.exe doctor</code>로 점검한 뒤 작업실을 여세요.</p>',
+        '<p>Verify the Windows ZIP against the SHA-256 file. Finish active work and stop the daemon with <code>.\\DayDream.exe down</code>. Extract to a new folder and run <code>.\\DayDream.exe doctor</code> before opening the workbench.</p>',
+      ):t(
         help,
         '<p>Download the Windows ZIP and SHA-256 file. Finish your work, stop the daemon with <code>.\\daydream.cmd down</code> in the previous folder, extract the new ZIP and run <code>install-daydream.cmd</code>.</p>',
       )

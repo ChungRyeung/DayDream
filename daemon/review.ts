@@ -1,3 +1,4 @@
+import {nodeRuntime} from './rust-host.ts'
 import {guardOrigin} from './origin.ts'
 import { recordToolOutput } from './tool-output.ts'
 import { attemptRoot } from './attempt-space.ts'
@@ -22,7 +23,7 @@ import {
 import { readDisk, preflight, type DiskFile } from './effects.ts'
 import { repositoryIdentity, mergeTrees } from './merge.ts'
 import { assessment, suiteHash, erasedAssertion } from './verify.ts'
-import { checkSlot, compareChecks, checkPolicy, requireCheckBoundary } from './checks.ts'
+import { checkCaller, checkSlot, compareChecks, checkPolicy, requireCheckBoundary } from './checks.ts'
 import { approvedPath, changedPaths, type TextFile } from './workspace.ts'
 import { lockSelected } from './dependencies.ts'
 import { testRunner, workspaceTests } from '../web/graph.js'
@@ -70,7 +71,7 @@ export const sensitivePath = (p: string) =>
     p,
   )
 export const policy = () =>
-  hashBody([version, process.execPath, process.version, checkPolicy([]), 'pc-node-test-v2', ...lifecyclePin()])
+  hashBody([version, nodeRuntime(), process.version, checkPolicy([]), 'pc-node-test-v2', ...lifecyclePin()])
 export const sameDisk = (a: DiskFile, b: DiskFile) =>
   a.path === b.path && a.identity === b.identity && a.content === b.content
 export async function inspectDisk(root: string, paths: string[]) {
@@ -261,6 +262,7 @@ export async function prepareReview(
         executionMode,
         store,
         hashes[i],
+        checkCaller(run),
       )
       const cases = await (live ? live.work('check.final.'+names[i],signal,inspect) : inspect())
       if (cases?.length && (live?.revising || signal.aborted))

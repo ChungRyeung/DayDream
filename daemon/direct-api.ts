@@ -1,3 +1,4 @@
+import {execution,m6} from './rust-host.ts'
 import {
   looksSecret,
   Problem,
@@ -270,6 +271,12 @@ export async function requestAdvice(provider:PaidProvider,model:string,fingerpri
   requireValid(key&&profile.available&&profile.fingerprint===fingerprint&&profile.models.includes(model),'PROFILE_CHANGED')
   requireValid(!looksSecret(input)&&!input.includes(key)&&Buffer.byteLength(input)<=16384,'DIRECT_INPUT_BLOCKED')
   const {endpoint,headers,body}=payload(provider,model,input,key,true)
+  if(m6){
+    await execution('provider',{provider,auth:profile.auth,available:profile.available,localOnly:false,
+      verified:false,direct:false,authorized:!!key,unattended:false})
+    const current=resolveDirect(provider)
+    requireValid(current.key===key&&current.profile.fingerprint===fingerprint,'PROFILE_CHANGED')
+  }
   try{
     stop.throwIfAborted()
     onSend?.()
@@ -358,6 +365,11 @@ async function sendDirect(
     expires=await canvas.authorize({body,endpoint})
     req.signal.throwIfAborted()
     requireValid(expires>Date.now(),'DIRECT_CONSENT_REQUIRED')
+  }
+  if(m6){
+    await execution('provider',{provider,auth:profile.auth,available:profile.available,localOnly:!!req.localOnly,
+      verified:false,direct:false,authorized:!!originalKey&&(!canvas||expires>Date.now()),unattended:false})
+    req.signal.throwIfAborted()
   }
   await req.beforeSend?.()
   const verifiedKey = verify()

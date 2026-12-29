@@ -10,6 +10,43 @@ const tile=(label,num,note='')=>`<div><small>${label}</small><strong>${num}</str
 const fillBar=(n,color='var(--ud-accent)')=>`<svg class="ud-bar" height="5" width="100%" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="5" fill="var(--ud-track)"/><rect width="${Math.max(0,Math.min(100,n||0))}" height="5" fill="${color}"/></svg>`
 const missing='미보고'
 const localText=(ko,en)=>globalThis.document?.documentElement?.lang==='en'?en:ko
+
+// Resource readings are PC-wide. Token scope and account windows do not apply.
+export function resourceView({settings,metrics:m,active,waiting,engine,quarantined}){
+  const p=settings.limits,agents=active.filter(t=>t.kind==='agent')
+  const modes={save:'절전',balanced:'균형',fast:'성능',custom:'직접 지정'}
+  const number=n=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString('ko-KR'):'—'
+  const slots=(title,n,max,caption)=>tile(title,number(n)+' / '+number(max),caption+fillBar(n/max*100,n>=max?'var(--ask)':undefined))
+  const meter=(title,value,unit,limit,minimum=false)=>{
+    const read=n=>number(n)+(Number.isSafeInteger(n)?unit:'')
+    const alert=limit&&Number.isSafeInteger(value)&&(minimum?value<limit:value>=limit)
+    const note=limit?'재개 조건 '+(minimum?'≥ ':'< ')+read(limit):'별도 제한 없음'
+    return `<article><small>${title}</small><strong class="${alert?'ask':''}">${read(value)}</strong><small>${note}</small></article>`
+  }
+  const tasks=(rows,heading)=>`<section class="ud-box"><div class="ud-pair"><h3>${heading} · ${number(rows.length)}</h3></div>${rows.length?
+    `<div class="ud-scroll"><table class="ud-plan-table"><thead><tr><th>역할 / 작업</th><th>실행</th><th>연결</th><th>모델</th><th>상태 · 재개 조건</th></tr></thead>
+    <tbody>${rows.map(t=>`<tr><th scope="row">${e(roleName(t.role))} <small>· ${t.kind==='check'?'검사':t.kind==='session'?'CLI':'에이전트'}</small></th>
+      <td>${e(t.run)}</td><td>${e(providerName(t.provider))}</td><td>${e(t.model||'—')}</td><td>${e(t.condition)}</td></tr>`).join('')}</tbody></table></div>`:
+    '<small>해당 작업이 없습니다.</small>'}</section>`
+  return `<div class="ud-pair"><h3>PC 전체 · ${Object.hasOwn(modes,settings.mode)?modes[settings.mode]:'—'}</h3><small>설정 변경은 네이티브 앱에서 Alt+7</small></div>
+    ${engine==='M9'||engine==='M8'||engine==='M7'?'<p class="ask">'+engine+' · Rust '+(engine==='M9'?'실제':'격리')+' 프로젝트 · '+(quarantined?'종료 미확인, 쓰기 잠금':'승인 후 백업 및 적용 · 복구 및 Undo 지원')+'</p>':''}
+    ${engine==='M6'?'<p class="ask">M6 · Rust 격리 실행 · 원본 적용 잠금'+(quarantined?' · 종료 확인 불가, 신규 작업 차단':'')+'</p>':''}
+    <section class="ud-tiles">
+      ${slots('실행',new Set(agents.map(t=>t.run)).size,p.runs,'에이전트 실행 기준')}
+      ${slots('역할',agents.length,p.agents,'연결별 최대 '+number(p.provider))}
+      ${slots('로컬 역할',agents.filter(t=>t.local).length,p.local,'로컬 모델')}
+      ${slots('검사',active.filter(t=>t.kind==='check').length,p.checks,'동시 검사')}
+      ${slots('CLI 세션',active.filter(t=>t.kind==='session').length,p.sessions,'현재 점유')}
+      ${tile('대기',number(waiting.length),'시작 전 작업')}
+    </section>
+    <section class="ud-box"><div class="ud-predictions">
+      ${meter('시스템 CPU',m.cpu,'%',p.cpu)}${meter('앱 CPU',m.appCpu,'%')}
+      ${meter('가용 RAM',m.availableMiB,' MiB',p.memory,true)}${meter('앱 전용 메모리',m.appMiB,' MiB',p.private)}
+      ${meter('CLI 전용 메모리',m.cliMiB,' MiB')}${meter('GPU 최고 엔진',m.gpu,'%',p.gpu)}
+      ${meter('전용 VRAM 사용',m.vramMiB,' MiB')}${meter('여유 VRAM 추정',m.vramFreeMiB,' MiB',p.vram,true)}
+    </div><p class="ud-hint">GPU 및 VRAM 조건은 로컬 작업에만 적용됩니다. 첫 측정과 읽을 수 없는 값은 — 로 표시됩니다.</p></section>
+    ${tasks(waiting,'대기 중')}${tasks(active,'진행 중')}`
+}
 const callModel=r=>r.model||'기본 모델 · 이름 미보고'
 const hint=(label)=>`<p class="ud-hint">${label}</p>`
 function dailyBars(rows,asOf,key,days=7){

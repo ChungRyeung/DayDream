@@ -37,6 +37,7 @@ import {
   errorText,
   fold,
   json,
+  pcCommand,
 } from './ui.js'
 import {
   mayRerun,
@@ -605,7 +606,7 @@ function runNode(s, n) {
     cb('gemini-consult','Gemini CLI 자문 열기 · 이어서 질문','chat','tiny','data-id="'+e(n.id)+'"'):''}
  ${n.config.advisor&&n.config.advisor!=='off'&&r.team?.human?.[n.id]&&!r.team.human[n.id].answer?
   '<section class="card"><b>PC 터미널에서 자문 요청</b><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+
-    e('.\\daydream.cmd advise '+r.id+' '+n.id)+'</pre><p class="note">15분 안에 최종 답변을 선택하세요. 자문을 건너뛰고 직접 답할 수도 있습니다.</p></section>':''}
+    e(pcCommand+' advise '+r.id+' '+n.id)+'</pre><p class="note">15분 안에 최종 답변을 선택하세요. 자문을 건너뛰고 직접 답할 수도 있습니다.</p></section>':''}
  ${n.kind === 'Check' && r.team.winner ? kv('첫 통과 후보', r.team.winner) : ''}
  ${['Check', 'Retry'].includes(n.kind) ? (r.team?.rounds || []).map((round, i) => fold('이전 후보 ' + (i + 1), checkInfo(round.check) + (round.patch ? fold('검사한 변경', diff(round.patch)) : ''))).join('') : ''}
  ${x?.patch ? fold(s.graph.stopAt&&!ofKind(s.graph,'Check')?'역할별 변경안 · 후보 검사 전':'실제 변경', diff(x.patch), true) : ''}

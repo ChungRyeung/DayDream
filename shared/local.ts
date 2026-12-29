@@ -10,7 +10,9 @@ export function sha(value: string | Buffer) {
 }
 export function challenge(token: string, nonce: string) {
   return createHmac('sha256', token)
-    .update('Agent Canvas PC ' + nonce)
+    .update(process.env.DAYDREAM_M9==='1'
+      ? 'DayDream M9 '+process.env.DAYDREAM_M9_GENERATION+' '+nonce
+      : 'Agent Canvas PC ' + nonce)
     .digest('hex')
 }
 export function hashBody(value: unknown) {

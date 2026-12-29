@@ -1,0 +1,8 @@
+# Local compatibility implementation for vt100 only. Never publish this package.
+[package]
+name = "unicode-width"
+version = "0.2.3+daydream.6"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Private single-character width adapter for the pinned DayDream xterm.js Unicode 6 terminal"

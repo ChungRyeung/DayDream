@@ -1,13 +1,26 @@
 import { randomBytes } from 'node:crypto'
-import { renameSync, writeFileSync, unlinkSync, readFileSync } from 'node:fs'
+import { renameSync, writeFileSync, unlinkSync, readFileSync, realpathSync } from 'node:fs'
 import { host, port } from '../shared/contracts.ts'
 import { home, tokenPath } from '../shared/local.ts'
 import { secureHome } from './profile.ts'
 import { Store } from './store.ts'
 import { codeOf, Engine } from './engine.ts'
 import { createServer } from './server.ts'
+import {executionPin,m6,m8,m9,milestone,requireM7Profile} from './rust-host.ts'
+import {automationEnabled} from './native-cutover.ts'
+import {basename,dirname,join,relative} from 'node:path'
 
 async function serve() {
+  requireM7Profile(home)
+  if(m6&&!m9){
+    const parent=dirname(home),root=process.env.DAYDREAM_M6_ROOT
+    if(!process.env.AC_HOME||process.env.AC_STUDIO_PREVIEW!=='1'||!root||
+      basename(home)!=='profile'||basename(parent)!=='DayDream-'+milestone||
+      relative(realpathSync.native(root),join(parent,'projects'))||
+      (!m8&&(process.env.AC_REMOTE_ORIGIN||process.env.AC_BOT_WEBHOOK==='1')))
+      throw Error(milestone+'_PROFILE_REQUIRED')
+  }
+  if(m6)executionPin()
   secureHome(home)
   const store = new Store(home)
   const token = randomBytes(32).toString('hex')
@@ -29,7 +42,7 @@ async function serve() {
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   try {
-    if (process.env.AC_BOT_WEBHOOK === '1') await app.bots.hooks.start()
+    if (automationEnabled&&process.env.AC_BOT_WEBHOOK === '1') await app.bots.hooks.start()
     if (process.env.AC_REMOTE_ORIGIN) {
       const remotePort = Number(process.env.AC_REMOTE_PORT ?? 8766)
       if (!remotePort) throw new Error('REMOTE_PORT_INVALID')

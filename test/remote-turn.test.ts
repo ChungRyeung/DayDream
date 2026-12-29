@@ -1,3 +1,4 @@
+import {mobileVersion} from '../daemon/rust-mobile-shell.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -128,7 +129,7 @@ async function fixture(t: TestContext, team = false, cloud = false) {
         host: 'phone.example',
         origin,
         'sec-fetch-site': 'same-origin',
-        'x-forwarded-proto': 'https',
+        'x-forwarded-proto': 'https', 'x-daydream-mobile':mobileVersion,
         'idempotency-key': key,
         ...extra,
       },
@@ -295,15 +296,30 @@ test('V30 / P3-3: retry a questioned cloud coding role with a published Ollama m
   const old = parent.team!.roles.code
   const cloudProfile = hashBody([old.provider, old.model, old.identity])
   const path = parent.id + '/retry'
-  const retry = {
+  const draft = {
     stateVersion: detail.stateVersion,
     cursor: detail.cursor,
     role: writer.id,
     profile: local.id,
     memo: 'Use 2 and keep the public name.',
     answerId: writer.questionId,
-    allowSend: true,
   }
+  const preview = path + '/preview'
+  await mobile(path, { ...draft, allowSend: true }, 403)
+  const expired = await mobile(preview, draft)
+  assert.ok(expired.expires > Date.now())
+  const clock = t.mock.method(Date, 'now', () => expired.expires)
+  try {
+    const denied = await mobile(path, { ...draft, ticket: expired.ticket, allowSend: true }, 409)
+    assert.equal(denied.error, 'RETRY_PREVIEW_EXPIRED')
+  } finally {
+    clock.mock.restore()
+  }
+  const plan = await mobile(preview, draft)
+  assert.equal(plan.role, writer.id)
+  assert.notEqual(plan.ticket, expired.ticket)
+  const retry = { ...draft, ticket: plan.ticket, allowSend: true }
+  await mobile(path, { ...draft, ticket: plan.ticket }, 403)
   for (const extra of [
     { assignment: { provider: 'ollama', model } },
     { provider: 'antigravity' },
@@ -313,8 +329,10 @@ test('V30 / P3-3: retry a questioned cloud coding role with a published Ollama m
     { dir: 'another-project' },
     { profile: 'f'.repeat(64) },
     { profile: cloudProfile },
-  ])
+  ]) {
+    await mobile(preview, { ...draft, ...extra }, 403)
     await mobile(path, { ...retry, ...extra }, 403)
+  }
   assert.equal(calls.length, 2)
   assert.equal(store.list().length, 1)
   const { runId } = await mobile(path, retry)

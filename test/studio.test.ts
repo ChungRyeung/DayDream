@@ -259,14 +259,35 @@ test('exited parked sessions free the eight-console limit without waiting for th
 test('output retention reports gaps and paginates queued chunks without duplication', async (t) => {
   const { running, read } = await fixture(t)
   const { id, proc } = await running()
-  proc.onData(Buffer.alloc(1024 * 1024 + 1, 65))
-  const [tail] = await read(cursor(id))
+  // Each 32 KiB block gets its own sequence. Evict the first block, then
+  // drain the remaining pages before exercising the 256-block limit.
+  const block = 32 * 1024
+  const output = Buffer.alloc(1024 * 1024 + 1)
+  for (let i = 0; i < output.length; i += block) output.fill(i / block, i, Math.min(i + block, output.length))
+  proc.onData(output)
+  let [tail] = await read(cursor(id))
   assert.equal(tail.skipped, true)
-  assert.ok(decode(tail).length <= 1024 * 1024)
+  assert.equal(decode(tail).length, 128 * 1024)
+  const pages = [decode(tail)]
+  while (tail.more) {
+    const [next] = await read(cursor(id, tail.cursor))
+    assert.equal(next.skipped, false)
+    assert.ok(next.cursor > tail.cursor && next.cursor <= 33)
+    const bytes = decode(next)
+    assert.ok(bytes.length > 0 && bytes.length <= 128 * 1024)
+    pages.push(bytes)
+    tail = next
+  }
+  assert.equal(tail.cursor, 33)
+  assert.deepEqual(Buffer.concat(pages), output.subarray(block))
   for (let n = 0; n < 260; n++) proc.onData(Buffer.from([n % 256]))
   const [first] = await read(cursor(id, tail.cursor))
   const [last] = await read(cursor(id, first.cursor))
   assert.equal(first.skipped, false)
+  assert.equal(first.more, true)
+  assert.equal(first.cursor, tail.cursor + 256)
+  assert.equal(last.skipped, false)
+  assert.equal(last.more, false)
   assert.equal(last.cursor, tail.cursor + 260)
   assert.deepEqual(
     Buffer.concat([decode(first), decode(last)]),

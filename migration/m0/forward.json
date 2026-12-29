@@ -1,0 +1,36 @@
+{
+  "commit": "746d49d157fb0a409df37ff38ba0c9ed191e698c",
+  "mode": "forward",
+  "node": "v26.13.0",
+  "arch": "x64",
+  "logicalCpus": 16,
+  "started": "2026-12-27T03:25:34.313Z",
+  "overrides": [
+    "test/flow-engine.test.ts",
+    "test/journal.test.ts",
+    "test/release.test.ts",
+    "test/remote-turn.test.ts",
+    "test/remote.test.ts",
+    "test/studio.test.ts",
+    "test/swarm.test.ts",
+    "test/tui-cli.test.ts",
+    "web/tests/canvas-advanced.test.js",
+    "web/tests/canvas.test.js",
+    "web/tests/focus.test.js",
+    "web/tests/mobile.test.js"
+  ],
+  "typecheck": {
+    "exit": 0,
+    "elapsedMs": 682
+  },
+  "suite": {
+    "exit": 0,
+    "elapsedMs": 140140,
+    "tests": 695,
+    "pass": 692,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 3,
+    "todo": 0
+  }
+}

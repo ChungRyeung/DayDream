@@ -2,6 +2,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { createInterface } from 'node:readline/promises'
 import { clean } from '../shared/contracts.ts'
 import type { connect } from './client.ts'
+import {executionSync,m8} from '../daemon/rust-host.ts'
 
 type Api = Awaited<ReturnType<typeof connect>>['api']
 export type RemoteOptions = { origin: string; port: number }
@@ -12,7 +13,13 @@ export function remoteOptions(origin?: string, port?: string): RemoteOptions | u
   const value = port ?? '8766'
   if (!/^\d{4,5}$/.test(value) || +value < 1024 || +value > 65535 || [8765, 8767].includes(+value))
     throw new Error('REMOTE_PORT_INVALID')
-  return { origin: new URL(origin).origin, port: Number(value) }
+  const url=new URL(origin)
+  if(m8){
+    const secure=url.protocol==='https:'&&!url.username&&!url.password&&url.pathname==='/'&&!url.hash&&!url.search
+    try{executionSync('commands.remote',{secure,port:Number(value)})}
+    catch(e){throw Error((e as Error).message)}
+  }
+  return { origin:url.origin, port:Number(value) }
 }
 
 export async function enableRemote(api: Api, options: RemoteOptions) {

@@ -1,3 +1,4 @@
+import {pcCommand} from './rust-cli.ts'
 import type {connect} from './client.ts'
 import {readLease} from './manual.ts'
 import {clean,id,looksSecret,type Run} from '../shared/contracts.ts'
@@ -126,7 +127,7 @@ export async function showOfficialHandoff(api:Api,runId:string,provider:string,r
     '민감한 정보가 없는지 읽고, 전송이 허용된 부분만 공식 도구에 직접 전달하세요.',
     '공식 도구에서 같은 자료와 권한을 사용한 세션만 직접 이어가세요. 이전 문맥이 불분명하면 새 대화에서 시작하세요.',
     '원본이나 DayDream 관리 폴더를 외부 CLI에 연결하지 마세요. 직접 검토한 제안만 편집 사본에 저장하세요.',
-    '사본 열기  .\\daydream.cmd open '+run.id+' --code',
-    '저장한 변경 수집  .\\daydream.cmd handoff '+run.id,
+    `사본 열기  ${pcCommand} open `+run.id+' --code',
+    `저장한 변경 수집  ${pcCommand} handoff `+run.id,
   ].join('\n'))
 }

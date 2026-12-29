@@ -22,7 +22,15 @@ const names = {
 }
 const reasons = {
   STUDIO_PC_ONLY: '이 PC에서 직접 열어 주세요.',
-  TERMINAL_GONE: '세션이 만료되었습니다.',
+  NATIVE_VIEW_UNAVAILABLE: '이 PC에서 네이티브 실행 창을 사용할 수 없습니다. 기존 스튜디오를 계속 사용하세요.',
+  NATIVE_VIEW_EXPIRED: '네이티브 창 연결이 만료되었습니다. 최신 실행 또는 저장 버전을 확인하고 다시 열어 주세요.',
+  NATIVE_VIEW_DENIED: '현재 실행 또는 저장한 흐름은 이 PC의 네이티브 창에 연결할 수 없습니다.',
+  NATIVE_VIEW_ACTIVE: '이미 연결된 네이티브 창이 있습니다. 먼저 그 창을 닫아 주세요.',
+  NATIVE_NODE_CHANGED: '노드 구성이 달라졌습니다. 최신 흐름을 확인하고 다시 선택하세요.',
+  NATIVE_VIEW_PROTOCOL: '네이티브 실행 창과 스튜디오의 연결 형식이 맞지 않습니다. 버전을 확인하세요.',
+  NATIVE_VIEW_TIMEOUT: '네이티브 실행 창이 응답하지 않아 동기화를 중지했습니다.',
+  TERMINAL_GONE: '세션이 만료되었거나 인계 코드가 현재 호출과 맞지 않습니다.',
+  TTY_IN_USE: '다른 창에서 이 CLI를 사용 중입니다. 원래 창에서 먼저 입력권을 인계하세요.',
   TERMINAL_LIMIT: '다른 탭의 터미널을 먼저 닫으세요.',
   PTY_PROCESS_EXIT: 'CLI가 종료되었습니다.',
   PTY_START_FAILED: 'Windows 터미널을 시작하지 못했습니다.',
@@ -85,6 +93,7 @@ function layout() {
  <div class="st-work">
  <section class="st-left"><div class="st-tabs">
  <div>${btn('participate', '참여 CLI', 'terminal')}${btn('workflow', '실행 입출력', 'layers')}${btn('cli', '독립 CLI', 'grid')}</div>
+ <button type="button" data-studio="native" hidden></button>
  <span class="st-count"></span>
  <button type="button" data-daydream-menu class="tiny" title="명령 팔레트 · Ctrl+K" aria-label="명령 팔레트">⌘</button>
  <button type="button" class="tiny" data-usage-dashboard title="사용량 대시보드">${icon('usage',15)} 사용량</button>
@@ -188,6 +197,128 @@ export function writeTerminalFrame(slot,frame,ready,parsed) {
   } : undefined
   if(frame.data)term.write(Uint8Array.from(atob(frame.data),c=>c.charCodeAt(0)),finish)
 }
+// Mirror the public conditions in daemon/native-view.ts. The daemon also
+// checks its live controller and owner on every request.
+export function nativeLiveEligible(run) {
+  return !!run?.team?.roles && !!run.attemptId && !run.collected && !run.supersededBy &&
+    !run.input?.automation && !run.input?.localInference &&
+    (!run.sessionState || run.sessionState === 'open') &&
+    (!run.editLease || run.editLease.status === 'collected') &&
+    ['queued','running','paused','waiting_hook_approval','waiting_handoff',
+      'waiting_tool_approval','preparing'].includes(run.state)
+}
+
+// A passive companion for the current tab. Only identifiers cross this
+// boundary. The daemon reads the chosen execution or persisted flow version.
+export function nativeViewBridge({ post, scope, select, render, toast, later = setTimeout, clear = clearTimeout }) {
+  let session
+  const valid = (ctx, id) => typeof id === 'string' && (!id ||
+    Object.hasOwn(ctx.run?.team?.roles ?? {}, id) ||
+    !!(ctx.run ? ctx.run.input?.graph : ctx.graph)?.nodes?.some(node => node.id === id))
+  function context() {
+    const s = scope()
+    if (!s?.owner) return
+    if (s.run) {
+      if (!s.run.team?.roles || !s.run.id || s.flowId !== undefined || s.version !== undefined) return
+    } else if (!s.flowId || !Number.isSafeInteger(s.version) || s.version < 1 || !s.graph?.nodes?.length) return
+    return { ...s, selected: valid(s, s.selected) ? s.selected : '' }
+  }
+  function matches(s, ctx) {
+    return session === s && !!ctx && !ctx.history && s.owner === ctx.owner &&
+      s.source.runId === ctx.run?.id && s.source.flowId === ctx.flowId && s.source.version === ctx.version
+  }
+  async function release(s, notify = false) {
+    if (!s.view) return
+    try {
+      await post('/studio/native/close', { owner: s.owner, view: s.view })
+    } catch (error) {
+      if (notify && !session && error.message !== 'NATIVE_VIEW_EXPIRED')
+        toast('네이티브 실행 창의 종료를 확인하지 못했습니다. 창에서 직접 닫아 주세요.')
+    }
+  }
+  function stop(notify = false) {
+    const s = session
+    if (!s) return
+    session = undefined
+    clear(s.timer)
+    void release(s, notify)
+  }
+  function refresh() {
+    const ctx = context()
+    if (session && !matches(session, ctx)) stop()
+    if (session && ctx.selected !== session.observed) {
+      session.observed = ctx.selected
+      session.sequence++
+    }
+    render(!ctx ? 'hidden' : ctx.history ? 'history' :
+      !session ? 'idle' : session.view ? 'active' : 'opening')
+    return ctx
+  }
+  function fail(s, reason) {
+    if (session !== s) return
+    stop()
+    refresh()
+    toast(message(Object.hasOwn(reasons, reason) ? reason : 'NATIVE_VIEW_UNAVAILABLE'))
+  }
+  async function poll(s) {
+    if (session !== s) return
+    const ctx = refresh()
+    if (!matches(s, ctx)) return
+    const { owner, source, view, sequence } = s
+    const { selected } = ctx
+    const body = { owner, ...source, selected, protocol: 2 }
+    const change = selected !== s.ack
+    s.timer = later(() => fail(s, 'NATIVE_VIEW_TIMEOUT'), 8000)
+    try {
+      const reply = view
+        ? await post('/studio/native/sync', { ...body, view, change })
+        : await post('/studio/native/open', body)
+      clear(s.timer)
+      if (!view && typeof reply?.view === 'string' && reply.view) s.view = reply.view
+      if (session !== s) {
+        // A cancelled launch can finish after the user changes runs or closes Studio.
+        if (!view) void release(s)
+        return
+      }
+      const now = refresh()
+      if (!matches(s, now)) return
+      if (!view) {
+        if (!s.view || reply.protocol !== 2) return fail(s, 'NATIVE_VIEW_PROTOCOL')
+        s.ack = selected
+      } else {
+        if (!Number.isSafeInteger(reply?.revision) || reply.revision < 0 || !valid(now, reply.selected))
+          return fail(s, 'NATIVE_VIEW_PROTOCOL')
+        if (reply.revision >= s.revision) {
+          s.revision = reply.revision
+          // Account for the value already sent, even if another click arrived
+          // during the request. Never apply a late reply over that newer choice.
+          s.ack = selected
+          if (sequence === s.sequence && reply.selected && reply.selected !== selected) {
+            if (select(source.runId ?? source.flowId, reply.selected) !== false) s.ack = reply.selected
+          }
+        }
+      }
+      if (session === s) s.timer = later(() => void poll(s), 350)
+    } catch (error) {
+      fail(s, error.message)
+    }
+  }
+  function toggle() {
+    if (session) {
+      stop(true)
+      refresh()
+      return
+    }
+    const ctx = refresh()
+    if (ctx && !ctx.history) {
+      const source = ctx.run ? { runId: ctx.run.id } : { flowId: ctx.flowId, version: ctx.version }
+      session = { owner: ctx.owner, source, observed: ctx.selected, sequence: 0, revision: -1 }
+      void poll(session)
+    }
+  }
+  return { refresh, toggle, stop }
+}
+
 export function createStudio({ root, get, post, toast, current, runs, focus, canvas, pick, selection, viewed, viewAttempt, drafting, dock, events:onEvents }) {
   let docked=false, selectedRole='', releaseGrip
   const $ = (q) => root.querySelector(q),
@@ -205,6 +336,38 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     zoom = '',
     events = []
   let participants
+  const native = nativeViewBridge({
+    post, toast,
+    select(id, role) {
+      if (root.querySelector('dialog[open]')) return false
+      // Highlight only. Never redirect a PC keyboard to another PTY or leave
+      // it attached to an old role when the user returns from the viewer.
+      const active = root.ownerDocument.activeElement
+      const card = active?.closest('[data-part-role]')
+      if (card && root.contains(card) && card.dataset.partRole !== role && active.closest('.st-tty'))
+        active.blur()
+      pickRole(id, role, true)
+    },
+    scope() {
+      if (!nativeLiveEligible(run) || root.hidden || mode === 'cli' || drafting() || current()?.id !== run.id) return
+      const history = Object.keys(run.team.roles).some(role => !!viewed?.(run.id, role))
+      return { owner, run, selected: selectedRole, history }
+    },
+    render(state) {
+      const el = button('native')
+      if (!el || el.dataset.phase === state) return
+      el.dataset.phase = state
+      el.hidden = state === 'hidden'
+      el.disabled = state === 'history'
+      el.setAttribute('aria-pressed', String(state === 'active'))
+      const label = state === 'active' ? '네이티브 창 닫기' :
+        state === 'opening' ? '창 열기 취소' : '네이티브 창 · 읽기 전용'
+      el.title = state === 'history' ? '과거 회차와 고정 화면에서는 열 수 없습니다. 현재 회차로 돌아오세요.' :
+        label + ' · 이 PC에서 선택한 역할을 동기화합니다. CLI 입력이나 실행 제어는 제공하지 않습니다.'
+      el.setAttribute('aria-label', el.title)
+      el.textContent = label
+    },
+  })
   const linked = new Map()
   const owns = (s) => (s.target ? linked.get(s.target.call) : slots.get(s.role)) === s
   const slots = new Map(),
@@ -280,15 +443,17 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     if (mode === 'workflow') paintIO()
     participants?.sync(run, live)
     if(changed && run)follow(run.id,selection())
+    native.refresh()
     syncSwarm()
   }
-  function follow(id,role){
+  function follow(id,role,observer=false){
     if(root.hidden||!run||id!==run.id)return
     selectedRole=role||''
+    native.refresh()
     syncSwarm()
     if(mode==='cli' && docked)showMode('participate')
     const agent=Object.hasOwn(run.team?.roles||{},selectedRole)?selectedRole:''
-    participants?.focusRole(agent)
+    participants?.focusRole(agent, observer)
     orch?.focusRole(selectedRole)
     highlightIO()
   }
@@ -298,10 +463,10 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     $('.st-reconnecting').hidden=!waiting||mode!=='participate'
     if(waiting && area.querySelector('dialog[open]'))area.querySelector('dialog').close()
   }
-  function pickRole(id,role){
+  function pickRole(id,role,observer=false){
     if(!run||id!==run.id||(!Object.hasOwn(run.team?.roles||{},role)&&!run.input.graph?.nodes.some(n=>n.id===role)))return
     pick(id,role)
-    follow(id,role)
+    follow(id,role,observer)
   }
   function highlightIO(){
     for(const row of root.querySelectorAll('.st-managed article')){
@@ -356,6 +521,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   }
   function showMode(value) {
     mode = value
+    native.refresh()
     syncSwarm()
     const cli = mode === 'cli'
     $('.st-terminal').hidden = !cli
@@ -816,6 +982,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   }
   function hide() {
     if(root.hidden)return
+    native.stop()
     if(docked)setDock(false)
     sessionStorage.removeItem('ddDock')
     document.body.classList.remove('studio-open')
@@ -950,6 +1117,8 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
   }
   async function act(key, s) {
     switch (key) {
+      case 'native':
+        return native.toggle()
       case 'split': {
         const on=!docked
         if(mode==='cli')showMode('participate')

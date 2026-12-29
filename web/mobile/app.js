@@ -19,6 +19,8 @@ const dock = document.querySelector('#dock')
 const modal = document.querySelector('#sheet')
 const status = document.querySelector('#notice')
 const s = { page: 'home', online: false }
+const mobileVersion = '1.1.0-mobile-9'
+let updateNeeded=false
 let invitation,
   claim,
   pairingTimer,
@@ -200,18 +202,67 @@ function notice(message) {
   clearTimeout(noticeTimer)
   noticeTimer = setTimeout(() => (status.textContent = ''), 2700)
 }
+function updateScreen(){
+  if(!updateNeeded){
+    updateNeeded=true
+    clearTimeout(pairingTimer)
+    reset()
+    invitation=claim=undefined
+    clearTimeout(noticeTimer)
+    status.textContent=''
+  }
+  const en=locale()==='en'
+  page.innerHTML='<div class="intro" role="alert"><h1>'+
+    (en?'Update DayDream':'DayDream 업데이트 필요')+'</h1><p>'+
+    (en?'This screen no longer matches your PC. Refresh, then check pending receipts before sending anything again. Request a new QR if pairing was interrupted.':
+      'PC와 휴대폰 화면의 버전이 다릅니다. 새로고침한 뒤 미확인 접수부터 확인하세요. 연결 중이었다면 PC에서 새 QR을 발급하세요.')+
+    '</p><button type="button" data-update>'+ (en?'Update and reload':'업데이트 및 새로고침')+'</button></div>'
+  const button=page.querySelector('[data-update]')
+  if(button)button.onclick=async()=>{
+    button.disabled=true
+    try{
+      const reg=registration??await navigator.serviceWorker?.getRegistration()
+      await reg?.update()
+      if(reg?.installing){
+        await new Promise((resolve,reject)=>{
+          const next=reg.installing
+          const timer=setTimeout(()=>reject(Error('update')),12000)
+          const check=()=>{
+            if(!['activated','redundant'].includes(next.state))return
+            clearTimeout(timer)
+            if(next.state==='activated')resolve()
+            else reject(Error('update'))
+          }
+          next.addEventListener('statechange',check)
+          check()
+        })
+      }
+      location.reload()
+    }catch{
+      button.disabled=false
+      notice(en?'Reconnect to the PC and try again.':'PC와의 연결을 확인한 뒤 다시 시도하세요.')
+    }
+  }
+}
 async function api(path, body, extra = {}) {
+  if(updateNeeded)throw Object.assign(Error('API'),{status:412,code:'MOBILE_UPDATE_REQUIRED'})
   const res = await fetch('/api' + path, {
     method: body ? 'POST' : 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',
-    headers: body ? { 'Content-Type': 'application/json', ...extra } : extra,
+    headers: { ...(body?{'Content-Type':'application/json'}:{}), ...extra, 'X-DayDream-Mobile':mobileVersion },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(body ? 90000 : 15000),
   })
+  const revision=res.headers?.get?.('x-daydream-mobile')
+  if(revision&&revision!==mobileVersion){
+    updateScreen()
+    throw Object.assign(Error('API'),{status:412,code:'MOBILE_UPDATE_REQUIRED'})
+  }
   if (!res.ok) {
     const data = await res.json().catch(() => null)
+    if(data?.error==='MOBILE_UPDATE_REQUIRED')updateScreen()
     throw Object.assign(Error('API'), { status: res.status, code: data?.error })
   }
   return res.json()
@@ -250,6 +301,7 @@ function clearDevice() {
   clearTimeout(noticeTimer)
 }
 function unpaired(message) {
+  if(updateNeeded)return updateScreen()
   reset()
   clearDevice()
   scheduleReminders(false)
@@ -264,6 +316,7 @@ function expired() {
   unpaired(pairedOnce ? '인증이 만료되었거나 연결이 해제되었습니다. 새 QR로 다시 연결하세요.' : '')
 }
 function connectionLost() {
+  if(updateNeeded)return updateScreen()
   reset()
   clearAlerts([])
   status.textContent = ''
@@ -422,6 +475,7 @@ function refreshDeadlines() {
   deadlineTimer = setTimeout(refreshDeadlines, Math.min(next - now, 2_147_483_647))
 }
 function render() {
+  if(updateNeeded)return updateScreen()
   if (!s.online) return
   const meterOpen = page.querySelector('.meter')?.open
   topbar.innerHTML = ui.header(s.page === 'detail', s.page === 'home' ? 0 : s.snapshot.unconfirmed?.length)
@@ -558,6 +612,7 @@ function pulse() {
   watchdog = setTimeout(connectionLost, 18000)
 }
 async function connect() {
+  if(updateNeeded)return updateScreen()
   if (document.hidden || claim || invitation || (pairBusy && !pairedOnce)) return
   reset()
   page.innerHTML = '<p class="empty" role="status">PC와 동기화하는 중…</p>'
@@ -890,7 +945,7 @@ window.addEventListener('beforeinstallprompt', (event) => {
 export function start(token) {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker
-      .register('/sw.js')
+      .register('/sw.js',{updateViaCache:'none'})
       .then(() => navigator.serviceWorker.ready)
       .then(async(reg) => {
         registration=reg
@@ -903,6 +958,7 @@ export function start(token) {
       })
       .catch(() => {})
     navigator.serviceWorker.addEventListener('message', (event) => {
+      if(event.data?.type==='shell-version'&&event.data.version!==mobileVersion)return updateScreen()
       if (event.data === 'mobile-home' && !s.pending) {
         s.page = 'home'
         s.botId = s.runId = undefined

@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { databaseReport, transferProfile } from '../daemon/transition.ts'
 import { Store } from '../daemon/store.ts'
 import { Engine } from '../daemon/engine.ts'
+import { Writer } from '../daemon/journal.ts'
 import { createServer } from '../daemon/server.ts'
 import { Ownership } from '../daemon/ownership.ts'
 import type { Run, ReceiptView } from '../shared/contracts.ts'
@@ -121,7 +122,7 @@ async function fixture(t: TestContext, { existing = false, edit = false, second 
     generation: final.generation,
     postTest: false,
   }
-  async function crash(phase: string, undo = false, key = randomUUID()) {
+  async function crash(phase: string, undo = false, key = randomUUID(), mode: 'restart' | 'transfer' = 'restart') {
     await ctx.close()
     const result = spawnSync(
       process.execPath,
@@ -137,30 +138,59 @@ async function fixture(t: TestContext, { existing = false, edit = false, second 
       { encoding: 'utf8', windowsHide: true, timeout: 30000 },
     )
     assert.equal(result.status, 77, result.stderr + ' ' + result.stdout)
-    if (phase !== 'preparing' && phase !== 'applied') {
-      const source = transferProfile(home)
+    if (mode === 'transfer') {
+      const transfer = (confirm?: string, boundary?: (stage: string) => void) =>
+        transferProfile(home, confirm, boundary, registry)
+      const report = (resume?: string) => databaseReport(home, resume, registry)
+      const source = transfer()
       assert.equal(source.unresolved.length, 1)
+      assert.equal(source.ownershipConfirmed, true)
+      // A matching profile digest cannot substitute for the registry holding the pending write.
+      assert.throws(
+        () => transferProfile(home, source.digest, undefined, join(dir, 'missing-owners')),
+        { status: 423, message: 'OWNERSHIP_UNCONFIRMED' },
+      )
       const stop = undo ? 'switched' : 'verified'
       assert.throws(
         () =>
-          transferProfile(home, source.digest, (s) => {
+          transfer(source.digest, (s) => {
             if (s === stop) throw new Error('simulate power loss')
           }),
         /simulate power loss/,
       )
-      assert.throws(() => transferProfile(home), /DATABASE_RECOVERY_ONLY/)
-      assert.throws(() => transferProfile(home, source.digest), /DATABASE_RECOVERY_ONLY/)
-      const pending = databaseReport(home)
+      assert.throws(() => transfer(), /DATABASE_RECOVERY_ONLY/)
+      assert.throws(() => transfer(source.digest), /DATABASE_RECOVERY_ONLY/)
+      const pending = report()
       assert.ok('confirm' in pending && pending.confirm)
       assert.equal(pending.stages.at(-1), stop)
       assert.deepEqual(pending.unresolved, source.unresolved)
-      assert.throws(() => databaseReport(home, source.digest), /TRANSFER_STALE/)
-      const reconciled = databaseReport(home, pending.confirm)
+      assert.throws(() => report(source.digest), /TRANSFER_STALE/)
+      const reconciled = report(pending.confirm)
       assert.ok('keptActive' in reconciled && reconciled.keptActive)
       assert.deepEqual(reconciled.pending, [])
-      assert.deepEqual(transferProfile(home), source)
-      const migrated = transferProfile(home, source.digest)
+      assert.deepEqual(transfer(), source)
+      const migrated = transfer(source.digest)
       assert.equal(migrated.digest, source.digest)
+      // A transferred pending receipt must be resolved offline before a normal restart.
+      assert.throws(() => new Store(home), { status: 503, message: 'FILE_RECOVERY_REQUIRED' })
+      const offline = new Store(home, true)
+      try {
+        const owners = new Ownership(offline, registry)
+        try {
+          const writer = new Writer(offline, owners)
+          const id = source.unresolved[0]
+          const preview = await writer.recoverOffline(id, false)
+          assert.ok('confirm' in preview && preview.confirm)
+          await assert.rejects(writer.recoverOffline(id, false, source.digest), /STALE_CONFIRMATION/)
+          await writer.recoverOffline(id, false, preview.confirm)
+          assert.equal(owners.markers().length, 0)
+        } finally {
+          owners.close()
+        }
+      } finally {
+        offline.close()
+      }
+      assert.deepEqual(transfer().unresolved, [])
     }
     ctx = start()
     const after = ctx.store.get(run.id)
@@ -285,6 +315,22 @@ test('hard stop before backup cannot auto-apply', async (t) => {
   assert.equal(r.state, 'aborted_before_write')
   assert.equal(await readFile(f.file, 'utf8'), initial)
 })
+for (const [phase, expected] of [
+  ['backup_verified', 'aborted_before_write'],
+  ['after_os_write', 'failed_rolled_back'],
+  ['effect_confirmed', 'undone'],
+] as const) {
+  test('offline recovery after profile transfer at ' + phase, async (t) => {
+    const f = await fixture(t, { second: true })
+    const undo = phase === 'effect_confirmed'
+    if (undo) assert.equal((await f.call(f.root + '/apply', f.approval)).state, 'applied')
+    const receipt = await f.crash(phase, undo, randomUUID(), 'transfer')
+    assert.equal(receipt.state, expected)
+    assert.equal(await readFile(f.file, 'utf8'), initial)
+    assert.equal(await readFile(join(f.project, 'two.mjs'), 'utf8'), 'export const x = 1\n')
+    assert.equal(f.engine().writer.registry.markers().length, 0)
+  })
+}
 test('restart between backup verification and pending writes retains an exportable backup', async t => {
   const f = await fixture(t)
   const key = randomUUID()
@@ -322,24 +368,38 @@ test('hard stop between OS effect and receipt confirmation, recovery via existin
   assert.deepEqual(await f.call(f.root + '/apply', f.approval, key), r)
   assert.equal((await f.call(url)).state, 'failed_rolled_back')
 })
-test('interrupted Undo resumes only its unfinished operations', async (t) => {
-  const f = await fixture(t, { second: true })
-  const receipt: ReceiptView = await f.call(f.root + '/apply', f.approval)
-  assert.equal(receipt.state, 'applied', JSON.stringify(receipt))
-  const key = randomUUID()
-  const r = await f.crash('effect_confirmed', true, key)
-  assert.equal(r.state, 'partial')
-  const other = join(f.project, 'two.mjs')
-  await writeFile(other, '// new editor save')
-  const url = '/receipts/' + r.id
-  const { observation } = await f.call(url + '/inspect')
-  const done = await f.call(url + '/recover', { version: r.version, observation })
-  assert.equal(done.state, 'undone', JSON.stringify(done))
-  assert.equal(await readFile(other, 'utf8'), '// new editor save')
-  assert.equal(await readFile(f.file, 'utf8'), initial)
-  assert.deepEqual(await f.call(url + '/undo', { version: receipt.version }, key), r)
-  assert.equal((await f.call(url)).state, 'undone')
-})
+for (const edited of [false, true]) {
+  const suffix = edited ? ' and requires confirmation for an editor save' : ''
+  test('interrupted Undo resumes only its unfinished operations' + suffix, async (t) => {
+    const f = await fixture(t, { second: true })
+    const receipt: ReceiptView = await f.call(f.root + '/apply', f.approval)
+    assert.equal(receipt.state, 'applied', JSON.stringify(receipt))
+    const key = randomUUID()
+    const r = await f.crash('effect_confirmed', true, key)
+    assert.equal(r.state, 'partial')
+    const other = join(f.project, 'two.mjs')
+    if (edited) await writeFile(other, '// new editor save')
+    const url = '/receipts/' + r.id
+    const { observation } = await f.call(url + '/inspect')
+    const done = await f.call(url + '/recover', { version: r.version, observation })
+    if (edited) {
+      assert.equal(done.state, 'partial')
+      assert.equal(done.problem, 'UNDO_CONFLICT')
+      assert.equal(await readFile(other, 'utf8'), '// new editor save')
+      await f.call(url + '/confirm-kept', { version: done.version, observation }, undefined, 409)
+      const fresh = await f.call(url + '/inspect')
+      const kept = await f.call(url + '/confirm-kept', { version: done.version, observation: fresh.observation })
+      assert.equal(kept.state, 'recovered_with_changes')
+    } else {
+      assert.equal(done.state, 'undone', JSON.stringify(done))
+    }
+    assert.equal(await readFile(other, 'utf8'), edited ? '// new editor save' : 'export const x = 1\n')
+    assert.equal(await readFile(f.file, 'utf8'), initial)
+    assert.deepEqual(await f.call(url + '/undo', { version: receipt.version }, key), r)
+    assert.equal((await f.call(url)).state, edited ? 'recovered_with_changes' : 'undone')
+    assert.equal(f.engine().writer.registry.markers().length, 0)
+  })
+}
 test('a damaged backup at the first native barrier stops Apply before any original write', async t => {
   const f = await fixture(t)
   const writer = f.engine().writer

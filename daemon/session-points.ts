@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { auditPoint, contextWidths, rangeMeta } from './rust-contract.ts'
 import { active, clean, handoffPaths, id, isPaid, looksSecret, Problem, sourceRange, type Run, type RunInput } from '../shared/contracts.ts'
 import { z } from '../shared/flow.ts'
 import { hashBody, sha } from '../shared/local.ts'
@@ -54,22 +55,24 @@ function safe(text: string) {
   return text
 }
 
-export function portion(goal: string, range?: z.infer<typeof sourceRange>) {
+export function portion(goal: string, range?: z.infer<typeof sourceRange>, compare=true) {
   if (!range) return goal
   const { start, end } = range
   const selected = goal.slice(start,end)
-  requirePoint(start >= 0 && start < end && end <= goal.length && selected.trim() &&
-    !/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected),'INVALID_SOURCE_RANGE')
+  const accepted=start >= 0 && start < end && end <= goal.length && !!selected.trim() &&
+    !/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(selected)
+  if(compare)auditPoint('range',rangeMeta(goal,range),accepted)
+  requirePoint(accepted,'INVALID_SOURCE_RANGE')
   return safe(selected)
 }
-function material(run: Run, choice: Choice) {
+function material(run: Run, choice: Choice, compare=false) {
   const failure = run.check.candidate?.find(item => item.status === 'failed')
   const error = run.failurePhase || run.reason || run.check.reason || failure?.id
   requirePoint((!choice.summary || run.summary) && (!choice.question || run.question) && (!choice.failure || error))
   const content = {
     decision: choice.decision || undefined,
     unfinished: choice.unfinished || undefined,
-    original: choice.range ? portion(run.input.goal, choice.range) : undefined,
+    original: choice.range ? portion(run.input.goal, choice.range,compare) : undefined,
     summary: choice.summary ? run.summary : undefined,
     pendingQuestion: choice.question ? run.question : undefined,
     failure: choice.failure ? {
@@ -79,7 +82,9 @@ function material(run: Run, choice: Choice) {
   for (const text of [...Object.values(content), ...Object.values(content.failure ?? {})])
     if (typeof text === 'string') safe(text)
   const data = JSON.stringify(content)
-  requirePoint(Buffer.byteLength(data) <= 24 * 1024, 'CONTEXT_LIMIT')
+  const accepted=Buffer.byteLength(data) <= 24 * 1024
+  if(compare)auditPoint('context',contextWidths(data),accepted)
+  requirePoint(accepted, 'CONTEXT_LIMIT')
   return data
 }
 function unsupported(r: Run) {
@@ -180,7 +185,7 @@ export function changePoint(sessions:Sessions,run:Run,body:z.infer<typeof pointI
     expiresAt:new Date(now+choice.hours*3600000).toISOString(),
     choice:{...choice,files:paths},identity:identity(run),
     inputs:hashBody(selectedFiles(sessions,run,paths)),
-    material:sha(material(run,choice)),
+    material:sha(material(run,choice,true)),
   }
   store.save(pointNamespace,session,[...live,point])
   store.checkpoint(run,'manual_point',point.id)
@@ -203,7 +208,7 @@ export function transfer(sessions:Sessions,parent:Run,input:RunInput,provider:st
     return [path,sha(file.content)]
   })
   requirePoint(selected.length===files.length && hashBody(selected)===point.inputs,'CHECKPOINT_FILE_SET_CHANGED')
-  const data=material(parent,point.choice)
+  const data=material(parent,point.choice,true)
   requirePoint(sha(data)===point.material)
   return {
     ref,

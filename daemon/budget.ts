@@ -1,6 +1,7 @@
 import {Problem, type Run, type Team} from '../shared/contracts.ts'
 import {hashBody} from '../shared/local.ts'
-import {canonicalCost, forecast, matchesAgents} from '../web/cost-policy.js'
+import {matchesAgents} from '../web/cost-policy.js'
+import {reservationQuote} from './rust-domain.ts'
 
 // Called in the same synchronous section that acquires the model-call slot.
 // No external billing API is involved. A price plan is an accounting bound
@@ -13,13 +14,13 @@ export function reserveEstimate(run:Run,team:Pick<Team,'planHash'|'calls'|'costL
   const rate=plan.rates.find(r=>r.id===key)
   if(!rate||(graph && !matchesAgents(plan,graph.nodes))||rate.provider!==role.provider||rate.model!==role.model)
     throw new Problem(409,'COST_PLAN_CHANGED')
-  const policy=hashBody([run.id,run.graphHash,team.planHash,canonicalCost(plan)])
+  const {canonical,amount:reservation}=reservationQuote(plan,rate)
+  const policy=hashBody([run.id,run.graphHash,team.planHash,canonical])
   if(!team.costLedger&&team.calls)throw new Problem(409,'COST_PLAN_CHANGED')
   const ledger:NonNullable<Team['costLedger']> = team.costLedger ??= {policy,limit:plan.limit,reserved:0,spent:0,entries:[]}
   if(ledger.policy!==policy || ledger.entries.length!==team.calls)
     throw new Problem(409,'COST_PLAN_CHANGED')
   if(ledger.hold)throw new Problem(409,ledger.hold)
-  const reservation=forecast(rate)
   if(ledger.spent+ledger.reserved+reservation>ledger.limit)
     throw new Problem(409,'COST_PLAN_EXHAUSTED')
   const entry:NonNullable<Team['costLedger']>['entries'][number]={

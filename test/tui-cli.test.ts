@@ -88,6 +88,25 @@ test('V36 · resize, q, raw Ctrl+C, signal and input error restore the terminal,
   }
   assert.equal(plain('\x1b[2Jab\x1b[?25l\u202ec'), 'abc')
 })
+test('native opens one workbench with no run data, flags or outbox replay',async t=>{
+  const {client}=core()
+  let opened=0
+  client.api=async<T>(path:string,body?:object)=>{
+    assert.equal(path,'/native/workbench')
+    assert.deepEqual(body,{})
+    opened++
+    return {opened:true,protocol:3} as T
+  }
+  const log:string[]=[]
+  t.mock.method(console,'log',(line:string)=>log.push(line))
+  await runCli(['native','--json'],async()=>client)
+  assert.deepEqual(JSON.parse(log[0]),{opened:true,protocol:3})
+  for(const args of [['native','extra'],['native','--dir','.']])
+    await assert.rejects(runCli(args,async()=>client),/INVALID_COMMAND/)
+  assert.equal(opened,1)
+  client.api=async()=>{throw Object.assign(Error('missing'),{status:404})}
+  await assert.rejects(runCli(['native'],async()=>client),/NATIVE_DAEMON_REQUIRED/)
+})
 test('V36 · core --json and dashboard skip unsupported bot routes', async (t) => {
   const { client, paths } = core()
   const log: string[] = []
@@ -104,8 +123,8 @@ test('TUI tracks the current workflow CLI without a new run event and observes h
   const run = {
     id, input: { dir: 'demo', goal: '실행' }, state: 'waiting_hook_approval', stateVersion: 2,
     allowedActions: ['hooks', 'hook_decision'], latestCursor: 0, check: { status: 'unverified' },
-    hookRequest: { fingerprint: 'demo' },
-    team: { candidates: [], roles: { code: { id: 'code', attemptId: attempt, provider: 'claude' } } },
+    hookRequest: { id: randomUUID(), fingerprint: 'demo', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+    team: { candidates: [], reviews: [], roles: { code: { id: 'code', attemptId: attempt, provider: 'claude' } } },
   }
   const turn = { role: 'code', attempt, call, interactive: true, attached: true, placed: false,
     provider: 'claude', lines: [{ text: 'private-text' }], editPath: 'private-dir' }
@@ -159,7 +178,8 @@ test('V62 · pipe no-args prints usage without raw mode or any action, deprecate
   const help = cli()
   assert.equal(help.status, 0, help.stderr)
   assert.match(help.stdout, /^DayDream /)
-  assert.match(help.stdout, /daydream\.cmd tui/)
+  const preview=process.env.DAYDREAM_M8==='1'
+  assert.match(help.stdout,preview?/DayDream-M8\.cmd cli tui/:/daydream\.cmd tui/)
   assert.equal(cli('tui').stdout, help.stdout)
   assert.equal(cli('tui', 'invalid').status, 2)
   assert.match(cli('--version').stdout, /^DayDream \d+\.\d+\.\d+\s*$/)
@@ -167,7 +187,7 @@ test('V62 · pipe no-args prints usage without raw mode or any action, deprecate
   assert.doesNotMatch(help.stdout, /\x1b/)
   const undo = cli('undo', '--recover')
   assert.equal(undo.status, 2)
-  assert.match(undo.stderr, /daydream\.cmd recover/)
+  assert.match(undo.stderr,preview?/DayDream-M8\.cmd cli recover/:/daydream\.cmd recover/)
   assert.equal(new Set(commands.map((c) => c.command)).size, 32)
   assert.equal(exits.length, 7)
   assert.deepEqual(

@@ -23,7 +23,7 @@ import {
   writeCopy,
   inside,
 } from './workspace.ts'
-import { readDisk, replaceDisk } from './effects.ts'
+import { readDisk, replaceHandoff } from './effects.ts'
 import { attemptRoot } from './attempt-space.ts'
 import { requiresLocalInference } from './provider-policy.ts'
 import { protectedWorkRoot } from './attempt-space.ts'
@@ -397,14 +397,14 @@ export function registerProjectWorkspace(app: FastifyInstance, engine: Engine) {
     const dir = live(),
       before = await readDisk(dir, selected.path)
     ensure(before.content === selected.content, 'BASE_CHANGED')
-    await replaceDisk(
-      dir,
+    await replaceHandoff(
+      store,
+      b.runId,
       before,
       content,
       async () => {
         ensure(live() === dir, 'STALE_HANDOFF')
       },
-      () => {},
     )
     return { runId: b.runId, version: b.version, hash: sha(content) }
   })

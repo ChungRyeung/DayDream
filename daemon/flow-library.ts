@@ -5,7 +5,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { id, Problem } from '../shared/contracts.ts'
 import { graphSchema, z } from '../shared/flow.ts'
 import { hashBody } from '../shared/local.ts'
-import { affected, analyze, semantic, type Graph } from '../web/graph.js'
+import { semantic, type Graph } from '../web/graph.js'
+import {changedNodes,graphReport} from './rust-graph.ts'
 import type { Engine } from './engine.ts'
 import type { Store } from './store.ts'
 
@@ -79,7 +80,7 @@ function saveFlow(store: Store, requestKey: string, body: ReturnType<typeof save
   const ref = pointer.parse(receipt.result)
   return getFlow(store, ref.id, ref.version)
 }
-function compare(from: FlowRecord, to: FlowRecord) {
+async function compare(from: FlowRecord, to: FlowRecord) {
   const a = new Map(from.graph.nodes.map((n) => [n.id, n]))
   const b = new Map(to.graph.nodes.map((n) => [n.id, n]))
   const both = [...b.keys()].filter((k) => a.has(k))
@@ -105,7 +106,7 @@ function compare(from: FlowRecord, to: FlowRecord) {
     renamed,
     addedEdges: diff(to.graph, from.graph),
     removedEdges: diff(from.graph, to.graph),
-    affected: semanticChanged ? affected(from.graph, to.graph) : [],
+    affected: semanticChanged ? await changedNodes(from.graph, to.graph) : [],
   }
 }
 export function registerFlowLibrary(app: FastifyInstance, engine: Engine, key: Reader, param: Reader) {
@@ -137,7 +138,7 @@ export function registerFlowLibrary(app: FastifyInstance, engine: Engine, key: R
   })
   app.post('/api/flows/validate', { bodyLimit: 1024 * 1024 }, async (req) => {
     const { graph } = validation.parse(req.body)
-    const result = analyze(graph)
+    const result = await graphReport(graph)
     const parsed = graphSchema.safeParse(graph)
     if (!parsed.success && result.allowed) throw new Problem(400, 'INVALID_INPUT')
     if (result.allowed) assertFragments(store, graph as Graph)

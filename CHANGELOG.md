@@ -1,5 +1,64 @@
 # DayDream 변경 기록
 
+## 1.11.0 · Windows x64 네이티브 / Windows x64 Native
+
+공개판 v1.0.0 이후 데스크톱 화면과 실행 엔진을 Rust로 전환했습니다. [네이티브 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip)은 Node.js 없이 실행되며 이번 빌드는 코드 서명이 없습니다. 기존 브라우저 사용자는 [웹 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)와 [웹 v1.0.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0)을 계속 사용할 수 있습니다. 설치 폴더를 분리하고, 같은 프로필의 서비스를 전환하기 전에 종료하세요.
+
+Since public v1.0.0, the Windows desktop and execution engine have moved to Rust. The [native ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip) runs without Node.js. This build is unsigned. Browser users can keep the [web branch](https://github.com/ChungRyeung/DayDream/tree/web) and [Web v1.0.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0). Use separate folders and stop the service before switching a shared profile.
+
+[18개 항목과 시험 범위](migration/native/PARITY-1.11.md) · [배포 안내](migration/native/RELEASE.md) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip.sha256)
+
+- 변경된 그래프의 연결 정보를 재사용하고 화면 밖 배선을 건너뜁니다. 서명 옵션, 체크섬을 확인하는 버전 전환·복귀 도구와 한영 사용 안내를 추가했습니다.
+- The renderer reuses connection indexes and skips off-screen wires. Packaging adds optional signing, checksum-verified version switching and rollback. Both guides now show the native UI.
+
+### 1.10.0 · 기기와 자동화 / Devices and automations
+
+- 기기별로 실행과 봇을 선택하고 권한을 철회할 수 있습니다. 이전한 규칙의 조건을 검토하고 다시 승인합니다.
+- Share selected runs and bots with each device, revoke one device independently, and review imported schedules before enabling them.
+
+### 1.9.0 · 확장과 연동 / Extensions and integrations
+
+- 공개 릴리스 수동 조회, 확장별 활성화와 매니페스트 확인, 인증된 PC에서의 HTTP 이벤트 이어받기와 실행 제어를 추가했습니다.
+- Check public releases on demand, review and toggle extensions, resume event streams and control runs through authenticated local routes.
+
+### 1.8.0 · 복구와 사용량 / Recovery and usage
+
+- 중단 지점을 검토하고 재시도를 준비합니다. 폴더 생성과 초안 경로 갱신, 역할별 단가와 정산, 통계 자동 갱신과 간트 이력 탐색을 지원합니다.
+- Inspect interrupted steps before retrying, create folders, relink draft paths, reconcile costs by run, and navigate paged usage history with automatic refresh.
+
+### 1.7.0 · 캔버스와 참여 CLI / Canvas and participating terminals
+
+- HTML판에 맞춰 카드와 배선, 속성 패널을 조정했습니다. 캔버스와 실제 실행 간 역할 선택, 터미널 배치, 스웜 필터와 접기, 언어·테마 저장을 지원합니다.
+- Cards, wires and the inspector follow the HTML layout. Return to the same participating terminal from its node, arrange terminals, filter or collapse teams, and save language and theme preferences.
+
+## 1.6.0 · 로컬 Windows 빌드
+
+- 라이브 실행 그래프 확대·이동, 배선의 입출력 표시, 접은 도구 모음과 역할 목록 페이지 이동을 지원합니다.
+- 사용량, 계정 한도, PC 자원과 역할별 비용 계획을 네이티브 화면에서 확인합니다.
+- 원본 파일 작업과 이동 경로의 승인·Undo를 보완했습니다. PC 전용 HTTP 제어와 플러그인 문서·훅 등록을 추가했습니다.
+- Added zoom and port labels in live workflows, dashboard tabs, Windows metrics, run budgets, paired move review and Undo, and limited PC controls. [Scope and compatibility](migration/native/PARITY-1.6.md)
+
+## 1.5.0 · 로컬 Windows 빌드
+
+- 기존 HTML 편집기의 도구 모음, 테마와 설정 패널에 맞춰 화면을 조정하고, 양방향 포트 연결과 연결선 편집, 다중 선택 복제, 패널 접기를 추가했습니다.
+- 실제 참여 CLI와 실행 전 역할을 같은 화면에 표시합니다. 기존 분기·내장 흐름 가져오기와 로컬 PC의 일부 읽기 전용 조회 경로를 지원합니다.
+- 설치된 스킬 문서 탐색과 승인, 프로젝트별 직접 API 누적 예산, 파일 일괄 이동, 다중 회귀 검사를 추가했습니다.
+- Updated the Windows editor and live terminal grid. Added two-way wiring, multi-select copy, legacy branch imports, skill discovery, optional project API budgets, batch moves and multi-case regression checks. [Scope and limitations](migration/native/PARITY-1.5.md)
+
+## 1.4.0 · 로컬 Windows 빌드
+
+- 웹판의 노드 색상과 포트, 곡선 배선, 미니맵, 상단 도구 모음과 노드 카드 배치를 네이티브 화면에 반영했습니다.
+- 고급 조건, 반복, 병렬 팀, 검사 재시도, 후보 비교와 하위 흐름을 캔버스에서 구성하고 실행할 수 있습니다.
+- 팀 배정과 인계, 같은 실행의 Claude 대화 재개, 프로젝트 바로가기, 설정 버전, 모델 비교, 파일별 검토와 부분 Undo를 추가했습니다.
+- The native desktop now offers a visual workflow editor, reusable subflows and settings, a connected live team view, per-file review and partial Undo. See the [migration notes](migration/native/PARITY-1.4.md) for scope and limits.
+
+## 1.1.0 · Rust 기본 작업실과 Windows 배포본
+
+- 기본 네이티브 캔버스에서 전체 작업실로 프로젝트와 초안을 연결합니다.
+- 기존 사용자 DB와 소유권을 검증하고 백업 후 원래 위치에서 전환합니다.
+- 전체 작업실은 Windows ZIP에 포함된 호환 런타임을 사용합니다.
+- [Changes and migration / 한영 안내](migration/m9/changes.md)
+
 ## 1.0.0 · 캔버스와 참여 CLI, 변경 검토와 복구
 
 [한영 변경 안내와 알려진 제약](docs/release-candidate.md) · [출시 준비표](docs/v1-readiness.md)

@@ -1,10 +1,11 @@
 import { spawn, execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { unlinkSync } from 'node:fs'
+import { lstatSync, realpathSync, unlinkSync } from 'node:fs'
 import { lstat, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { executionBinary, quarantineExecution, registerProcess } from './rust-host.ts'
 
 export type PtyOptions = {
   executable: string
@@ -14,6 +15,12 @@ export type PtyOptions = {
   cols: number
   rows: number
   signal?: AbortSignal
+  /** Rust mode only. The child is still suspended while the PC records it. */
+  onRegister?: (pid: number) => void
+  /** Retain the caller's slots until shutdown has been verified. */
+  onUncertainExit?: () => void
+  /** Optional identity pinned when the provider was selected. */
+  targetPin?: string
   onData: (chunk: Buffer) => void
   onExit: (code: number) => void
 }
@@ -63,12 +70,16 @@ async function build() {
   })
   return target
 }
-export function preparePty() {
+function legacyPty() {
   building ??= build().catch(() => {
     building = undefined
     throw fault('PTY_UNAVAILABLE')
   })
   return building
+}
+
+export async function preparePty() {
+  return executionBinary('Pty') ?? legacyPty()
 }
 
 function size(cols: number, rows: number) {
@@ -93,6 +104,22 @@ function field(text: string, limit = 65534) {
 // arguments are quoted for CRT parsing. No shell, command expansion or PATH search.
 function quote(arg: string) {
   return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, '$&$&') + '"'
+}
+// Check both the runtime and the selected JS entry point. Re-read their
+// identities while the process is still suspended. Nothing is persisted.
+export function terminalPin(executable: string, args: string[]) {
+  const script = args[0]
+  const paths = [executable]
+  if (script && /^[a-z]:[\\/].*\.[cm]?js$/i.test(script)) paths.push(script)
+  try {
+    return JSON.stringify(paths.map(path => {
+      const s = lstatSync(path, { bigint: true })
+      if (!s.isFile()) throw fault('PTY_PROFILE_CHANGED')
+      return [path, realpathSync.native(path), s.dev, s.ino, s.mode, s.nlink, s.size, s.ctimeNs, s.mtimeNs].map(String)
+    }))
+  } catch {
+    throw fault('PTY_PROFILE_CHANGED')
+  }
 }
 function config({ executable: exe, args, cwd, env, cols, rows }: PtyOptions) {
   if (
@@ -137,15 +164,24 @@ export async function openPty(options: PtyOptions): Promise<PtySession> {
   const { signal, onData, onExit } = options
   if (signal?.aborted) throw fault('CANCELLED')
   const payload = config(options)
-  const helper = await preparePty()
+  const native = executionBinary('Pty')
+  const helper = native ?? await legacyPty()
+  const pin = native ? (options.targetPin ?? terminalPin(options.executable, options.args)) : undefined
   if (signal?.aborted) throw fault('CANCELLED')
   return new Promise((resolve, reject) => {
-    const worker = spawn(helper, [], { cwd: bin, env: minimal, stdio: 'pipe', windowsHide: true })
+    const worker = spawn(helper, [], {
+      cwd: native ? join(root, 'System32') : bin,
+      env: native ? { SystemRoot: root, WINDIR: root, PATH: join(root, 'System32') } : minimal,
+      stdio: 'pipe', windowsHide: true,
+    })
     let ready = false,
       closed = false,
       stopping = false,
       failure = ''
     let status = Buffer.alloc(0)
+    let registering: Promise<void> | undefined
+    let unregister: (() => void) | undefined
+    let acknowledged = false
     let deadline: NodeJS.Timeout | undefined
     const timeout = setTimeout(() => stop('PTY_START_TIMEOUT'), 15000)
     function stop(reason = '') {
@@ -178,6 +214,22 @@ export async function openPty(options: PtyOptions): Promise<PtySession> {
     }
     const cancel = () => stop('CANCELLED')
     signal?.addEventListener('abort', cancel, { once: true })
+    async function register(pid: number) {
+      try {
+        unregister = await registerProcess(pid)
+        if (closed || stopping) return
+        options.onRegister?.(pid)
+        if (closed || stopping || signal?.aborted) return
+        if (executionBinary('Pty') !== native || pin !== terminalPin(options.executable, options.args))
+          return stop('PTY_PROFILE_CHANGED')
+        // Only opcode 4 resumes the job-enrolled thread. EOF and opcode 3
+        // tear down an unacknowledged root without executing its first line.
+        acknowledged = true
+        send(Buffer.from([4]))
+      } catch (error) {
+        stop((error as Error)?.message === 'PTY_PROFILE_CHANGED' ? 'PTY_PROFILE_CHANGED' : 'PTY_REGISTRATION_FAILED')
+      }
+    }
     const deliver = (chunk: Buffer) => {
       if (!ready || closed || failure) return
       try {
@@ -200,11 +252,21 @@ export async function openPty(options: PtyOptions): Promise<PtySession> {
       initial.push(chunk)
     })
     worker.stderr.on('data', (buf: Buffer) => {
-      if (status.length + buf.length > 12) return stop('PTY_PROTOCOL')
+      if (status.length + buf.length > (native ? 16 : 12)) return stop('PTY_PROTOCOL')
       status = Buffer.concat([status, buf])
       if (status.length < 8 || ready || stopping) return
       const pid = status.readUInt32LE(4)
       if (!pid || status.readUInt32LE(0) !== 0x31504341) return stop('PTY_PROTOCOL')
+      if (native) {
+        if (!registering) {
+          if (status.length !== 8) return stop('PTY_PROTOCOL')
+          registering = register(pid)
+          return
+        }
+        if (!acknowledged) return stop('PTY_PROTOCOL')
+        if (status.length < 12) return
+        if (status.readUInt32LE(8) !== 0x214e5552) return stop('PTY_PROTOCOL') // RUN!
+      }
       ready = true
       clearTimeout(timeout)
       resolve({ pid, write, resize, close: () => stop() })
@@ -216,14 +278,25 @@ export async function openPty(options: PtyOptions): Promise<PtySession> {
     worker.stdin.on('error', () => {}) // Worker exit conveys early startup failure.
     for (const stream of [worker.stdout, worker.stderr]) stream.on('error', () => stop('PTY_LOST'))
     worker.on('error', () => stop(worker.pid ? 'PTY_LOST' : 'PTY_START_FAILED'))
-    worker.on('close', (code) => {
+    worker.on('close', async (code) => {
       closed = true
       clearTimeout(timeout)
       clearTimeout(deadline)
       signal?.removeEventListener('abort', cancel)
+      if (native) {
+        const confirmed = !worker.pid || (code === 41 && status.length === 0) ||
+          code === 43 || code === 44 || (code === 0 && status.length === 16 && acknowledged)
+        if (!confirmed) {
+          failure = 'PTY_LOST'
+          quarantineExecution()
+          options.onUncertainExit?.()
+        }
+        await registering
+        if (confirmed) unregister?.()
+      }
       if (!ready) return reject(fault(failure || 'PTY_START_FAILED'))
       if (code === 43 && (!failure || failure === 'CANCELLED')) onExit(130)
-      else if (code === 0 && status.length === 12 && !failure) onExit(status.readUInt32LE(8))
+      else if (code === 0 && status.length === (native ? 16 : 12) && !failure) onExit(status.readUInt32LE(native ? 12 : 8))
       else onExit(-1)
     })
     worker.stdin.write(payload, () => payload.fill(0))

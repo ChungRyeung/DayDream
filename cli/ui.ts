@@ -14,6 +14,13 @@ export async function launchUi(noOpen = false, json = false, view?:'usage'|'swar
   if(view==='usage'||view==='swarm')url=url.replace('/#','/?view='+view+'#')
   console.log(json ? JSON.stringify({ url }) : url)
   if (noOpen) return
+  return openPcTicket(url)
+}
+export async function openPcTicket(url:string,run?:string) {
+  const base='http://' + host + ':' + port + '/'
+  if(!url.startsWith(base)||!/^([?]view=(?:usage|swarm))?#[a-f0-9]{64}$/.test(url.slice(base.length)))
+    throw new Error('INVALID_UI_URL')
+  if(run&&/^[a-f0-9-]{36}$/.test(run))url=url.replace('/#','/?nativeRun='+run+'#')
   const root = process.env.SystemRoot ?? 'C:\\Windows'
   // Pass only a validated numeric loopback URL to the Windows URL handler.
   // There is no shell and no model key or daemon credential in this child.

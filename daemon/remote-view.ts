@@ -1,3 +1,5 @@
+import {m8,nodeRuntime} from './rust-host.ts'
+import {mobileRule} from './rust-remote.ts'
 import { isPaid,toolAccess } from '../shared/contracts.ts'
 import { basename } from 'node:path'
 import { looksSecret, view, roleId, type Candidate, type Check, type Run } from '../shared/contracts.ts'
@@ -93,7 +95,56 @@ export function mobileHumanQuestions(scope: RemoteScope, r: Run) {
       recipients:graph.edges.filter(e=>e.from===n.id+'.answer').map(e=>label(e.to.split('.')[0]))}]
   })
 }
+const controlNotes:Record<string,string>={
+  human:'이 캔버스의 질문은 PC에서 답변하세요.',
+  hook:'저장소 훅은 PC에서 확인하세요.',
+  direct:'직접 조작과 재개는 PC에서 처리하세요.',
+  paid:'유료 API 전송 본문과 비용은 PC에서 확인하고 승인하세요.',
+  recipient:'최종본 전달 범위와 수신자는 PC에서 승인하세요.',
+  sensitive:'테스트 또는 실행 설정 변경은 PC에서 확인하세요.',
+  bot:'봇의 지침과 규칙을 유지하려면 PC 개인 봇에서 해당 규칙을 다시 실행하세요.',
+  cloud:'외부 모델이 포함된 워크플로우의 질문에는 PC에서 답변하세요.',
+  publish:'이 실행과 같은 워크플로우 버전을 PC에서 게시해야 답변을 보낼 수 있습니다.',
+  instructions:'공통 지시와 수신자를 PC에서 다시 검토하세요.',
+  steps:'추가 도구 호출과 중간 검사가 포함된 역할은 PC에서 재실행하세요.',
+  local:'모델을 호출하는 원격 작업은 검증된 로컬 모델만 사용할 수 있습니다.',
+  check:'PC 격리 환경에서 전부 통과한 일반 코드 수정만 휴대폰에서 적용할 수 있습니다.',
+  existing:'기존 검사 실패를 유지하는 적용은 PC에서 결정하세요.',
+  tests:'변경된 테스트와 실행 설정의 타당성은 PC에서 검토하세요.',
+  expired:'승인 시간이 지났습니다. 최종본을 다시 준비하세요.',
+  recovery:'직접 수정한 파일은 보존합니다. 충돌 유지와 잠금 해제는 PC에서 확인하세요.',
+}
+function rustControls(scope:RemoteScope,r:Run){
+  const roles=Object.values(r.team?.roles??{})
+  const review=r.state==='waiting_approval'?r.review:undefined
+  const session=!!r.hostSessionId && !isPaid(r.route?.provider) && !!r.questionId &&
+    !r.collected && Date.parse(r.questionExpiresAt??'')>Date.now() &&
+    scope.engine.sessions.get(r.hostSessionId).head===r.id
+  const check=!!review && r.input.tests.some(p=>testRunner(p)!=='node') && (
+    !review.isolatedPcCheck||review.isolatedPcCheck!==testRunner(r.input.tests[0])||
+    r.check.status!=='passed'||review.check.status!=='passed'||
+    !hasOfflineRunner(r.input.tests)||review.policyHash!==policy())
+  // Keep volatile facts local to this call. The host receives enum values and
+  // current answers to predicates, never code, paths, roles or identities.
+  const result=mobileRule<{actions:string[];notes:string[]}>('controls',{
+    pc:view(r).allowedActions,state:r.state,human:mobileHumanQuestions(scope,r).length>0,
+    waitingHuman:waitingForHuman(r),tool:toolAccess(r,'mobile').reason??'',
+    reviewTool:r.tool?.stage==='review',
+    toolExpired:r.state==='waiting_tool_approval'&&!!r.tool&&!(Date.parse(r.tool.expiresAt)>Date.now()),
+    answer:session,localAnswer:isAllowedLocalModel(r.route?.provider,r.route?.model),
+    canvas:!!r.input.graph,bot:!!r.input.automation?.botId,published:!!r.input.graph&&scope.published(r),
+    local:localTeam(r),question:roles.some(t=>!!t.questionId),instructions:!!r.team?.instructionHash,
+    steps:roles.some(t=>!!t.localSteps),closed:!!(r.collected||r.receiptId),
+    team:!!r.team,canRetry:!!r.team && profiles(r).length>0 && Object.keys(r.team.roles).some(key=>retryable(r,key)),
+    localRun:!!r.input.localInference,reviewers:roles.some(t=>t.nodeRole==='review'||['review','coverage'].includes(t.id)),
+    check,existing:!!(review?.existing.length||review?.acceptExisting),
+    tests:!!review&&review.changed.some(p=>sensitivePath(p)||r.input.tests.includes(p)),
+    expired:!!review&&!(Date.parse(review.expiresAt)>Date.now()),
+  })
+  return {allowedActions:[...result.actions],pcOnly:result.notes.map(k=>controlNotes[k])}
+}
 export function controls(scope: RemoteScope, r: Run) {
+  if(m8)return rustControls(scope,r)
   const pcOnly: string[] = []
   const actions = new Set(view(r).allowedActions.filter((a) => mobileActions.includes(a)))
   if (mobileHumanQuestions(scope,r).length) actions.add('human')
@@ -462,7 +513,7 @@ export async function detail(scope: RemoteScope, device: string, r: Run) {
           command:
             tool.stage !== 'review' && r.input.tests.some((p) => testRunner(p) !== 'node')
               ? ['외부 검사기 · PC에서 확인']
-              : tool.command.map((c) => (c === process.execPath ? 'node' : label(c))),
+              : tool.command.map((c) => (c === nodeRuntime() ? 'node' : label(c))),
           fingerprint: tool.fingerprint,
           expiresAt: tool.expiresAt,
           sensitive: !toolAccess(r,'mobile').allow || !!(patch && !diff(patch)),

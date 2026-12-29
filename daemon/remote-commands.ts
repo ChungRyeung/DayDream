@@ -23,6 +23,8 @@ import { summary, profiles, observation, retryable, mobileHumanQuestions } from 
 import { requireLocalModel, withLocalInference } from './provider-policy.ts'
 import { pendingMobileKind, type RemoteAuth } from './remote-auth.ts'
 import type { BotService } from './bots.ts'
+import {m8} from './rust-host.ts'
+import {mobile,mobileRule,mobileNow} from './rust-remote.ts'
 
 const positive = z.number().int().positive()
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
@@ -84,6 +86,19 @@ export class RemoteCommands {
   // A preview holds no request text, code or credentials. A completed command
   // is always resolved from its device receipt before consulting this map.
   private retryTickets = new Map<string,{device:string;digest:string;expires:number}>()
+  private readonly listener=randomUUID()
+  private issued=false
+  // An unchanged list has the same live indices until the oldest item expires.
+  // Re-read the actual records and grants on every refresh, including SSE.
+  private delivery?:{hash:string;at:number;until:number;indices:number[]}
+  dropPreviews(device?:string){
+    if(m8){
+      if(this.issued)void mobile('retry',{scope:this.listener,action:'disconnect',device:device??'',now:Date.now()})
+        .catch(()=>{/* Device authentication remains authoritative if the host has exited. */})
+      return
+    }
+    for(const [ticket,v] of this.retryTickets)if(!device||device===v.device)this.retryTickets.delete(ticket)
+  }
   constructor(pc: FastifyInstance, token: string, scope: RemoteScope, auth: RemoteAuth, bots: BotService) {
     this.pc = pc
     this.token = token
@@ -96,6 +111,15 @@ export class RemoteCommands {
   private pending(device: string) {
     const oldest = Date.now() - pendingLifetime
     const list = this.scope.store.find<PendingMobile[]>(pendingMobileKind, device) ?? []
+    if(m8&&list.length){
+      const items=list.map(({key,at})=>({key,at}))
+      const hash=hashBody(items),now=Date.now()
+      const cache=this.delivery
+      if(cache&&cache.hash===hash&&cache.at<=now&&now<cache.until)return cache.indices.map(i=>list[i])
+      const indices=mobileNow<number[]>('pending',{now,items})
+      this.delivery={hash,at:now,until:Math.min(...indices.map(i=>list[i].at+pendingLifetime)),indices}
+      return indices.map(i=>list[i])
+    }
     return list.filter(row => row.at > oldest)
   }
   private track(device: string, key: string, action: string, req: FastifyRequest) {
@@ -131,12 +155,18 @@ export class RemoteCommands {
     // Nothing in this path can send, retry, approve or cancel a command.
     return { ok: true }
   }
-  lookup(device: string, key: string) {
+  lookup(device: string, key: string,hash?:string) {
     this.auth.assertActive(device)
     const ref = device + '/' + key
-    if (this.bots.mobileReceipt(ref)) return { ok: true }
+    const bot=this.bots.mobileReceipt(ref)
+    if (bot) {
+      if(m8&&!this.scope.sharedBot(bot.botId))throw new Problem(404,'REQUEST_NOT_FOUND')
+      return { ok: true }
+    }
     const row = this.scope.store.find<RecordOfCommand>(namespace, ref)
     const grant = row && this.scope.access().runs[row.runId]?.grant
+    if(m8)mobileRule('receipt',{active:true,found:!!row,sameGrant:!!grant&&row?.grant===grant,
+      sameRequest:!hash||hash===row?.hash})
     if (!row || !grant || row.grant !== grant) throw new Problem(404, 'REQUEST_NOT_FOUND')
     const run = this.scope.visible(row.runId)
     return { runId: run.id }
@@ -154,7 +184,9 @@ export class RemoteCommands {
     const epoch = this.scope.access().epoch
     const check = () => {
       this.auth.assertActive(device)
-      if (this.scope.engine.stopped || this.scope.access().epoch !== epoch) denied()
+      if(m8)mobileRule('command',{action:'bot-'+action,active:!this.scope.engine.stopped,
+        sameEpoch:this.scope.access().epoch===epoch})
+      else if (this.scope.engine.stopped || this.scope.access().epoch !== epoch) denied()
     }
     check()
     this.busy.add(ref)
@@ -234,11 +266,18 @@ export class RemoteCommands {
     const run=check()
     const {summary:plan}=await withLocalInference(()=>this.retryPlan(run,b,randomUUID(),check))
     check()
-    const now=Date.now(),ticket=randomUUID()
-    for(const [k,v] of this.retryTickets)if(v.expires<=now)this.retryTickets.delete(k)
-    if(this.retryTickets.size>=128)throw new Problem(429,'PREVIEW_BUSY')
-    const expires=now+120000
-    this.retryTickets.set(ticket,{device,expires,digest:hashBody([device,epoch,runId,b,plan.planHash])})
+    const now=Date.now(),ticket=randomUUID(),digest=hashBody([device,epoch,runId,b,plan.planHash])
+    let expires:number
+    if(m8){
+      this.issued=true
+      expires=await mobile<number>('retry',{scope:this.listener,action:'issue',ticket,device,digest,now})
+      check()
+    }else{
+      for(const [k,v] of this.retryTickets)if(v.expires<=now)this.retryTickets.delete(k)
+      if(this.retryTickets.size>=128)throw new Problem(429,'PREVIEW_BUSY')
+      expires=now+120000
+      this.retryTickets.set(ticket,{device,expires,digest})
+    }
     const reuse=new Set<string>('reuse' in plan?plan.reuse:plan.roles.filter(r=>r.reuse).map(r=>r.id))
     // Return the same projection used on the phone, never the internal plan,
     // host paths, full instructions, agent identities or local configuration.
@@ -269,7 +308,7 @@ export class RemoteCommands {
     if (store.find(botNamespace, ref)) throw new Problem(409, 'REQUEST_KEY_CONFLICT')
     const prior = store.find<RecordOfCommand>(namespace, ref)
     if (prior) {
-      const result = this.lookup(device, key)
+      const result = this.lookup(device, key,hash)
       if (hash !== prior.hash) throw new Problem(409, 'REQUEST_KEY_CONFLICT')
       return result
     }
@@ -280,10 +319,18 @@ export class RemoteCommands {
     const check = () => {
       auth.assertActive(device)
       if (engine.stopped || scope.access().epoch !== epoch) denied()
-      if (!runId) return
+      if (!runId) {
+        if(m8)mobileRule('command',{action,active:!engine.stopped,sameEpoch:scope.access().epoch===epoch})
+        return
+      }
       const r = scope.visible(runId)
       const v = summary(scope, device, epoch, r)
       const body = req.body as { cursor: string; stateVersion: number }
+      if(m8){
+        mobileRule('command',{action,active:!engine.stopped,sameEpoch:scope.access().epoch===epoch,
+          cursor:body.cursor===v.cursor,version:body.stateVersion===v.stateVersion,allowed:v.allowedActions})
+        return
+      }
       if (body.cursor !== v.cursor || body.stateVersion !== v.stateVersion)
         throw new Problem(409, 'STALE_RUN')
       if (!v.allowedActions.includes(action)) denied()
@@ -339,6 +386,20 @@ export class RemoteCommands {
             const run = scope.visible(runId)
             if(action==='retry'){
               const {ticket,allowSend,...b}=schemas.retry.parse(req.body)
+              if(m8){
+                if(!allowSend)denied()
+                const facts={scope:this.listener,device,ticket}
+                await mobile('retry',{...facts,action:'check',now:Date.now()})
+                check()
+                const ready=await this.retryPlan(run,b,internal,check)
+                check()
+                await mobile('retry',{...facts,action:'consume',now:Date.now(),
+                  digest:hashBody([device,epoch,run.id,b,ready.summary.planHash])})
+                check()
+                flow=ready.flow
+                await ready.submit()
+                return
+              }
               const granted=this.retryTickets.get(ticket)
               if(!allowSend||!granted||granted.device!==device||granted.expires<=Date.now())
                 throw new Problem(409,'RETRY_PREVIEW_EXPIRED')
@@ -371,14 +432,18 @@ export class RemoteCommands {
       case 'human': {
         const {node,questionId,answer}=schemas.human.parse(raw)
         const q=mobileHumanQuestions(this.scope,r).find(q=>q.node===node&&q.questionId===questionId)
-        if (!q || looksSecret(answer) || (q.choices.length && !q.choices.includes(answer))) denied()
+        if (!q)denied()
         const flow=this.scope.flow(r.input.flowId!,r.input.flowVersion!)
-        if(flow.graphHash!==r.graphHash) denied()
+        if(m8)mobileRule('confirm',{action,current:!!q,safe:!looksSecret(answer),
+          choice:!q.choices.length||q.choices.includes(answer),graph:flow.graphHash===r.graphHash})
+        else if(looksSecret(answer)||(q.choices.length&&!q.choices.includes(answer))||flow.graphHash!==r.graphHash)denied()
         return send(path+'human',{node,questionId,answer})
       }
       case 'answer': {
         const b = schemas.answer.parse(raw)
-        if (!r.hostSessionId || b.questionId !== r.questionId || looksSecret(b.answer)) denied()
+        if(m8)mobileRule('confirm',{action,current:!!r.hostSessionId&&b.questionId===r.questionId,
+          safe:!looksSecret(b.answer)})
+        else if (!r.hostSessionId || b.questionId !== r.questionId || looksSecret(b.answer)) denied()
         requireLocalModel(r.route?.provider, r.route?.model)
         const url = 'sessions/' + id.parse(r.hostSessionId) + '/'
         const body = {
@@ -397,8 +462,12 @@ export class RemoteCommands {
       }
       case 'decide': {
         const { cursor, ...body } = schemas.decide.parse(raw)
-        if (!r.tool || r.tool.fingerprint !== body.fingerprint) denied()
-        if (body.decision === 'allow_once' && (r.tool.command[0]==='paid.node'||r.tool.sensitive || looksSecret(r.tool.reviewPatch ?? '')))
+        if (!r.tool) denied()
+        if(m8)mobileRule('confirm',{action,current:r.tool.fingerprint===body.fingerprint,
+          decision:body.decision,paid:r.tool.command[0]==='paid.node',sensitive:!!r.tool.sensitive,
+          safe:!looksSecret(r.tool.reviewPatch??'')})
+        else if (r.tool.fingerprint!==body.fingerprint||
+          (body.decision === 'allow_once' && (r.tool.command[0]==='paid.node'||r.tool.sensitive || looksSecret(r.tool.reviewPatch ?? ''))))
           denied()
         return send('tool-requests/' + id.parse(r.tool.id) + '/decision', body)
       }
@@ -407,6 +476,14 @@ export class RemoteCommands {
         const b = schemas[action].parse(raw)
         if (!r.receiptId) denied()
         const status = await observation(this.scope, r.receiptId)
+        if(m8){
+          const groups=mobileNow<string[]>('restore',{action,
+            observation:b.observation===status.observation,version:b.version===status.version,
+            actual:status.actual.map(({group,matches,restorable})=>({group,matches,restorable})),
+            groups:action==='undo'?schemas.undo.parse(raw).groups:undefined})
+          return send('receipts/'+id.parse(r.receiptId)+'/'+action,action==='recover'
+            ?{version:b.version,observation:b.observation}:{version:b.version,groups})
+        }
         if (status.version !== b.version || status.observation !== b.observation)
           throw new Problem(409, 'STALE_OBSERVATION')
         const safe = status.actual.filter((a) => a.restorable)
@@ -442,9 +519,11 @@ export class RemoteCommands {
         const { cursor, ...body } = schemas[action].parse(raw)
         if (action === 'approve') {
           const prepared=readPrepared(this.scope.store, r)
-          if(looksSecret(prepared.patch))denied()
-          if(prepared.tests.some(p=>testRunner(p)!=='node') &&
-            (!prepared.review.isolatedPcCheck || schemas.approve.parse(raw).postTest))denied()
+          const externalCheck=prepared.tests.some(p=>testRunner(p)!=='node')
+          if(m8)mobileRule('confirm',{action,safe:!looksSecret(prepared.patch),externalCheck,
+            isolated:!!prepared.review.isolatedPcCheck,postTest:schemas.approve.parse(raw).postTest})
+          else if(looksSecret(prepared.patch)||(externalCheck&&
+            (!prepared.review.isolatedPcCheck || schemas.approve.parse(raw).postTest)))denied()
         }
         return send(
           path + (action === 'approve' ? 'apply' : action === 'comment' ? 'comments' : action),

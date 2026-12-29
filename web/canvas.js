@@ -1,4 +1,5 @@
 import { draftGraph } from './draft-graph.js'
+import { nativeViewBridge } from './studio.js'
 import {needsRulePlan} from './canvas-reply.js'
 import {swarmPanel} from './swarm-panel.js'
 import {rosterDialog} from './swarm-health.js'
@@ -85,6 +86,25 @@ export async function probeAssignments(graph, post, all = false) {
     requested.map((provider) => post('/providers/probe', { provider, localOnly: graph.localOnly })),
   )
   return results.flatMap(({ profiles }, i) => profiles.filter((p) => p.provider === requested[i]))
+}
+
+// A fork may have a saved version pointer and a different materialized graph.
+// The editor replaces graph objects on edit. Compare each new pair once,
+// outside the periodic sync path, without retaining a serialized copy.
+export function savedGraphScope(state, owner) {
+  let matched
+  return () => {
+    const { record, graph, run, dirty, selected } = state
+    if (run || dirty || !record?.id || !Number.isSafeInteger(record.version) || record.version < 1 ||
+        !record.graph || !graph?.nodes?.length) {
+      matched = undefined
+      return
+    }
+    if (matched?.record !== record || matched.graph !== graph) {
+      matched = { record, graph, same: graph === record.graph || JSON.stringify(graph) === JSON.stringify(record.graph) }
+    }
+    if (matched.same) return { owner, flowId: record.id, version: record.version, graph, selected }
+  }
 }
 
 export function canvasEditor(root, app) {
@@ -202,6 +222,38 @@ export function canvasEditor(root, app) {
     add: (kind, p) => add(kind, p),
   }
   const stage = setupStage(root, s, ui)
+  const savedScope = savedGraphScope(s, crypto.randomUUID())
+  const nativeFlow = nativeViewBridge({
+    post, toast,
+    scope: () => isOpen() ? savedScope() : undefined,
+    select(flowId, node) {
+      if (!editable() || s.record?.id !== flowId || stage.dragging() || modal.open || isBusy()) return false
+      choose(node, true, false)
+    },
+    render(state) {
+      const button = $('#cv-toolbar [data-cv="native-flow"]')
+      if (!button) return
+      if (state === 'hidden') {
+        button.hidden = true
+        return
+      }
+      const version = String(s.record.version)
+      if (!button.hidden && button.dataset.phase === state && button.dataset.version === version) return
+      button.dataset.phase = state
+      button.dataset.version = version
+      button.hidden = false
+      button.setAttribute('aria-pressed', String(state === 'active'))
+      button.textContent = state === 'active' ? '구조 창 닫기' :
+        state === 'opening' ? '구조 창 열기 취소' : '네이티브 구조 · 읽기 전용'
+      button.title = '저장된 v' + version + '의 구조와 노드 선택만 동기화합니다. CLI와 워크플로우를 실행하지 않습니다.'
+      button.setAttribute('aria-label', button.textContent + ' · ' + button.title)
+    },
+  })
+  function paintToolbar() {
+    const control = savedScope() ? cb('native-flow', '네이티브 구조 · 읽기 전용', '', 'tiny', 'hidden') : ''
+    set('toolbar', control + toolbar(s))
+    nativeFlow.refresh()
+  }
   function showPalette(at) {
     if (!editable()) return
     place = at || stage.atCenter()
@@ -228,7 +280,7 @@ export function canvasEditor(root, app) {
     root.classList.toggle('cv-collapsed', !s.panel)
     root.classList.toggle('cv-running', !!s.run)
     set('head', top(s))
-    set('toolbar', toolbar(s))
+    paintToolbar()
     set('center', center(s))
     set('banner', banner(s))
     set('foot', foot(s))
@@ -385,6 +437,7 @@ export function canvasEditor(root, app) {
   }
   function load(graph, record = null, run = null) {
     if (!validateShape(graph)) throw Error('저장한 워크플로우의 형식을 확인하세요.')
+    nativeFlow.stop()
     if (!run) {
       imported=''
       if(s.docked)app.leave()
@@ -520,6 +573,7 @@ export function canvasEditor(root, app) {
     paint()
   }
   function exit(id, tab = 0) {
+    nativeFlow.stop()
     if(s.docked)app.leave()
     remember()
     root.hidden = true
@@ -759,6 +813,8 @@ export function canvasEditor(root, app) {
     if (el.dataset.revision && el.dataset.revision !== String(app.current()?.stateVersion))
       throw Error('실행 상태가 바뀌었습니다. 최신 기록을 열고 다시 선택하세요.')
     switch (cv) {
+      case 'native-flow':
+        return nativeFlow.toggle()
       case 'quick': {
         const saved = quickTarget
         quickTarget = null
@@ -1326,7 +1382,7 @@ export function canvasEditor(root, app) {
     $('#cv-detail')._cv = null
     $('#cv-head')._cv = null
     set('foot', foot(s))
-    set('toolbar', toolbar(s))
+    paintToolbar()
     refreshSwarm()
     const v = $('.cv-version')
     if (v) v.textContent = (s.record?.version ? 'v' + s.record.version : '초안') + (s.dirty ? ' · 변경' : '')
@@ -1498,6 +1554,8 @@ export function canvasEditor(root, app) {
     ev.preventDefault()
   }
   document.addEventListener('keydown', hotkeys, true)
+  window.addEventListener('pagehide', () => nativeFlow.stop())
+  window.addEventListener('pageshow', () => { if (isOpen()) nativeFlow.refresh() })
   window.addEventListener('beforeunload', (ev) => {
     if (s.dirty || (s.run && previousDraft?.dirty)) {
       ev.preventDefault()
@@ -1599,6 +1657,7 @@ export function canvasEditor(root, app) {
     action,
     sync,
     hide() {
+      nativeFlow.stop()
       remember()
       root.hidden = true
       document.body.classList.remove('cv-open')

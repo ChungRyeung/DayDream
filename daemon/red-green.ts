@@ -60,6 +60,7 @@ export async function redGreen(
   host?: Store,
   claims: Config[] = [config],
   live?: Pick<import('./live-control.ts').LiveControl,'work'>,
+  caller?: {run:string;role:string},
 ): Promise<Check> {
   const steps: NonNullable<Check['redGreen']> = []
   const baselineTests=tests.filter(path=>base.some(f=>f.path===path))
@@ -76,7 +77,7 @@ export async function redGreen(
     live ? live.work('check.redGreen.'+steps.length, signal, start) : start()
   const execute = (tree:TextFile[], names:string[]) => guarded(() =>
     checkSlot(folder(),tree,names,signal,undefined,external?'isolated':undefined,host,
-      external?suiteHash(tree,names):undefined))
+      external?suiteHash(tree,names):undefined,caller))
   const baseline = await execute(base,baselineTests)
   const stop = (reason: string, candidate?: Case[]): Check => ({
     status: 'unverified',
@@ -120,7 +121,7 @@ export async function redGreen(
   let evidence:Case[]|undefined
   for(const target of targets){
     const failed = external ? await execute(red,tests) :
-      await guarded(()=>checkSlot(folder(),red,tests,signal,target.proofs,undefined,host))
+      await guarded(()=>checkSlot(folder(),red,tests,signal,target.proofs,undefined,host,undefined,caller))
     if (external) for(const proof of target.proofs)proof.verified = !!failed?.some(c =>
       targetCase(c,proof.id,[proof.file]) && c.status==='failed' && c.equalityFailure)
     if(!target.proofs.every(p=>p.verified) || failed?.length!==baseline.length+cases.length ||

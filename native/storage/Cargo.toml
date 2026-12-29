@@ -1,0 +1,17 @@
+[package]
+name = "dd-storage"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[[bin]]
+name = "daydream-storage"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+dd-engine = { path = "../engine" }
+dd-owner = { path = "../owner" }
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_System_LibraryLoader",
+] }

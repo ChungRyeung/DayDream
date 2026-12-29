@@ -1,3 +1,4 @@
+import {execution,m6} from './rust-host.ts'
 import { features } from './edition.ts'
 import {
   researchModel,
@@ -220,6 +221,12 @@ export async function dispatch(profile: Profile, request: ProviderRequest): Prom
     throw new Problem(403, 'RESEARCH_MODEL_RESTRICTED')
   if (request.localOnly && (!isLocal(profile.provider) || !profile.localOnlyVerified))
     throw new Problem(403, 'LOCAL_ONLY_REQUIRED')
+  if(m6&&!isPaid(profile.provider)){
+    const chosen=await execution<string>('provider',{provider:profile.provider,auth:profile.auth,available:profile.available,
+      localOnly:!!request.localOnly,verified:!!profile.localOnlyVerified,direct:false,authorized:false,unattended:restricted})
+    if(chosen!==profile.provider)throw new Problem(409,'PROFILE_CHANGED')
+    request.signal.throwIfAborted()
+  }
   switch (profile.provider) {
     case 'anthropic-api':
     case 'gemini-api':

@@ -1,0 +1,1722 @@
+작업 메뉴|Navigation
+호출 구분|Call type
+전체 호출|All calls
+재시도에 사용한 호출|Calls during retries
+회차 내 추가 호출|Follow-up calls within an attempt
+목적 미기록|Unclassified
+기존 설정|Previous settings
+재실행 설정|Retry settings
+로컬 도구 설정|Local tool settings
+선택 회차 전송|Calls in selected attempt
+실행 전체 전송|Calls across all attempts
+호출 내역|Call history
+실행 회차|Execution attempt
+회차 기록을 다시 선택하세요.|Select the saved attempt again.
+이전 회차 · 읽기 전용|Previous attempt · Read only
+현재 회차로 복귀|Return to current attempt
+현재 회차의 CLI로 복귀|Return to current CLI
+현재 회차|Current attempt
+현재 회차와 비교|Compare with current attempt
+상세와 현재 회차 비교|Show details and compare attempts
+현재 회차의 변경 · 읽기 전용|Current changes · Read only
+— 표시는 미보관 또는 미보고 항목입니다.|A dash indicates an unavailable or unreported field.
+실행 당시의 경로입니다. 정리된 사본은 남아 있지 않을 수 있습니다.|Recorded paths may point to workspaces that have been cleaned up.
+연결된 전달 내역|Transfers for this attempt
+이 회차의 호출 순서와 결과|Calls and results for this attempt
+당시 훅 정의와 지문|Recorded hook definitions and fingerprints
+개별 설정 열기|Open individual settings
+묶음 복제|Duplicate group
+모델에 전달|Sent to model
+설정 출처|Settings sources
+로컬 호출 한도|Local call limit
+상세 검사 결과|Detailed check results
+추가 지시|Extra instructions
+초안과 연결 설정 기준입니다. 실행 검토에서 실제 전송 범위와 권한을 확인하세요.|Based on this draft and its linked settings. Review actual transfers and permissions before launching.
+회차 기록 미보관|No retained attempt information
+실행 당시의 지문|Recorded fingerprint
+준비 중단 후 새 초안|Stop preparation and create a draft
+중단한 후보에서 새 초안 열기|Open a draft from the stopped candidate
+직접 선택한 후보|Manually selected candidate
+현재 실행의 권한, 편집 상태 또는 파일·예산 설정 때문에 자동으로 초안을 열 수 없습니다.|The current permissions, editing state, file operations or budget prevent opening an automatic draft.
+준비를 중단하고 다시 계획할까요?|Stop preparation and replan?
+공통 지시의 수신자를 다시 선택합니다.|Choose recipients for the shared instructions again.
+검사 중인 수정안을 바탕으로 지시 변경|Revise instructions using the current patch
+지시 변경 검토|Review the new instruction
+검사 중 지시 변경|Revise instructions during checks
+재작업 범위|Rework scope
+새 요구사항|New requirement
+수신자와 재실행 범위 검토|Review recipients and rerun scope
+검사 중단 후 재작업|Stop checks and start rework
+이전 검사와 승인 만료|Earlier checks and approvals expired
+이전 수정안|Previous patch
+다른 화면에서 처리했거나 요청이 바뀌었습니다. 창을 닫고 최신 실행을 확인하세요.|The request changed or was handled elsewhere. Close this dialog and reopen the latest run.
+현재 상태를 조회할 수 없어 결정을 보류했습니다. 연결 뒤 다시 시도하세요.|Could not read the current state. Reconnect before submitting a decision.
+필요한 묶음 함께 선택|Include required groups
+범위 다시 조회|Refresh selection
+필요한 파일을 확인하고 있습니다.|Reading required files…
+한 묶음 이상 선택하세요.|Select one or more groups.
+묶음 선택과 필수 파일을 다시 확인하세요.|Review the selected groups and required files again.
+현재 조합으로 준비할 수 없습니다.|Cannot prepare this selection.
+테스트 외에 코드 변경을 한 묶음 이상 선택하세요.|Include at least one code change alongside the tests.
+묶음 목록이 바뀌었거나 중복됐습니다. 후보를 다시 여세요.|Groups changed or contain duplicates. Reopen the candidate.
+담당자 열기|Open assigned role
+질문 열기|Open question
+업무 열기|Open task
+질문 노드 열기|Open question node
+답변 검토|Review answer
+업무 상태가 바뀌었습니다. 현재 봇과 새 질문을 다시 확인하세요.|This task changed. Check the current bot and question again.
+선택과 내부 배선 복제 · Ctrl+D|Duplicate selection and internal links · Ctrl+D
+선택 추가|Add to selection
+선택에 추가|Add to selection
+선택에서 제외|Remove from selection
+선택 복제 · Ctrl+D|Duplicate selection · Ctrl+D
+선택 삭제 · Delete|Delete selection · Delete
+입력과 출력 배선|Input and output links
+선택과 내부 배선을 복제했습니다. 외부 연결과 새 역할의 비용 설정을 확인하세요.|Selection and internal wires copied. Review external links and prices for new roles.
+고정된 하위 흐름은 하위 흐름 메뉴에서 복제하세요.|Duplicate pinned workflows from the subflow menu.
+하위 흐름의 고정을 먼저 해제하세요.|Unpin the subflow first.
+선택 출력 제한을 먼저 해제하세요.|Release the output restriction first.
+노드와 CLI 사이 이동|Move between nodes and CLI panes
+출력 연결 복구 중 · 입력 대기|Reconnecting output · Input paused
+출력 일부가 누락됐습니다. 응답 전체를 직접 선택하거나 붙여 넣으세요.|Some output was lost. Select or paste the complete response manually.
+출력 버퍼를 초과해 최근 화면부터 표시합니다.|Output buffer exceeded. Showing the most recent screen.
+참여 CLI 일괄 선택|Select live CLI roles
+모두 참여|Select all eligible roles
+직접 참여 해제|Clear live CLI selections
+연결 입력|Linked inputs
+참여 CLI 선택을 해제한 뒤 휴대폰 공유를 선택하세요.|Clear your live CLI selections before sharing with a phone.
+작업 영역으로 이동|Skip to content
+실행 목록 너비|Run list width
+상세 패널 너비|Inspector width
+변경 패널 높이|Changes panel height
+작업 패널 너비|Project panel width
+CLI 입력|Focus CLI
+갱신|Refresh
+대체 모델 검토|Review model alternatives
+이 역할을 사본에서 열기|Open this role in a copy
+다른 역할에서 완료한 로컬 모델|Local model that completed another role
+현재 실행을 유지합니다. 사본에서 연결 확인 후 모델 추천으로 성과와 사용량을 비교하세요.|The current run stays intact. Check connections in the copy, then compare outcomes and usage in model recommendations.
+Git 버전 비교|Compare Git versions
+비교할 커밋이 없습니다.|No commits to compare.
+브랜치 또는 작업 트리 커밋|Branch or worktree commit
+현재 파일과 비교|Compare with current file
+편집 초안으로 가져오기|Import into edit draft
+선택한 커밋에 이 파일이 없습니다.|File missing from the selected commit.
+Git 기준이 바뀌었습니다. 버전 목록을 다시 여세요.|Git source changed. Reopen the version list.
+128 KiB 이하의 파일만 비교할 수 있습니다.|Only files up to 128 KiB can be compared.
+현재 설정 검토|Review current settings
+현재 설정으로 이어가기|Resume with current settings
+담당 변경|Reassign
+담당 선택|Choose an owner
+담당을 선택하세요.|Choose an owner.
+대기 작업 삭제|Remove pending task
+보류한 작업 다시 준비|Requeue held task
+다음 작업 배정|Assign next task
+응답 확인|Review response
+대기·실행|Queued and running
+실패·응답 필요|Failed or needs a reply
+작업 추가|Add task
+답변 보기|View answer
+연결된 실행|Linked run
+역할별 파일 범위 · 기본|Role file scope · Default
+역할별 파일 범위 · 직접 지정|Role file scope · Custom
+추론 강도|Reasoning
+최대 출력|Output limit
+필수|Required
+통과 필수|Must pass
+입력 후보는 예시입니다. 연결 확인으로 모델 목록을 불러오세요.|Suggestions are examples. Check connections to load available models.
+연결 확인 후 지원 모델을 선택하면 추론 강도를 지정할 수 있습니다.|Check connections to choose reasoning effort for supported models.
+폴더 안의 상대 경로를 한 줄에 하나씩 입력하세요. 검사 파일은 로컬에서만 사용합니다.|Enter one relative path per line. Test files stay on this PC.
+수정할 부분과 기대하는 결과를 설명하세요.|Describe what to change and what you expect.
+검토 후 직접 실행하기 전까지 모델을 호출하지 않습니다.|No model is called until you review and start the run.
+실행 당시 배선 · 읽기 전용|Run graph · Read-only
+토큰 미보고|Tokens unknown
+논의|Discussion
+결론|Decision
+관련 실행 · 담당자|Linked runs and owners
+미답변|Unanswered
+결정됨|Decided
+이 실행|This run
+결정, 담당자, 질문 검색|Search decisions, owners and questions
+작업으로|Create task
+제목·결론·완료 조건을 MD로|Export summary as Markdown
+이 폴더의 PC 기록입니다. 모델이나 휴대폰으로 자동 전송하지 않습니다.|These records stay on this PC. Sharing with models or phones is manual.
+참여 CLI · 직접 제출 · 최대 15분|Interactive CLI · Manual submission · 15 min max
+봇 설정이 바뀌었습니다. 현재 작업 폴더와 모델을 다시 검토하세요.|Bot settings have changed. Review the folder and model again.
+이전 폴더에서 편집을 이어가세요. 새로고침하면 확인 후 초안을 버립니다.|Return to this folder to resume editing, or refresh to discard the draft.
+앞에서부터 직접 배정합니다. 순서를 바꿔도 이미 보낸 요청과 예약 일정은 그대로입니다.|Assign the first pending step manually. Reordering preserves existing requests and schedules.
+배정된 업무는 봇의 기존 공유 및 기억 정책을 따릅니다. 새 호출이 발생할 수 있습니다.|Existing sharing and memory rules apply. This may trigger a new call.
+기존 이력은 유지됩니다. 버전이 바뀐 규칙은 담당 변경에서 직접 다시 지정하세요.|History is kept. Use Reassign to select changed rule versions.
+로컬 봇에 목표와 완료 조건을 전달합니다.|Send the goal and completion criteria to the local bot.
+워크플로우는 승인된 버전과 입력 범위로 실행합니다. 단계 추가만으로 호출되지 않습니다.|This uses the approved workflow version and input scope. Adding a step makes no calls.
+연결된 업무 중 공개할 수 없는 결과가 있습니다. 자동화 이력을 확인하세요.|Some linked tasks have no visible result. Check the automation history.
+새 실행|New run
+새 작업|New task
+실행|Runs
+실행 목록|Runs
+전체 실행|All runs
+진행 중|In progress
+내 응답 필요|Needs my response
+응답 필요|Needs a reply
+프로젝트|Project
+프로젝트 검색|Find files
+프로젝트 등록|Register project
+프로젝트 선택|Select a project
+기록|History
+실행 기록|Run history
+시작 안내|Getting started
+첫 실행 안내|First run guide
+이 PC와 연결됨|Connected to this PC
+이 PC|This PC
+연결 상태|Connections
+연결 끊김|Disconnected
+연결 미확인|Not checked
+연결 확인|Check links
+다시 확인|Check again
+모든 연결 상태|All connections
+모든 CLI와 로컬 모델 확인|Check all CLIs and local models
+전체 모델 및 선택형 API 확인|Check all models and optional APIs
+로컬 전용|Local only
+로컬 모델만 허용|Allow local models only
+어떤 작업을 맡길까요?|What would you like to build?
+작업 방식|Workflow
+구현 + 테스트|Code + tests
+후보 비교|Compare candidates
+읽기 전용 리뷰|Read-only review
+계획 + 구현|Plan + code
+단일 실행|Single agent
+구현과 테스트를 병렬로 작성하고 합친 변경을 검증합니다.|Write code and tests in parallel, then check the combined changes.
+같은 기준에서 두 후보를 독립적으로 검증한 뒤 하나를 선택합니다.|Test two proposals independently against the same baseline and choose one.
+로컬 계획을 바탕으로 코드와 테스트를 검토합니다. 파일은 변경하지 않습니다.|Review code and tests using a local plan. Files stay unchanged.
+로컬 모델로 계획한 뒤 구현 담당에게 전달합니다.|A local model plans the task and hands it to a coding agent.
+한 명에게 구현을 맡기고 선택한 로컬 테스트로 검증합니다.|One agent implements the change. Your PC runs the selected tests.
+클라우드가 차단된 로컬 모델만 사용합니다.|Only verified offline models may run.
+배정한 AI의 연결만 확인합니다. 코드를 보내거나 선택한 모델을 바꾸지 않습니다.|Check assigned providers without sending code or changing models.
+역할 배정|Assign
+역할 배정 열기 또는 닫기|Toggle assignments
+역할 배정 닫기|Close assignments
+예제 불러오기|Load example
+작업 폴더|Folder
+작업 지시|Instructions
+코드 파일|Source files
+테스트 파일|Test files
+기준|Baseline
+현재 저장본|Current files
+선택한 저장본|Selected version
+반영 범위|Apply changes
+제안만 받기|Propose only
+읽기 전용|Read only
+검증 및 승인 후 적용|Check and apply after approval
+승인 후 적용|Apply on approval
+실행 범위|Access
+실행 한도|Run limits
+최대 호출 수|Max calls
+최대 동시 호출|Concurrent calls
+호출당 제한 시간(초)|Timeout per call (s)
+작업 설정|Task settings
+요청|Request
+계획|Plan
+구현|Code
+구현 담당|Developer
+테스트|Tests
+테스트 작성|Write tests
+검사|Check
+검토|Review
+검토 대상|Target
+검토 판정|Verdict
+리뷰|Review
+파일|Files
+코드 리뷰|Code review
+테스트 리뷰|Test review
+후보 A|Candidate A
+후보 B|Candidate B
+폴더 확인|Check folder
+폴더 선택|Choose folder
+모델|Model
+모델 찾기|Find model
+모델 추천|Suggest model
+선택|Select
+기본값|Default
+설정|Settings
+스킬 관리|Skills
+스킬|Skills
+훅|Hooks
+폴더에서 설치|Install from folder
+설치된 스킬|Installed skills
+설치|Install
+승인|Approve
+적용|Apply
+실행 검토|Review run
+확인하고 실행|Confirm and run
+재실행 검토|Review rerun
+역할|Role
+담당자|Assignee
+자동|Automatic
+수동|Manual
+준비 완료|Ready
+실행 중|Running
+검사 중|Checking
+대기|Waiting
+대기 중|Waiting
+준비 중|Preparing
+검증 중|Checking
+전송 중|Sending
+재사용|Reused
+성공|Success
+건너뜀|Skipped
+실패|Failed
+처리 실패|Request failed
+완료|Completed
+미검증|Unverified
+차단|Blocked
+통과|Passed
+일시정지|Pause
+취소됨|Canceled
+취소 중|Canceling
+검사 허용 필요|Check permission needed
+훅 승인 필요|Hook approval needed
+직접 편집 중|Manual editing
+최종 승인 필요|Awaiting final approval
+검토 보류|Review paused
+적용 중|Applying
+적용 완료|Applied
+되돌림|Undone
+복구 필요|Recovery required
+제안 완료|Proposal ready
+질문 대기|Awaiting answer
+승인 필요|Approval needed
+답변 필요|Reply needed
+시간 초과|Timed out
+확인 필요|Needs attention
+초안|Draft
+새 작업을 시작하면 이곳에 실행 기록이 쌓입니다.|Start a task to see your run history here.
+지금 응답할 작업이 없습니다.|No tasks need a reply.
+일치하는 실행이 없습니다.|No matching runs.
+밝은 테마|Light theme
+어두운 테마|Dark theme
+명령 팔레트 · Ctrl+K|Command palette · Ctrl+K
+상세 정보|Details
+닫기|Close
+창 닫기|Close window
+검색|Search
+새로고침|Refresh
+다시 불러오기|Reload
+취소|Cancel
+중지|Stop
+복사|Copy
+경로 복사|Copy path
+열기|Open
+저장|Save
+다른 이름으로 저장|Save as
+삭제|Delete
+추가|Add
+다시 시도|Retry
+실행 취소|Undo
+다시 실행|Redo
+확인|Confirm
+전송|Send
+모두|All
+전체|All
+보관|Archive
+복원|Restore
+이전|Previous
+다음|Next
+기록·검사|History & checks
+흐름·복구|History & recovery
+사용량|Usage
+사용량 대시보드|Usage dashboard
+사용량 대시보드 열기|Open usage dashboard
+프로젝트 결정·업무|Decisions and tasks
+프로젝트 결정·업무와 실행 이력|Decisions and history
+결정·업무|Tasks
+누적 리뷰|Combined review
+작업 공간|Workspace
+프로젝트 작업 패널|Project panel
+패널 닫기|Close panel
+넓은 화면에서 나란히 고정|Pin on wide screens
+워크플로우 캔버스|Workflow canvas
+캔버스|Canvas
+새 흐름|New
+빈 캔버스|Blank canvas
+집중 화면|Focus
+노드 추가|Add node
+고급 노드|Advanced
+에이전트|Agent
+하위 흐름|Subflow
+자동화|Automate
+정렬|Arrange
+노드 설정|Node settings
+배선|Wiring
+실행 계획|Run plan
+선택한 노드|Selected node
+노드를 선택하세요.|Select a node.
+담당 에이전트|Agents
+한도 및 실행 계획|Limits and plan
+세 AI 협업|Three AI agents
+Gemma 로컬 협업|Local Gemma team
+Codex 스웜|Codex swarm
+Gemini 스웜|Gemini swarm
+다단계 스웜|Nested swarm
+스웜|Swarm
+하위 에이전트 추가|Add subagent
+하위 에이전트별로 업무 배정|Assign tasks to subagents
+상위 계획|Parent planner
+배정|Assign
+자료|Data
+참고 변경|Reference
+참고 결과|Reference result
+실행 조건|Condition
+조건 분기|Branch
+반복 정책|Retry
+답변|Answer
+변경안|Patch
+부분 재실행|Partial rerun
+실행 내역|Run history
+사람 승인|Approval
+라이브 스튜디오|Live studio
+분할 보기|Split view
+캔버스 · CLI 분할|Canvas and CLI
+CLI 분할|Split CLI
+독립 CLI|Independent CLI
+참여 CLI|Live CLI
+실행 입출력|Run I/O
+실행 상세|Details
+CLI 전체|Full CLI
+CLI 열기|Open CLI
+작업 넣기|Insert task
+입력창에 넣기|Insert into prompt
+결과 채택|Accept result
+의견 검토|Review feedback
+검증 후 계속|Validate and continue
+참여 CLI 예약|Reserve CLI
+참여 CLI 취소|Cancel CLI
+CLI 전환|Switch to CLI
+자동 재호출|Retry automatically
+보관한 CLI 다시 연결|Reconnect saved CLI
+CLI 유지 · 5분|Keep CLI for 5 min
+연결 종료|Disconnect
+연결 대기|Waiting to connect
+질문|Question
+고정|Pin
+분리|Float
+격자|Grid
+세로|Rows
+가로|Columns
+창 배치|Layout
+협업 흐름|Collaboration
+배정 재개|Resume assignments
+동료에게 질문 · 추가 업무 제안|Consult a teammate
+지시 초안으로 가져오기|Import instructions
+지시 등록|Queue instruction
+검사 내용 검토|Review checks
+최종본 검토|Review final changes
+최종본 검토 및 승인|Review and approve final changes
+반영할 원본|Target folder
+반영 파일|Files to change
+브랜치|Branch
+승인 세대|Approval revision
+승인 지문|Approval fingerprint
+승인 만료|Approval expires
+현재 원본과 최종본의 차이|Final diff against current files
+반영한 뒤 테스트 다시 실행|Run tests again after applying
+위 변경을 확인했고 원본 반영에 동의합니다.|I reviewed the changes and agree to modify the original files.
+변경|Changes
+변경 사항|Changes
+되돌리기|Undo
+코드 되돌리기|Undo changes
+선택한 변경 되돌리기|Undo selected changes
+복구 검토|Review recovery
+영수증|Receipt
+적용 영수증|Application receipt
+반려|Reject
+반려 철회|Withdraw rejection
+질문에 답하기|Answer question
+파일 작업과 복구|Files and recovery
+백업 보관 관리|Backup retention
+PC 적용 정책과 기록|PC policies and history
+진행률 %|Progress
+타임라인 · 간트|Timeline
+토큰 매트릭스|Tokens
+35일 히트맵|Heatmap
+텔레메트리|Telemetry
+분석 · 배정|Planning
+계정 한도와 로컬 사용량|Account limits and local usage
+DayDream 작업 기록|DayDream activity
+전체 프로젝트|All projects
+전체 연결|All providers
+전체 모델|All models
+전체 역할|All roles
+총 토큰|Total tokens
+입력|Input
+출력|Output
+비용 합계|Total cost
+사용한 연결|Active providers
+캐시 적중률|Cache hit rate
+캐시 읽기|Cache read
+호출 기록|Calls
+호출 수|Calls
+비용|Cost
+미보고|Unreported
+초기화|Reset
+주간|Weekly
+5시간|5 hours
+직접 지정|Custom
+소요 시간|Duration
+휴대폰 연결|Mobile
+연결·기기|Devices
+워크플로우|Workflows
+원격 제어 켜기|Enable remote access
+연결 끄기|Disable remote access
+내부 포트|Internal port
+개인 봇|Bots
+새 봇|New bot
+가져오기|Import
+대화와 업무|Conversations
+목표·큐|Goals & queue
+봇 설정|Bot settings
+기억과 파일|Memory & files
+봇 중지|Pause bot
+봇 재개|Resume bot
+업무 추가|Add task
+대화 시작|Start chat
+완료 처리|Mark complete
+목표|Goal
+목표일 · 선택|Target date (optional)
+완료 조건|Completion criteria
+새 목표|New goal
+장기 목표와 작업 큐|Long-term goals and queue
+장기 목표 만들기|Create goal
+다시 열기|Reopen
+단계 추가|Add step
+배정 검토|Review assignment
+다시 준비|Prepare again
+할 일|Task
+담당|Owner
+로컬 봇에게 질문|Ask local bot
+자동화 관리|Manage schedules
+반복 작업과 실행 이력|Recurring tasks and history
+자동화 추가|Add automation
+지금 실행|Run now
+업데이트 확인|Updates
+버전 정보|Version
+GitHub에서 한 번 확인|Check GitHub once
+최신 정식 버전입니다|You have the latest release
+새 버전이 있습니다|Update available
+프로젝트 도구|Project tools
+컨텍스트|Context
+폴더를 선택하세요|Select a folder
+작업 폴더를 먼저 선택하세요.|Select a workspace first.
+폴더별로 결정과 작업 이력을 구분합니다.|Each folder has its own decisions and activity history.
+시작 안내 열기|Open quick start
+폴더의 전체 경로|Full folder path
+새 캔버스|New canvas
+현재 실행과 역할 기억|Remember this run and role
+폴더 기억|Remember folder
+팀 구성 지정|Set default team
+훅과 스킬 확인|Inspect hooks and skills
+실행 이어보기|Resume viewing run
+목록에서 빼기|Remove from list
+기억한 폴더와 실행 위치는 이 PC의 프로필에 최대 24개까지 저장합니다.|This PC profile stores up to 24 folders and their last run positions.
+이 폴더의 실행|Runs in this folder
+전체 기록과 복구|All history and recovery
+다른 최근 프로젝트|Other recent projects
+새 초안 열기|Open new draft
+저장한 워크플로우|Saved workflows
+이 폴더에 저장한 버전을 지정하세요. 이후 버전은 직접 재지정해야 반영됩니다.|Choose a saved version for this folder. To upgrade, select a newer version manually.
+버전 고정|Pin version
+해제|Remove
+저장 목록|Saved workflows
+적용할 항목은 에이전트의 스킬·훅 설정에서 선택합니다.|Select items in the agent’s skill and hook settings.
+파일 탐색기|File explorer
+파일명 또는 경로|File name or path
+예: src/ order|Example: src/ order
+선택한 파일로 새 초안|New draft from selection
+선택 해제|Clear selection
+Git 사본|Git copy
+파일을 열면 PC에서 직접 편집합니다. 함께 검사할 테스트를 먼저 체크하세요.|Open a file to edit locally. Select the tests to run first.
+· 일부 목록만 표시|· Partial list
+목록|List
+코드 편집|Edit code
+테스트가 없어 제안만 가능합니다. 원본을 바꾸려면 목록에서 테스트를 먼저 선택하세요.|Proposal only. Select tests from the list before changing original files.
+등록된 정책에 따라 읽기만 허용합니다.|Read-only under the current policy.
+변경 검토|Review
+변경한 줄이 없습니다.|No changed lines.
+수정 후|After
+사본 제출 후 검사 검토|Submit copy and review tests
+제안으로 제출|Submit as proposal
+수동 실행이 이미 있습니다. 재제출 전에 이 실행의 편집 사본과 상태를 확인하세요.|A manual run already exists. Check its editable copy and status before resubmitting.
+실행 열기|Open run
+일반 폴더입니다. 브랜치와 작업 트리는 Git 프로젝트에서 확인할 수 있습니다.|This folder is outside Git. Branches and worktrees are available in Git projects.
+사본의 기준 브랜치|Base branch for copy
+이 브랜치 선택|Use this branch
+브랜치에서 독립 작업 폴더 만들기|Create independent workspace from branch
+새 폴더·브랜치 이름|New folder and branch name
+파일 탭에서 먼저 선택하세요.|Select files on the Files tab first.
+파일 선택|Files
+사본 검토|Review copy
+이름은 영문·숫자로 시작하고 영문·숫자·하이픈·밑줄을 사용하세요.|Start with a letter or digit. Use English letters, digits, hyphens and underscores.
+기본 모델|Default model
+호출 보기|View calls
+역할 선택|Select role
+세션 기록|Session history
+세션을 이어 보거나 새 캔버스를 열어 역할을 확인하세요.|Resume a session or open a new canvas to see roles.
+알 수 없음|Unknown
+역할별 입력과 문맥|Inputs and context by role
+결정 → 기억 → 허용 역할|Decision → Memory → Allowed roles
+다음 실행에 전달할 결정 요약|Decision summary for the next run
+압축 전후 비교|Compare before and after compression
+결정 남기기|Record decision
+요약할 결론을 선택하세요.|Choose a decision to summarize.
+공유할 요약|Summary to share
+기억 고정 검토|Review memory pin
+불러오는 중…|Loading…
+작업 폴더를 먼저 지정하세요.|Set a workspace first.
+프로젝트 열기|Open project
+초안에 담을 파일을 선택하세요.|Select files for the draft.
+새 폴더|New folder
+비용 계획|Cost plan
+이력 부족|Insufficient history
+프로젝트별 일간 · 주간 · 월간|Daily, weekly and monthly usage by project
+PC 현지 시각 · 호출 수 / 토큰 / 비용|Local PC time · Calls / Tokens / Cost
+작업 폴더 · 최근 실행|Workspace · Latest run
+오늘|Today
+프로젝트별 사용량|Project usage
+이번 주와 이번 달의 호출 기록이 없습니다.|No calls recorded this week or month.
+한도 소진 전망|Quota forecast
+계정 전체 · 최근 한 시간 이내 관측값 기준|Account-wide · Based on samples from the last hour
+한도 도달|Limit reached
+먼저 초기화|Resets first
+자료 부족|Insufficient data
+캔버스 초안에서 연결 확인 후 이 화면을 열면 역할별 대체 모델을 비교할 수 있습니다.|Check connections in a canvas draft, then reopen this view to compare models by role.
+캔버스 초안 · 역할별 모델 변경|Canvas draft · Change models by role
+역할마다 1회 가정 · 추천 확인만으로 호출하지 않음|Assumes one call per role. Viewing suggestions makes no calls.
+현재 모델|Current model
+예상 토큰|Estimated tokens
+산출 근거|Estimate basis
+계정 상태|Account status
+초안에만 반영|Apply to draft only
+소진 주의|Near limit
+대체 모델 추천|Suggest alternatives
+모델 비교|Compare models
+배정 유지|Keep assignment
+먼저 연결 확인|Check connections first
+초안 모델 배정|Draft model assignments
+모델별 성과 · 선택한 기간|Model performance · Selected period
+연결 · 모델|Provider · Model
+역할 완료율|Role completion
+완료 / 판정|Completed / Evaluated
+평균 응답 시간|Avg. response time
+평균 비용|Avg. cost
+로컬 전환 상한|Potential local savings
+모델 성과|Model performance
+선택한 기간에 호출 기록이 없습니다.|No calls recorded in this period.
+3시간|3 hours
+24시간|24 hours
+7일|7 days
+35일|35 days
+현재 작업 폴더|Current workspace
+현재 실행|Active run
+시작일|Start date
+종료일|End date
+집계 범위|Scope
+조회 필터 초기화|Clear filters
+사용량 화면|Usage view
+사용량 새로고침|Refresh usage
+PC 기록과 진행률 탭의 연결 정보 새로고침|Refresh local records and provider status on the Pace tab
+집계 기준|How usage is counted
+사용량 대시보드 닫기|Close usage dashboard
+계정 한도와 DayDream 실행 기록을 구분합니다.|Account limits and DayDream run history are tracked separately.
+PC 기록 기준 · 30초마다 갱신 · — 미보고|Local history · Updates every 30s · — Unreported
+갱신 중|Refreshing
+연결 조회 중|Checking connections
+PC 기록|Local history
+PC 사용량 기록을 불러오지 못했습니다.|Could not load local usage records.
+이전 조회 결과를 표시합니다.|Showing the previous results.
+데몬 버전과 연결을 확인한 뒤 다시 시도하세요.|Check daemon version and connection, then retry.
+이 PC의 실행 기록을 읽고 있습니다.|Loading run history for this PC.
+최근 7일|Last 7 days
+기간 확인|Check date range
+최근 기록 일부만 표시|Showing part of recent history
+이 PC에 기록된 호출이 없습니다.|No calls recorded on this PC.
+선택한 범위에 호출이 없습니다.|No calls in this range.
+필터 초기화|Reset filters
+활동 출처|Activity source
+전체 보기|Show all
+최근 활동을 자동으로 표시합니다|Follow recent activity
+전달 및 응답 기록|Handoffs and replies
+다음 지시를 받을 대기 역할|Pending role for instructions
+등록 취소|Unqueue
+다음 호출에 전달할 지시|Instructions for the next call
+다음 호출에 전달할 지시를 작성하세요|Enter instructions for the next call
+선택한 모델에 전송 · 비밀 정보 제외|Sent to the selected model · Exclude secrets
+PC에서 유료 API 자문을 받아 로컬 역할에 예약|Queue paid API advice for a local role on this PC
+토큰 사용량에 따라 배정 보류|Pause scheduling by token usage
+누적 토큰 기준|Total token threshold
+누적 토큰|Total tokens
+결정 보드에 기록…|Record on the decision board…
+답변하고 계속|Answer and continue
+이 역할의 Codex 저장 대화 재개 및 답변 전송|Resume this role’s saved Codex conversation and send reply
+저장 대화 연결 해제|Unlink saved conversation
+변경할 범위|Scope of changes
+선택한 범위만 변경…|Change selection only…
+공통 규칙으로 변경…|Make a shared rule…
+사용 중|In use
+정지 요청 해제|Cancel pause
+정지 중 · 실행이 끝나기를 기다리는 작업|Pausing · Waiting for active work to finish
+일시정지 · 재개 대기|Paused · Waiting to resume
+새 모델 호출과 검사·훅 실행을 보류했습니다.|New model calls, checks and hooks are paused.
+실행 중인 호출은 유지하고 다음 모델 호출부터 제어합니다.|Current calls continue. Controls apply from the next model call.
+현재 추가 지시를 받을 대기 역할이 없습니다.|No pending roles can receive instructions.
+지시 교체|Replace instructions
+열린 CLI|Open CLIs
+기본 협업 구성|Default team
+공통 지시 반영 중|Applying shared instructions
+정지 중|Pausing
+사용자 직접 제어|Manual control
+실시간 기록|Live activity
+직접 전달|Direct handoff
+대화와 전달|Conversations and handoffs
+전달한 텍스트는 대상 CLI에서 확인 후 직접 제출하세요.|Review the text and submit it in the target CLI.
+역할을 눌러 기록을 좁히고, 항목을 펼쳐 내용과 파일을 확인하세요.|Select a role to filter activity and expand entries to inspect content and files.
+이 역할에 기록된 활동이 없습니다.|No activity recorded for this role.
+터미널에서 동료에게 전달한 내용과 직접 입력한 기록이 여기에 표시됩니다.|Terminal handoffs and manual input history appear here.
+새 활동이 기록되면 자동으로 표시됩니다.|New activity appears automatically.
+캔버스에서 실행을 시작하거나 실행 목록에서 작업을 선택하세요.|Start a run on the canvas or select one from the run list.
+개입 예약|Queue intervention
+참여 예약|Queue participation
+중단 중|Stopping
+지시 전송 중|Sending instructions
+현재 턴 참여|Join active turn
+자동 진행|Continue automatically
+Codex 연결 중|Connecting to Codex
+자동 실행|Automated run
+제출됨|Submitted
+Enter 대기|Waiting for Enter
+연결됨|Connected
+연결 중|Connecting
+연결 오류|Connection error
+다른 탭|Another tab
+이 역할은 워크플로우에 연결되어 있습니다. CLI를 열고 작업을 확인한 뒤 직접 제출하세요.|This role is linked to the workflow. Open its CLI, review the task and submit it yourself.
+이 호출에 연결된 탭에서 계속하세요.|Continue in the tab connected to this call.
+첫 호출이 시작되면 이곳에서 추가 지시를 보낼 수 있습니다.|Send instructions here once the first call starts.
+배정을 재개하면 이 단계가 시작됩니다.|Resume scheduling to start this step.
+배정되면 이곳에서 실제 CLI를 열 수 있습니다.|Open the live CLI here once the role is assigned.
+호출 전에 참여 CLI로 바꿀 수 있습니다.|Switch to interactive CLI before the call starts.
+이 역할의 실행 기록이 없습니다.|No runs for this role.
+실제 제공자 응답 대기 중|Waiting for provider response
+작업 또는 응답|Task or response
+기존 호출을 정리하고 있습니다.|Finishing the previous call.
+검토 의견을 선택하세요.|Select review feedback.
+결과 채택으로 화면의 응답을 미리 보세요.|Select Accept result to preview the response.
+터미널에서 검토 후 Enter를 누르세요.|Review in the terminal and press Enter.
+일반 입력창인지 확인한 뒤 작업을 넣으세요.|Confirm that the CLI is at a regular prompt before inserting the task.
+자동 실행 · 제공자가 공개한 진행 기록|Automated run · Provider-reported progress
+참여 CLI · 예약됨|Interactive CLI · Scheduled
+Codex · 현재 턴 지시|Codex · Active turn instructions
+자동으로 변경|Switch to automatic
+문자열 검색|Search text
+발췌 요청|Request excerpt
+한 번 허용|Allow once
+거절|Decline
+현재 턴에 전달|Send to active turn
+대화 기록 시작|Start recording conversation
+이 역할의 이전 대화|Previous conversations for this role
+중단한 역할 대화 복원|Restore interrupted role conversation
+현재 역할 대화 재개|Resume role conversation
+CLI 종료 후 대화 보관 · 15분|Keep conversation for 15 minutes after closing CLI
+같은 역할에 연결 · 7일|Link to same role for 7 days
+직접 편집|Manual edit
+셸|Shell
+폴더 경로 복사|Copy folder path
+저장한 변경 제출|Submit saved changes
+중단·수정|Interrupt and edit
+워크플로우에 참여하는 터미널|Workflow terminals
+캔버스 또는 팀 실행 검토에서 직접 조작할 역할을 선택하세요.|Choose interactive roles on the canvas or in team run review.
+캔버스로 이동|Go to canvas
+이 역할의 사용량과 한도|Role usage and limits
+실행 중인 Codex에 추가 지시|Send instructions to active Codex
+작업 내용 확인|Review task
+현재 자동 호출 중단|Interrupt current automatic call
+중단하고 CLI로 전환|Interrupt and switch to CLI
+현재 호출 중단 후 자동 재호출|Interrupt and retry automatically
+중단 후 재호출|Interrupt and retry
+독립 검토에 의견 전달|Send feedback for independent review
+자동 검토 요청|Request automatic review
+응답을 이 역할의 결과로 채택|Accept response for this role
+현재 터미널 화면에서 찾은 후보입니다. 실제 응답과 파일을 대조하세요.|Review this candidate from the current terminal against the actual response and files.
+완전한 JSON 응답 하나를 선택하거나 붙여넣으세요.|Select or paste one complete JSON response.
+채택하면 후속 역할에 전달될 수 있습니다. 원본 적용은 별도 승인합니다.|Accepted results may pass to downstream roles. Applying changes requires separate approval.
+이 터미널 종료|Close this terminal
+터미널 대화는 복구되지 않습니다. 이 역할은 대기하고 새 창에서 다시 연결할 수 있습니다.|Terminal history cannot be restored. The role will wait and can reconnect in a new window.
+검토할 의견을 입력하세요.|Enter review feedback.
+CLI에서 선택한 JSON 응답을 붙여넣으세요.|Paste the JSON response selected in the CLI.
+이번 시도에 추가할 지시 (선택)|Additional instructions for this attempt (optional)
+현재 턴에 전달할 지시를 입력하세요.|Enter instructions for the active turn.
+전달할 지시를 입력하세요.|Enter instructions to send.
+코딩|Coding
+시작 중|Starting
+종료|End
+시작 전|Not started
+종료 중|Closing
+Claude Code · 도구 끔|Claude Code · Tools off
+Codex · 읽기 전용|Codex · Read only
+시작|Start
+CLI 시작|Start CLI
+다시 연결|Reconnect
+유지한 세션 이어가기|Resume retained session
+Claude Code 전용 대화 기록 시작|Start recording a Claude Code conversation
+이전 대화|Previous conversation
+가장 최근에 기록한 Claude Code 대화 열기|Open latest recorded Claude Code conversation
+연결 해제|Disconnect
+이 브라우저의 대화 참조 지우기|Clear conversation reference in this browser
+기록 목록|History
+직접 CLI 대화 선택|Choose a manual CLI conversation
+역할 기록 관리|Manage role history
+워크플로우에 저장한 연결 관리|Manage saved workflow connections
+전달|Forward
+선택 영역 또는 직접 작성한 내용 전달|Forward selection or custom text
+워크플로우 실행 선택|Select workflow run
+질문·변경 검토·승인 열기|Open questions, change review and approvals
+캔버스와 참여 CLI 경계|Canvas and interactive CLI divider
+명령 팔레트|Command palette
+모두 시작|Start all
+모두 종료|End all
+협업 흐름 너비|Collaboration panel width
+실시간 협업|Live collaboration
+내용 전달|Forward content
+대상|Target
+보낼 내용|Message
+선택한 내용이나 추가 지시를 검토하세요.|Review the selection or additional instructions.
+초안 놓기|Insert draft
+실행 선택|Choose run
+워크플로우 실행 없음|No workflow runs
+검사 허용 검토|Review check permissions
+훅 검토|Review hooks
+변경 검토·승인|Review and approve changes
+후보 선택|Choose candidate
+변경·Undo|Changes and undo
+받은 지시|Received instructions
+응답|Response
+진행|Progress
+오류|Error
+지시 예약|Queue instructions
+배정 대기|Awaiting assignment
+예약 취소|Cancel queued request
+시도|Attempt
+기록된 입출력이 없습니다.|No recorded input or output.
+캔버스에서 워크플로우를 시작하세요|Start a workflow on the canvas
+실행을 선택하면 에이전트별 지시, 응답, 검사와 전달 파일이 여기에 표시됩니다.|Select a run to see instructions, responses, checks and transferred files by agent.
+재시작|Restart
+직접 입력|Send input
+활동|Activity
+집중|Focus
+흐름|Flow
+분할|Split
+상세 정보 열기 또는 닫기|Toggle details
+실행 배선|Run graph
+새 작업 배정 일시정지|Pause new assignments
+재개|Resume
+이 PC의 적용 정책|Apply policy on this PC
+결정으로 이동|Go to decisions
+담당과 실행|Roles and runs
+검토 근거|Review evidence
+작성자별 수정 요청|Changes by author
+이전 실행에서 메모 관리|Manage notes in the previous run
+해결|Resolve
+해결됨|Resolved
+미해결|Open
+통합 후보|Combined candidate
+메모와 리뷰로 수정 요청|Request revisions from notes and reviews
+수정 담당자|Author to revise
+직접 선택하세요|Select an author
+수정을 요청할 작성자 한 명을 선택하세요.|Choose one author for this revision.
+이 줄과 일치하는 작성자가 없습니다. 담당 변경 탭에서 원래 패치를 확인하세요.|No contributing author matches this line. Review the original patch under Role changes.
+현재 회차로 돌아가세요.|Return to the current attempt.
+후보가 바뀌었습니다. 변경 내용을 다시 여세요.|The candidate changed. Reopen the diff.
+메모를 다시 열었습니다.|Reopened the note.
+해결한 메모는 전송에서 제외합니다.|Resolved notes are excluded from requests.
+메모 저장|Save note
+메모를 저장했습니다.|Note saved.
+줄 메모 작성|Add a line note
+지금은 기록에만 저장합니다. 수정 요청에서 선택한 뒤 전송합니다.|This note stays in the log until you select it in a revision request.
+지금은 기록에만 저장합니다. 같은 역할을 다시 실행할 때 미해결 메모만 전송됩니다.|This note stays in the log. Only open notes go to the same role when you retry it.
+실행 찾기|Find run
+작업, 폴더, 실행 ID|Task, folder, run ID
+미확인 요청|Unconfirmed requests
+답변하기|Reply
+변경 보기|View changes
+유료 API 전송 검토|Review paid API request
+최종본 전달 검토|Review final handoff
+훅 실행 검토|Review hook execution
+직접 편집 요청|Request manual editing
+편집 폴더와 제출|Editing folder and submission
+최종본 준비|Prepare final version
+실행 배선 보기|View run graph
+실행 단계|Run steps
+작업|Task
+검토 보고서|Review report
+승인과 적용|Approval and application
+제안 기록|Proposal history
+이전 지시 첨부|Attach previous instructions
+읽을 줄 지정|Select lines to read
+새 실행 시작|Start new run
+다음 턴 예약|Queue next turn
+전송 검토|Review request
+재시도|Retry
+최근 프로젝트|Recent projects
+실행한 프로젝트가 없습니다.|No projects run yet.
+별도 과금 API 키 연결|Connect separately billed API key
+변경 적용|Apply changes
+제공자 연결 상태|Provider status
+작업본 격리 · 독립 사본|Isolated working copy
+사용 가능|Available
+모델과 연결 정보|Models and connections
+전송 전 검토|Review before sending
+과금에 동의하고 1회 실행|Accept charges and run once
+실행을 시작했습니다.|Run started.
+폴더 및 실행 비용|Workspace and run costs
+PC 편집 사본 열기|Open editable copy on PC
+VS Code 열기|Open VS Code
+PowerShell 열기|Open PowerShell
+경로를 복사했습니다.|Path copied.
+폴더를 확인했습니다.|Folder verified.
+확인하는 중…|Checking…
+연결할 수 없습니다. 데몬을 확인한 뒤 새로고침하세요.|Connection failed. Check the daemon and refresh.
+로컬 작업실|Local studio
+캔버스로|Canvas
+노드 편집|Edit node
+선택 편집|Edit selection
+보관함|Library
+라이브|Live
+플랜 사용량|Usage
+패널 열기|Show panel
+실행 순서|Order
+포트 연결|Connect ports
+실행 계획 확인|Review plan
+모델 허용 범위|Models
+노드별 지정|Per node
+한도 및 고급 구성|Limits & settings
+범위 반영|Apply scope
+하위 흐름 보관함|Subflows
+현황 · Alt+7|Status · Alt+7
+편집|Edit
+병렬 결과|Parallel
+조건|If
+병합|Merge
+노드 목록|Nodes
+실행 준비|Prepare
+실행 · 참여 CLI|Run · CLI
+개입 · 관리|Controls
+비용 내역|Cost ledger
+다음 역할|Next role
+작업 내용|Task
+질문 응답|Answer
+선택 확대|Zoom in
+작성 순서 실행|In order
+PC 자원|PC resources
+한도 조회|Plan limits
+지금 조회|Check now
+조회 · 갱신|Refresh
+모델 비교 및 배정|Compare models
+연결 · 역할 / 모델|Provider · role / model
+✧  에이전트|✧  Agent
+▱  하위 흐름|▱  Subflow
+◷  자동화|◷  Timer
+⑂  고급 노드|⑂  More
+▤  요청|▤  Input
+▱  작업 폴더|▱  Folder
+✓  검사|✓  Test
+◇  승인|◇  OK
+↑  적용|↑  Apply
+⑂  조건|⑂  If
+⋈  병합|⋈  Join
+↻  재시도|↻  Retry
+구성|Settings
+작업 요청 입력|Request
+검토 요청|Review
+선택한 작업 파일|Selected files
+설정 +|Config +
+후보|Candidate
+리뷰 판정|Verdict
+최종본|Final
+최종 검사|Check
+후보 검사|Candidates
+리뷰 종합|Reviews
+변경 검토 및 승인|Review and approve
+원본 적용 및 백업|Apply and back up
+변경 사항 통합 검사|Check all changes
+변경 승인|Approval
+도움말|Help
+노드로 이동|Find node
+실행 연결|Link run
+훅 · 실행 전 확인|Hook · Ask first
+자료 검토|Review resource
+승인 · 등록|Approve and add
+이 파일의 표시된 버전을 로컬 자료 목록에 등록할까요? 훅을 등록해도 자동으로 실행되지 않습니다.|Register this version in the local catalog? Hooks still require explicit approval before each run.
+사용 재개|Enable
+원본과 선언이 동일한지 확인하고 기존 노드 연결에서 이 자료를 다시 사용하도록 허용할까요? 훅은 자동 실행되지 않습니다.|Recheck the source and manifest, then enable this resource for existing nodes? Hooks still require approval before each run.
+사용 중지|Disable
+이 자료의 다음 사용을 모든 노드에서 중지할까요? 기존 연결과 이미 전달된 작업 내용은 유지됩니다.|Block future use on all nodes? Existing bindings and previously sent tasks remain unchanged.
+자료 목록|Resource list
+발견한 자료|Discovered files
+플러그인 관리|Plugins
+선언 파일|Manifest
+직접 입력 · plugin.json 등|Manifest path (e.g. plugin.json)
+포함 자료 보기|Included files
+다시 찾기|Scan again
+설치된 자료 찾기|Find resources
+자료 · 위치|Resource · Location
+훅 설정 · 열람 전용|Hook config · Read-only
+별도 등록 이름 · 비워 두면 원래 이름 사용|Optional custom name
+내용 확인|Review file
+새 자료 검토|Review new resource
+종류|Type
+등록 이름|Catalog name
+절대 경로|Absolute path
+스킬 · 컨텍스트 · 훅|Skills · Context · Hooks
+로컬 전용 · Ollama / LM Studio|Local only · Ollama / LM Studio
+연결하려면 모든 AI 노드를 로컬 모델로 지정하고 로컬 전용을 켜세요.|Select a local model on each AI node and enable local-only mode before binding a resource.
+새 자료|New resource
+등록 자료|Registered resources
+내용 보기|View content
+연결할 노드|Target node
+노드에 연결|Bind to node
+검토한 버전을 이 노드에 연결할까요? 스킬과 컨텍스트는 로컬 모델의 작업 내용에 포함됩니다.|Bind the reviewed version to this node? Skill and context content will be included in the local model task.
+등록 삭제|Unregister
+이 PC의 등록을 삭제할까요? 이 자료를 사용하는 워크플로우는 연결을 갱신해야 합니다. 원본 파일은 유지됩니다.|Remove this registration? Workflows that use it will need to be updated. The original file remains on disk.
+해제할 연결|Binding to remove
+로컬 전용 끄기|Allow nonlocal
+로컬 전용 켜기|Local only
+플러그인 · 스킬|Plugin · Skill
+플러그인 · 에이전트 문서|Plugin · Agent document
+플러그인 · 명령 문서|Plugin · Command document
+플러그인 · 참조 문서|Plugin · Reference
+플러그인 · 훅|Plugin · Hook
+ · 사용 중지| · Disabled
+ · 재검토 필요| · Review required
+ · 설정 열람 전용| · View settings only
+ · 일부만 표시| · Partial results
+플러그인 선언|Plugin manifest
+선택지 · 한 줄에 하나, 빈칸이면 자유 입력|Choices · one per line, blank for free text
+미리 정할 응답 · 선택 사항|Preset answer · optional
+판정|Condition
+비교 문구 · 문구 판정 시에만|Text for comparison
+최대 재시도|Max retries
+보완할 역할|Role to revise
+시간 제한 · 초|Timeout · seconds
+공통 지시|Shared instructions
+공통 역할|Shared role
+팀원 선택|Select member
+결과 수집|Collect results
+통과해야 할 후보 수|Required passing candidates
+테스트 작성자|Test author
+회귀 증명|Regression proof
+새 테스트 이름|New test name
+검증문 · assert.equal 등|Assertion · e.g. assert.equal
+기대값|Expected value
+파일별 사례 · 한 줄에 한 건|Cases by file · one per line
+계획 역할|Planning role
+위임받은 작업 · 선택 사항|Delegated task · optional
+후보 그룹 · 비우면 노드별 분리|Candidate group · blank for separate groups
+노드 작업 범위|Node scope
+편집 권한|Edit permissions
+범위 저장|Save scope
+워크플로우 가져오기|Import workflow
+워크플로우 파일 · .json 절대 경로|Workflow file · absolute .json path
+구성 확인|Check setup
+저장 버전|Saved version
+캔버스 사본 열기|Open canvas copy
+사용할 작업 폴더|Working folder
+사본 열기|Open copy
+출력 노드|Output node
+입력 노드|Input node
+포트 선택|Select ports
+기존 연결|Existing link
+연결 편집|Edit link
+출력 → 입력|Output → input
+연결|Connect
+다른 노드|Other node
+병렬 팀원|Parallel member
+이름|Name
+제공사|Provider
+지시|Instructions
+후보 그룹 · 선택 사항|Candidate group · optional
+팀원 저장|Save member
+저장 후 추가|Save and add
+팀원 삭제|Remove member
+팀으로|Back to team
+하위 워크플로우|Subworkflow
+이름 · 고정 버전|Name · pinned version
+버전 확인|View version
+선택 노드 저장|Save selected nodes
+캔버스에 추가|Add to canvas
+다른 버전|Other version
+하위 워크플로우 저장|Save subworkflow
+버전 저장|Save version
+저장 후 접기|Save and fold
+고급 구성|Advanced settings
+최대 동시 작업 · 1~16|Parallel tasks · 1–16
+전체 시간 제한 · 초|Total timeout · seconds
+설정 반영|Apply settings
+역할별 비용 계획|Cost by role
+실행 규칙 v2로 전환|Use v2 run rules
+공유 설정 버전|Shared settings version
+자동 정렬|Auto layout
+실행별 총 한도 · USD|Run budget · USD
+역할 ID, 예상 입력, 예상 출력, 입력 단가, 출력 단가|Role ID, est. input, est. output, input price, output price
+역할별 입력|Enter by role
+비용 계획 반영|Apply cost plan
+비용 계획 해제|Clear cost plan
+역할별 비용 입력|Role pricing
+이동할 역할|Go to role
+이전 역할|Previous role
+선택 역할로|Selected role
+저장한 버전|Saved version
+새 버전 저장|Save new version
+공유 설정 저장|Save shared settings
+설정 이름|Settings name
+모델 제공사|Model provider
+기본 모델 ID · 선택 사항|Default model ID · optional
+공유 설정 연결|Link shared settings
+기본값 지정 범위|Default scope
+적용 대상|Apply to
+같은 제공사 모델|Same provider
+적용 미리보기|Preview changes
+기본 지정|Set default
+기본 해제|Clear default
+설정 변경 미리보기|Preview settings changes
+연결 반영|Apply link
+모델 비교 · 35일|Compare models · 35 days
+연결된 모델|Linked model
+이 모델 선택|Use this model
+비용 예상|Estimate cost
+개인 봇 · 이전 자료|Personal bots · Legacy data
+이전 자료|Legacy data
+새 봇 이름|New bot name
+기반 봇 또는 -|Base bot or -
+가져오기 검토|Review import
+봇 목록|Bot list
+봇 가져오기 · 검토|Review bot import
+자동화 · 예약 재승인|Automation · Renew schedule approval
+확인 후 재개|Resume after review
+봇 · 자동화 설정|Bot · Automation settings
+봇 이름|Bot name
+일일 한도 · 0 무제한|Daily limit · 0 for unlimited
+시간대|Time zone
+실행 방식|Run mode
+웹훅|Webhook
+소유자/저장소|Owner/repository
+저장소 ID|Repository ID
+허용 사용자 ID|Allowed user ID
+조건 · 한도 저장|Save conditions
+방식 저장|Save mode
+웹훅 저장|Save webhook
+예약 재개|Resume schedule
+최근 기록|Recent history
+현황 · 기록|Status · History
+개인 봇 · 일정|Personal bots · Schedule
+간격(분)|Interval · minutes
+새 기억|New memory
+한 번 실행|Run once
+간격 예약|Interval timer
+Cron 예약|Cron schedule
+예약 중지|Pause schedule
+기억 교체|Replace memory
+봇 삭제|Delete bot
+자동화 · 가져오기|Import automation
+프로젝트 예산 · 직접 API|Project budget · Direct API
+누적 한도 USD|Total limit · USD
+입력 단가|Input price
+출력 단가|Output price
+예산 저장|Save budget
+확인한 청구 USD|Verified charge · USD
+미확정 정산|Settle pending
+다음 API 노드|Next API node
+그래프 JSON 경로|Graph JSON path
+파일 열기|Open file
+JSON 작성|Write JSON
+분기 예제|Branch example
+이전 실행|Past runs
+그래프 JSON|Graph JSON
+실행 계획 보기|View run plan
+버전|Version
+버전 보기|View versions
+새 버전 이름|New version name
+하위 그래프 JSON 경로|Subgraph JSON path
+캔버스에서 열기|Open on canvas
+복사 편집|Edit copy
+버전 이름|Version name
+저장 버전 이름|Saved version name
+작업 이어가기|Continue task
+기억 · 제외|Memory · Exclusions
+Git 비교|Git comparison
+노드 훅|Node hooks
+사후 검사|Post-run check
+실행 이력|Run history
+검사기|Checker
+변경 비교|Compare changes
+후보 목록|Candidates
+실행 그래프|Run graph
+다음 지시 또는 체크포인트 이름|Next instruction or checkpoint name
+연결 내용 확인|Review link
+지시 대기열|Queue instructions
+지점 저장|Save checkpoint
+지점 열기|Open checkpoint
+현재 원본에서 시작|Start from originals
+작업 사본 분기|Fork working copy
+저장 지점|Checkpoint
+다음 지시|Next instruction
+새 실행에 복원|Restore in new run
+내용 · 경로 · ID|Content · Path · ID
+기억 유지 시간|Memory lifetime
+비교 원본|Compare against
+비교|Compare
+초안으로 가져오기|Import to draft
+스크립트 확인|Review script
+다시 검사|Check again
+검사 실행|Run checks
+세션 관리|Manage session
+노드로|Back to node
+휴대폰 · 봇 공유와 이전 장치|Mobile · Shared bots and previous devices
+공유할 봇 이름|Bot to share
+봇 권한|Bot permissions
+이전 HTTPS 주소|Prior HTTPS URL
+이전 기기 ID|Previous device ID
+연결 기기|Connected device
+봇 공유|Share bot
+봇 공유 해제|Unshare bot
+이전 연결 설정|Previous pairing
+휴대폰 설정|Mobile settings
+이 PC에서만 표시 · 휴대폰 연결|Pair device · PC display only
+확인 코드|Confirmation code
+장치 승인|Approve device
+연결 정보 닫기|Hide pairing info
+실행 공유|Share run
+허용 범위|Permissions
+공유 시작|Start sharing
+공유 해제|Stop sharing
+휴대폰 · 원격 제어|Mobile · Remote control
+HTTPS 주소|HTTPS URL
+연결 켜기|Enable access
+기기 목록 갱신|Refresh devices
+연결 정보 표시|Show pairing info
+봇 · 이전 장치|Bots · Previous devices
+권한 해제|Revoke access
+폴더 열기|Open folder
+실행 시작|Start run
+봇으로 저장|Save as bot
+자료 · 로컬|Local resources
+중단 지점 복구|Recover interrupted work
+저장한 초안|Saved draft
+버전 · 이전 실행|Versions · Past runs
+중단된 역할|Interrupted role
+중단 지점 보기|View stop point
+재개 준비|Prepare resume
+항목|Item
+조회|View
+원격 연결|Remote access
+봇 · 일정|Bots · Schedule
+실행 비용 내역|Run costs
+미확정 호출|Pending call
+확인한 금액 · USD|Confirmed cost · USD
+실행별 정산|Settle run
+프로젝트 예산|Project budget
+분기 응답|Branch answer
+후보별 변경|Candidate changes
+결과 전달|Send result
+사본 편집|Edit copy
+다음 노드|Next node
+팀 협업|Teamwork
+참여 CLI · 직접 입력|Participating CLI · Direct input
+유료 API · 전송 전 검토|Paid API · Review before sending
+유료 호출 승인|Approve paid call
+입력만 준비|Stage input only
+CLI에 보내기|Send to CLI
+로컬 모델 실행|Run local model
+유료 호출 검토|Review paid call
+전체 출력 · 현재 시도|Full output · Current attempt
+다시 읽기|Reload
+결과 검토 · 다음 단계|Review result · Next step
+확정 · 전달|Confirm and send
+사본 확인|Inspect copy
+로컬 자동 진행 · 부분 재실행|Local automation · Partial rerun
+로컬 자동 진행|Local automation
+여기부터 다시|Rerun from here
+개입 · 실행 관리|Run controls
+가로 칸|Columns
+세로 줄|Rows
+크기 변경|Resize
+작업 중지|Stop task
+질문 · 응답|Questions · Answers
+자동 · 재실행|Auto · Rerun
+전체 출력|Full output
+세션 · Git · 훅|Session · Git · Hooks
+작업 사본|Working copy
+내용|Content
+질문 등록|Ask question
+응답 등록|Submit answer
+작업 사본 검사|Check working copy
+검사 명령|Check command
+직접 기록|Record manually
+변경 검토 · 원본 관리|Review changes · Original files
+승인 · 적용|Approve and apply
+적용 후 검사|Check after apply
+복구|Recover
+파일별 검토|Review by file
+백업 · 검사|Backups · Checks
+파일 이동 · 삭제|Move · Delete
+JSON 제안|Propose JSON
+코드 제안|Propose code
+파일 내용|File content
+사본에 반영|Apply to copy
+파일 목록|Files
+작업 사본 · 읽기 전용|Working copy · Read-only
+여러 파일 제안|Multi-file proposal
+원본 · 예) assets/Icons|Source · e.g. assets/Icons
+대상 · 예) assets/icons|Target · e.g. assets/icons
+변경 미리보기|Preview changes
+캔버스 · 최근 저장본|Canvas · Recently saved
+경로 확인|Check paths
+경로 반영|Update paths
+승인·적용|Approve and apply
+원본 작업 기록|Original file history
+상세 보기|View details
+원본 되돌리기|Undo file change
+초안 경로 연결|Link draft paths
+원본 파일 작업|Original file operations
+작업 기록|Task history
+실행 ID 또는 영수증 검색|Find run ID or receipt
+표시 범위|Display scope
+백업 기록|Backup history
+선택한 백업|Selected backup
+보관 기준|Retention policy
+보관 일수 · 0 무기한 · 최대 3650|Retention days · 0 forever, max 3650
+사전 안내 일수 · 1~90|Advance notice · 1–90 days
+용량 알림 MiB · 0 끄기 · 최대 1048576|Storage alert · MiB, 0 off, max 1048576
+보관 기준 저장|Save retention
+보호 고정|Protect backup
+고정 해제|Unpin
+만료 예고|Expiry notice
+예고 취소|Cancel notice
+삭제를 확인할 영수증 ID 전체|Full receipt ID to confirm deletion
+만료 확정|Confirm expiry
+보류 사본 정리|Clean pending copies
+전체 목록|Show all
+기억한 폴더|Saved folders
+기본 팀 열기|Open default team
+현재 폴더 기억|Remember folder
+현재 버전 고정|Pin this version
+누적 비교|Cumulative diff
+파일 차이|File diff
+수정 요청|Request revision
+선택 변경 검토|Review selection
+선택 복원 검토|Review restore
+개인 검토 판정|Personal review decision
+의견 · 원본 적용 승인과 별도|Opinion · Separate from approval to apply
+의견 저장|Save review
+이동할 빈 경로|Unused destination path
+원본 폴더 · 예) src|Source folder · e.g. src
+대상 폴더 · 예) lib|Target folder · e.g. lib
+폴더 이동 검토|Review folder move
+파일 이동|Move file
+파일 삭제|Delete file
+원본으로 초기화|Reset to original
+내보낼 새 폴더 · 프로젝트 밖 절대 경로|Export directory · absolute path outside project
+원본 내보내기|Export originals
+일괄 이동|Move all
+파일 작업|File operations
+수정 요청 · 해당 노드의 다음 작업에 포함|Revision request · added to this node’s next task
+선택 복원|Restore selection
+선택 사본 준비|Prepare copies
+팀 협업 · 전달 이력|Team · Handoff history
+동료 노드|Teammate node
+동료로 이동|Go to teammate
+배정표 검토|Review assignments
+하위 업무 배정|Delegate subtasks
+지시 · CLI 전달|Send to CLI
+자문 중지|Stop consultation
+로컬 자문|Local consultation
+전체 대화|All messages
+이 노드 이력|Node history
+Claude 대화|Claude chat
+배정 중지|Stop assignment
+스웜 배정표 · 직접 연결된 담당자|Swarm assignments · Direct reports
+전체 배정|Assign all
+응답 가져오기|Import reply
+리더 제안 가져오기|Import lead plan
+리더 응답|Lead reply
+표로 검토|Review table
+기본 배정표|Default plan
+새 대화 연결|Link new chat
+이전 대화 재개|Resume prior chat
+전달 내역|Handoffs
+지시로 편집|Edit instructions
+로컬 자문 · 최대 6회|Local consultation · up to 6 rounds
+첫 담당자|First assignee
+전달 경로 검토|Review handoff
+지시 검토|Review instructions
+참여 CLI 검토|Review active CLI
+지시 해제|Clear instructions
+확인 · 전달|Confirm and send
+로컬 프로젝트 열기|Open local project
+프로젝트 폴더|Project folder
+전체 작업실|Full workbench
+워크플로우 이름|Workflow name
+시작 템플릿|Start template
+새로 만들기|Create
+작업 파일 선택|Select project files
+대상 파일|Target file
+미리보기|Preview
+코드 지정|Mark as code
+테스트 지정|Mark as test
+새 경로 · 한 줄에 하나|New paths · one per line
+새 경로 반영|Apply new paths
+코드 미리보기 · 읽기 전용|Code preview · Read-only
+표시 이름|Display name
+하네스|Harness
+모델 ID|Model ID
+역할 지시|Role instructions
+최대 실행 횟수|Max runs
+종료 조건|Stop condition
+비교 문구|Comparison text
+전체 호출 한도|Total call limit
+검사 완료 기준|Check completion rule
+변경 반영|Apply changes
+반영 · 모델 비교|Apply · Models
+반영 · 자료 연결|Apply · Resources
+반영 · 작업 범위|Apply · Scope
+반영 · 팀 구성|Apply · Team
+반영 · 설정 버전|Apply · Version
+노드 종류|Node type
+실행 순서 · 전송 없음|Run order · No transmission
+새 버전으로 저장|Save as new version
+저장한 로컬 초안|Saved local drafts
+저장본|Saved copy
+돌아가기|Back
+초안 역할|Draft role
+전체 작업실로 이동|Go to workbench
+먼저 저장|Save first
+전체 작업실 열기|Open workbench
+DayDream · 로컬 편집|DayDream · Local editor
+작업실|Workbench
+사용량 · 호출 당시 기록|Usage · Call snapshot
+타임라인으로|Back to timeline
+보기|View
+기간|Period
+지표|Metric
+필터|Filters
+최근 250건|Latest 250
+이전 250건|Previous 250
+사용량 · 역할 배정|Usage · Role assignment
+사용량 필터|Usage filters
+범위|Scope
+플랜 한도 · PC 전용|Plan limits · PC only
+조회 대상|Query target
+한도 구간|Limit window
+변경안 +|Patches +
+검토 결과 +|Reviews +
+결과 +|Results +
+병합 결과|Merged result
+참|True
+거짓|False
+비교 대상|Compare
+분석|Analysis
+재계획|Replan
+정책|Policy
+제공사 · 모델별 사용량|Usage by provider and model
+선택한 기간과 범위에 기록이 없습니다.|No records in the selected period and scope.
+합계|Total
+호출|Calls
+적중률|Hit rate
+비용 USD|Cost USD
+시간|Time
+PC 조회 시점 기준   ·   계정 한도는 모델 필터와 별개|Last PC query   ·   Model filters do not affect account limits
+로컬 실행 · 구독 한도 없음|Local run · No subscription limits
+미조회|Not checked
+창 높이를 늘리면 한도 추이를 표시합니다|Increase window height to show limit trends
+5시간  5H|5 hours  5H
+주간  7D|Weekly  7D
+경과율  →  사용률|Elapsed  →  Used
+관측값 없음|No samples
+초기화 시각이 있는 관측값이 없습니다|No samples with a reset time
+이 기간에 개별 호출 시간 기록이 없습니다.|No timed calls in this period.
+▥   사용량 대시보드|▥   Usage dashboard
+진행률|Progress
+타임라인|Timeline
+매트릭스|Matrix
+히트맵|Heatmap
+상세|Details
+●   이 PC   /   2초마다 갱신   ·   측정할 수 없는 값은 —로 표시|●   This PC   /   Every 2s   ·   Missing data shown as —
+전체 기록|All records
+네이티브|Native
+이전 기록|Legacy
+연결 / 모델|Connection / Model
+시스템 CPU|System CPU
+사용 가능 RAM|Available RAM
+DayDream 전용 메모리|DayDream private memory
+GPU 최대 엔진|Peak GPU engine
+사용 VRAM|VRAM in use
+예상 여유 VRAM|Est. free VRAM
+참여 CLI 전용 메모리|Participating CLI memory
+활동 중인 작업|Active tasks
+개|items
+창을 넓히면 사용량 그래프가 표시됩니다.|Widen the window to view usage charts.
+이 창과 서비스의 앱 지표   ·   연결된 CLI 프로세스만 별도 표시|This window and service   ·   Linked CLI processes shown separately
+제공사별 사용량   ·   오른쪽에서 과거 평균과 실패 건수를 확인하세요|Usage by provider   ·   See the right panel for averages and failures
+한도 조회에서 제공사 선택   ·   점을 클릭해 고정   ·   ← → 보기 전환|Choose a provider under Limits   ·   Click to pin   ·   ← → Switch views
+셀을 클릭해 고정   ·   ← → 보기 전환   ·   비용에는 추산액이 포함될 수 있습니다|Click a cell to pin   ·   ← → Switch views   ·   Costs may include estimates
+내 기기로만 스캔하세요 · 등록 후 닫기|Scan only with your device · Close after pairing
+상대값|Relative
+시스템 자원|System resources
+역할과 대기열|Roles and queue
+진행 중인 작업이 없습니다.|No active tasks.
+대기 중인 역할을 먼저 표시합니다. 전체 보기  →  역할 · 대기열|Waiting roles first. View all under Roles · Queue
+선택한 호출의 실행과 담당 노드를 열었습니다.|Opened the selected run and node.
+실행을 열었습니다. 담당 노드를 선택하세요.|Run opened. Select the assigned node.
+시작일과 종료일을 모두 입력하세요.|Enter both start and end dates.
+이전 프로필|Legacy profile
+전체 제공사|All providers
+5시간 한도|5-hour limit
+주간 한도|Weekly limit
+역할 매트릭스|Role matrix
+작업 계획|Work plan
+호출 상세|Call details
+시도 횟수|Attempts
+실행 시간|Run time
+그래프 갱신 중지|Pause refresh
+그래프 자동 갱신|Auto-refresh
+연결된 실행을 열었습니다. 펼쳐진 하위 역할은 실행 화면에서 선택하세요.|Linked run opened. Select expanded child roles in the run view.
+이 초안과 일치하는 실행이 없습니다. 실행 기록을 선택하거나 캔버스에서 실행 검토를 선택하세요.|No matching run for this draft. Choose a past run or select Review run on the canvas.
+노드를 먼저 선택하세요.|Select a node first.
+범위를 저장했습니다. 실행 계획 확인에서 허용 범위와 배선을 검토하세요.|Scope saved. Check permissions and connections under Run plan.
+빈 경로를 저장했습니다. 원본은 변경하지 않았습니다.|Unused path saved. Original files remain unchanged.
+전체 호출 한도는 1~256회입니다.|Set a total call limit of 1–256.
+이 초안은 Rust 전용 작업실에서 여세요.|Open this draft in the Rust workbench.
+전체 작업실로 전달할 캔버스에 작업 폴더 노드를 하나만 배치하세요.|Use a single working folder node when handing off to the full workbench.
+화면이 바뀌었습니다. 다시 선택하세요.|The view changed. Please select again.
+로컬|Local
+내부|Internal
+외부|External
+리뷰 준비|Ready for review
+문구와 일치|Exact match
+문구 포함|Contains text
+문구 없음|Lacks text
+비어 있지 않음|Not empty
+검사 통과|Check passed
+검사 실패|Check failed
+사용 안 함|Off
+1회|Once
+2회|Twice
+3회|3 times
+한 작업 사본에 통합|Merge into one working copy
+후보 · 모두 성공|Candidates · All pass
+후보 · 모두 종료|Candidates · All finish
+후보 · 처음 성공|Candidates · First pass
+선택 사항|Optional
+일반 검사|Standard check
+파일 형식으로 선택|Choose by file type
+Node 내장 검사|Built-in Node tests
+일반 계획|Standard plan
+작업 배정 · 오케스트레이터|Assign tasks · Orchestrator
+숫자로 입력하세요.|Enter a number.
+읽기 허용|Allow reading
+전송 허용|Allow sending
+편집 허용|Allow edits
+역할에 따름|Follow role
+없음|None
+변경 제안만|Propose changes only
+모델 미지정|Model unspecified
+입력 확인|Check input
+예상 입력 토큰|Est. input tokens
+예상 출력 토큰|Est. output tokens
+입력 단가 · USD|Input rate · USD
+출력 단가 · USD|Output rate · USD
+레시피|Recipe
+미지정|Unspecified
+모델 지정 안 함|No model selected
+선택한 에이전트와 팀|Selected agents and teams
+모든 에이전트와 팀|All agents and teams
+기존 모델 유지|Keep existing models
+미지정만 채우기|Fill missing models
+기존 모델도 교체|Replace all models
+공유|Share
+설계 지시|Design instructions
+참 · yes|True · yes
+거짓 · no|False · no
+검사 결과 · checks|Check result · checks
+실행 조건 · when|Run condition · when
+재계획 · replan|Replan · replan
+판정 입력 · source|Condition · source
+승인 · approval|Approval · approval
+보완 정책 · policy|Retry policy · policy
+병합 결과 · results|Merged · results
+요청 · request|Request · request
+검토 대상 · target|Review · target
+변경 · patch|Change · patch
+통합 대상 · patches|Merge · patches
+최종 변경 · final|Final change · final
+합칠 항목 · items|Merge · items
+응답 · answer|Answer · answer
+계획 · plan|Plan · plan
+어떤 경로로 진행할까요?|Which path should we take?
+예|Yes
+아니요|No
+구현 방안 제안|Proposal
+위험 및 대안 분석|Risks and alternatives
+일치|Matches
+포함|Contains
+미포함|Excludes
+결과 있음|Has result
+활성 경로 결과 수집|Collect active branches
+원본 적용 및 복구|Apply and recover
+오케스트레이터|Orchestrator
+로컬 모델 팀|Local team
+요청과 작업 폴더|Request and folder
+읽기 전용 · 파일 리뷰|Read-only · File review
+웹판 · 실패 분석과 재설계|Web · Analyze and revise
+웹판 · 세 AI 협업|Web · Three agents
+웹판 · 네 AI 협업|Web · Four agents
+웹판 · 다섯 AI 협업|Web · Five agents
+웹판 · 구현 + 테스트|Web · Code + test
+웹판 · 후보 비교|Web · Compare candidates
+웹판 · 읽기 전용 리뷰|Web · Read-only review
+웹판 · 계획 + 구현|Web · Plan + code
+어떤 방식으로 구현할까요?|How should this be implemented?
+최소 변경|Minimal change
+구조 개선|Improve structure
+후보 검사 · 선택|Check · Choose candidate
+실패 원인 분석|Analyze failure
+포트가 호환되지 않습니다.|Incompatible ports.
+연결된 포트를 선택하세요.|Select a connected port.
+사용자 질문|Ask user
+병렬 팀|Parallel team
+결과 병합|Merge results
+실패 시 재시도|Retry on failure
+공통 설정|Shared settings
+지정 횟수 실행|Fixed run count
+완료 문구와 일치|Matches stop text
+완료 문구에 포함|Contains stop text
+완료 문구에 없음|Lacks stop text
+완료 문구가 비어 있지 않음|Has stop text
+실행 가능|Ready
+검토 중|In review
+답변 대기|Awaiting reply
+에이전트를 선택하세요.|Select an agent.
+모델 비교를 다시 여세요.|Reopen model comparison.
+모델을 다시 고르세요.|Choose the model again.
+단가 입력을 확인하세요.|Check the rates.
+모델 비공개|Private model
+모델을 다시 선택하세요.|Select the model again.
+입력 $ / 1M|Input $ / 1M
+출력 $ / 1M|Output $ / 1M
+예산 $ · 선택|Budget $ · optional
+초과|Exceeded
+항상|Always
+선택 파일 변경 시|When selected files change
+수동 준비|Manual setup
+끄기|Off
+GitHub 댓글|GitHub comment
+GitHub 이슈|GitHub issue
+Actions 실패|Actions failure
+미확정 비용을 정산했습니다.|Pending cost settled.
+비교 대상이 변경되었습니다.|The comparison changed.
+저장 버전 · 이전 실행|Versions · Previous runs
+새 실행 계획|New run plan
+노드 훅 · 실행 승인|Node hook · Approval
+Git · 선택 파일 비교|Git · Compare files
+세션 기억 · 제외 설정|Memory · Exclusions
+적용 후 검사 · 훅 기록|Post-apply checks · Hook history
+작업 사본 체크포인트|Working copy checkpoint
+후보별 변경 검토|Review candidate changes
+실행 기록 · 그래프|History · Graph
+워크플로우 JSON 편집|Edit workflow JSON
+세션 · 작업 이어가기|Session · Continue task
+아직 기록이 없습니다.|No history yet.
+기억 고정|Pin memory
+기억 해제 · ID|Unpin by ID
+제외 취소|Undo exclusion
+대기 삭제 · ID|Remove queued item by ID
+세션 닫기|Close session
+닫은 세션 보관|Archive closed session
+로컬 실행 제어|Control local runs
+전체 권한|Full access
+공유 대상 선택|Choose what to share
+입력값을 확인하세요.|Check your input.
+실행 준비 · 중지 · 재개|Prepare · Pause · Resume
+결과 확인|Review result
+적용됨|Applied
+실행 취소됨|Run canceled
+노드 연결을 확인하세요.|Check node connections.
+시작 노드|Start node
+새 시도로 다시 진행할까요?|Start another attempt?
+리뷰 의견|Review comments
+채택할 결과|Result to accept
+기록이 없습니다.|No history.
+파일 작업을 되돌렸습니다.|File operation undone.
+적용 전 확인|Review before applying
+경로 변경 확인|Verify path changes
+원본 작업 상세|Original file details
+바이너리 복사·교체|Copy or replace binary
+바이너리 삭제|Delete binary
+보관 요청을 처리했습니다.|Retention request processed.
+파일을 먼저 선택하세요.|Select a file first.
+선택한 변경을 복원했습니다.|Selected changes restored.
+비교할 실행을 선택하세요.|Select a run to compare.
+프로젝트 누적 리뷰|Project-wide review
+원본 백업 · 검사 기록|Original backups · Check history
+작업 사본 · 파일 작업|Working copy · File operations
+폴더 이동 · 대상 검토|Move folder · Review target
+선택 변경 복원|Restore selected changes
+선택한 변경 다시 검사|Recheck selected changes
+수정 요청 · 담당자 지정|Revision · Assign owner
+파일별 변경 검토|Review by file
+같은 작업 폴더의 실행|Runs in this folder
+최근 32개|Latest 32
+전체 선택|Select all
+추가 수정 필요|Needs revision
+표시|Show
+업무 배정|Assign task
+참여 CLI 입력|Participating CLI input
+협업 질문|Team question
+PC에 질문|Ask on PC
+PC 답변|PC reply
+CLI 연결|Link CLI
+대화 연결 시작|Start chat link
+이전 대화 연결|Link previous chat
+대화 연결 해제|Unlink chat
+입력 준비|Stage input
+입력 제어|Input controls
+동료 답변|Teammate reply
+중단|Stop
+배정 일시 중지|Pause assignment
+자문 진행 중|Consulting
+협업 가능|Available
+개별 배정|Assign individually
+공유 계획|Shared plan
+생략|Skip
+2차|Round 2
+3차|Round 3
+4차|Round 4
+5차|Round 5
+6차|Round 6
+노드 간 전달|Node handoffs
+코드|Code
+서비스 · 자원|Service · Resources
+기존 실행 기록|Past runs
+승인 · 복구 기록|Approvals · Recovery
+스킬 · 훅|Skills · Hooks
+원격 장치|Remote devices
+보낼 내용을 입력하세요.|Enter a message.
+최대 8회|Up to 8 runs
+폴더를 먼저 선택하세요.|Select a folder first.
+새 워크플로우|New workflow
+1회 · 반복 끔|Run once · No loop
+수동 확인 허용|Allow manual check
+검사 도구 통과 필수|Require passing tests
+사용한 도구로 재검사|Recheck with the same tool
+자동 재검사 끄기|Disable auto-check
+저장한 초안이 없습니다.|No saved drafts.
+선택된 노드 없음|No node selected
+전체 작업실에서|In the workbench
+실행 중 변경 검토 화면에서|During change review
+새 정식 버전이 있습니다.|A new stable release is available.

@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync, writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
@@ -16,6 +16,9 @@ import { hashBody, sha } from '../shared/local.ts'
 
 import { schema, magic, checkVersion, additions, readerProtection } from './database.ts'
 import { assertTransferredFiles,openTransfers } from './transition.ts'
+import { m7, m9, requireM7Profile } from './rust-host.ts'
+import {reconcileCutover,requireProfileEngine} from './native-cutover.ts'
+import { inspectProfile, storageDb, type StorageInventory } from './rust-storage.ts'
 const now = () => new Date().toISOString()
 type Receipt = {
   key: string
@@ -43,14 +46,30 @@ export class Store {
   private rollbackActions?: (() => void)[]
   private commitActions?: (() => void)[]
   readonly recoveryOnly:boolean
+  readonly inventory?:StorageInventory
   constructor(dir: string, recoveryOnly = false) {
+    requireProfileEngine(dir)
+    const owner=m9?requireM7Profile(dir):undefined
     this.recoveryOnly=recoveryOnly
     this.dir = dir
     const file = join(dir, 'canvas.sqlite')
     const marker = join(dir, 'profile.v1')
-    this.lock = new DatabaseSync(join(dir, 'instance.sqlite'))
+    const instance=join(dir,'instance.sqlite')
+    // Even the instance lock must not be created in an incompatible profile.
+    if(m7){
+      const names=readdirSync(dir)
+      if(names.some(n=>/^profile\.v\d+/i.test(n)&&!['profile.v1','profile.v2'].includes(n)))
+        throw new Problem(503,'M7_PROFILE_PRESERVE')
+      if(!existsSync(file)&&names.some(n=>/^(profile\.v[12]|canvas\.sqlite-(?:wal|shm|journal)|attempts|outbox)$/i.test(n)))
+        throw new Problem(503,'DATABASE_MISSING')
+      if(existsSync(file)&&!existsSync(instance))inspectProfile(dir)
+    }
+    this.lock = m7 ? storageDb(instance,'instance') : new DatabaseSync(instance)
     try {
       this.lock.exec('BEGIN EXCLUSIVE')
+      requireProfileEngine(dir)
+      if(m9&&(requireM7Profile(dir)!==owner||!existsSync(file)||
+        readFileSync(join(dir,'profile.v2'),'utf8')!==owner))throw new Problem(503,'M9_CUTOVER_REQUIRED')
       if(openTransfers(dir).length)throw new Problem(503,'DATABASE_RECOVERY_ONLY')
       if(recoveryOnly && (!existsSync(file)||!existsSync(join(dir,'profile.v2'))))
         throw new Problem(503,'RECOVERY_READER_REQUIRED')
@@ -67,12 +86,15 @@ export class Store {
       )
         throw new Problem(503, 'DATABASE_MISSING')
       const fresh = !existsSync(file)
-      if (!fresh) checkVersion(dir)
-      this.db = new DatabaseSync(file)
-      if(!fresh&&!recoveryOnly)assertTransferredFiles(dir,this.db)
-      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;`)
+      if (!fresh) {
+        if(m7)this.inventory=inspectProfile(dir,recoveryOnly?undefined:db=>assertTransferredFiles(dir,db))
+        else checkVersion(dir)
+      }
+      this.db = m7 ? storageDb(file,fresh?'create':'canvas') : new DatabaseSync(file)
+      if(!fresh&&!recoveryOnly&&!m7)assertTransferredFiles(dir,this.db)
+      if(!m7)this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;`)
       if (fresh) {
-        this.db.exec(`BEGIN;
+        if(!m7)this.db.exec(`BEGIN;
           CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS events(globalId INTEGER PRIMARY KEY AUTOINCREMENT, runId TEXT REFERENCES runs(id),
             seq INTEGER, data TEXT NOT NULL, UNIQUE(runId,seq));
@@ -80,10 +102,11 @@ export class Store {
           CREATE TABLE IF NOT EXISTS patches(runId TEXT PRIMARY KEY REFERENCES runs(id), patch TEXT NOT NULL);
           ${additions}
           PRAGMA application_id=${magic}; PRAGMA user_version=${schema}; COMMIT;`)
-        writeFileSync(marker, 'ac-v2\n', { flag: 'wx' })
+        writeFileSync(marker, 'ac-v2\n', { flag: 'wx', flush:true })
       }
       this.profileId = String(this.db.prepare('SELECT id FROM profile').get()?.id ?? '')
       if (!this.profileId) throw new Problem(503, 'INVALID_PROFILE')
+      if (m7&&!fresh&&!existsSync(join(dir,'profile.v2')))throw new Problem(503,'M7_PROFILE_PRESERVE')
       if (!existsSync(join(dir, 'profile.v2')))
         writeFileSync(join(dir, 'profile.v2'), this.profileId, { flag: 'wx', flush: true })
       if (readFileSync(join(dir, 'profile.v2'), 'utf8') !== this.profileId)
@@ -92,6 +115,7 @@ export class Store {
       if (reader && (!Number.isSafeInteger(reader.protection) || reader.protection<1 ||
           reader.protection>readerProtection)) throw new Problem(503,'RECOVERY_READER_REQUIRED')
       if (recoveryOnly) return
+      if(m9)reconcileCutover(this)
       // No model request or pending permission is replayed across restarts.
       this.tx(() => {
         if (!reader || reader.protection<readerProtection)
@@ -119,8 +143,7 @@ export class Store {
         }
       })
     } catch (err) {
-      this.db?.close()
-      this.lock.close()
+      try{this.db?.close()}finally{this.lock.close()}
       throw err
     }
   }
@@ -192,8 +215,7 @@ export class Store {
     },false,r)
   }
   close() {
-    this.db.close()
-    this.lock.close()
+    try{this.db.close()}finally{this.lock.close()}
   }
   // Synchronous compensation for a filesystem publication inside a claim.
   onRollback(action: () => void) {
@@ -206,6 +228,7 @@ export class Store {
     this.commitActions.push(action)
   }
   tx<T>(fn: () => T): T {
+    if(m7&&fn.constructor.name==='AsyncFunction')throw new Problem(409,'SYNC_TRANSACTION_REQUIRED')
     this.db.exec('BEGIN IMMEDIATE')
     const actions: (() => void)[] = []
     const cleanup: (() => void)[] = []
@@ -213,6 +236,8 @@ export class Store {
     this.commitActions = cleanup
     try {
       const result = fn()
+      if(m7 && result && typeof (result as {then?:unknown}).then==='function')
+        throw new Problem(409,'SYNC_TRANSACTION_REQUIRED')
       this.db.exec('COMMIT')
       for (const action of cleanup) {
         try {
@@ -223,6 +248,9 @@ export class Store {
       }
       return result
     } catch (err) {
+      // An interrupted reply may have followed a durable COMMIT. Never undo a
+      // filesystem publication on a guess, even when the connection was lost.
+      if (m7 && err instanceof Problem && err.message==='M7_STORAGE_UNKNOWN')throw err
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       for (const action of actions.reverse()) {
         try {
@@ -248,10 +276,8 @@ export class Store {
     return JSON.parse(String(row.data))
   }
   list(): Run[] {
-    return this.db
-      .prepare('SELECT data FROM runs ORDER BY rowid DESC')
-      .all()
-      .map((r) => JSON.parse(String(r.data)))
+    const rows=this.db.prepare('SELECT data FROM runs ORDER BY rowid DESC')
+    return Array.from(m7?rows.iterate():rows.all(),r=>JSON.parse(String(r.data)))
   }
   // Checkpoints reference the protected source records and artifacts. They never
   // copy prompts, file bodies, tool logs or provider credentials into events.

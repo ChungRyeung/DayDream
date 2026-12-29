@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>DayDream · Windows 네이티브 전환 기록</title>
+<style>
+:root{color-scheme: dark;--bg:#101419;--ink:#f3f6fc;--sub:#b2bdd0;--edge:#303845;--mint:#75dec9;--accent:#a3bbff}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Segoe UI","Malgun Gothic",sans-serif;word-break:keep-all}
+main{max-width:994px;margin:auto;padding:36px 5vw 60px}
+header,.row,nav{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+header{padding-bottom:18px;border-bottom:1px solid var(--edge);font-family:Consolas,monospace;color:var(--mint);letter-spacing:.05em}
+h1,h2,p{margin:0 0 12px}h1{font-size:clamp(29px,4.4vw,46px);letter-spacing:-.045em;line-height:1.25;margin-top:36px}h2{font-size:20px}
+p,small,footer{color:var(--sub)}p{max-width:76ch}
+section{margin-top:32px}article{padding:22px;background:#191f27;border-radius:14px;box-sizing:border-box}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:14px}
+strong{font:600 36px/1.4 Consolas,monospace;display:block;color:var(--mint);letter-spacing:-.04em}
+nav{gap:5px}button{color:var(--ink);background:transparent;border:1px solid var(--edge);padding:7px 15px;border-radius:8px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{color:#101419;background:var(--mint)}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent)}
+table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums;margin-top:17px}
+th,td{border-bottom:1px solid var(--edge);padding:.65em .25em}th:first-child,td:first-child{text-align:left}
+th{font-size:14px;color:var(--sub);font-weight:500}summary{cursor:pointer;color:var(--accent);padding:12px 0}
+details{border-top:1px solid var(--edge)}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);padding:12px;font-size:14px}
+footer{font-size:14px;margin-top:30px}#idle{margin-top:15px;color:var(--mint)}
+@media(max-width:650px){body{font-size:14px}article{padding:16px}th{font-size:12px}strong{font-size:29px}}
+</style></head>
+<body><main>
+<header><b>DAYDREAM &nbsp; / &nbsp; WINDOWS x64</b><span>v1.0.0 &nbsp; · &nbsp; 746d49d</span></header>
+<h1>Rust로 그린 첫 분할 화면</h1>
+<p>기존 실행 경로를 유지하면서 한글과 이모지가 웹 터미널과 같은 위치에 표시되는지 대조했다. 현재 창은 합성 출력과 로컬 입력만 처리한다.</p>
+<section class="grid">
+<article><small>M0 &nbsp; · &nbsp; 비교할 제품 조건</small><strong>135</strong>35개 화면과 작업을 정리했다.</article>
+<article><small>M1 &nbsp; · &nbsp; VT 관측값 일치</small><strong id="exact"></strong>네 가지 바이트 분할 방식을 적용했다.</article>
+<article><small>M2 준비 &nbsp; · &nbsp; 모의 터미널</small><strong>1</strong>관찰자 2개와 재연결 1회에도 입력과 크기 변경은 0건이었다.</article>
+</section>
+<section><div class="row"><h2>패널 수에 따른 네이티브 창의 자원 사용량</h2><nav aria-label="터미널 패널 수">
+<button data-n="1">1개</button><button data-n="4">4개</button><button data-n="8">8개</button></nav></div>
+<p>100개 노드와 50개 연결선, 40회 출력 재생. 각각 독립 프로세스로 시작해 1개, 4개, 8개 순서로 그렸다. 같은 프로세스 안에서는 앞서 사용한 메모리가 남을 수 있다.</p>
+<article aria-live="polite"><div class="grid"><div><small>전용 작업 집합 중앙값</small><strong id="mem"></strong></div><div><small>그리기 p95 중앙값</small><strong id="time"></strong></div></div>
+<table><thead><tr><th>반복</th><th>화면 셀</th><th>전용 MiB</th><th>그리기 p95 ms</th></tr></thead><tbody id="raw"></tbody></table>
+<p id="idle"></p><small>숨긴 창에서 그리기에 걸린 시간이다. 실제 표시 지연과 사용자 입력 시간, 데몬·모델 메모리는 포함하지 않았다.</small></article></section>
+<section><h2>기존 제품에서 확인한 동작</h2>
+<table><thead><tr><th>격리한 제품</th><th>통과</th><th>실패</th><th>생략</th></tr></thead><tbody id="tests"></tbody></table>
+<p>두 사본의 제품 코드는 동일하다. 승인과 파일 복구 규칙에 맞춰 시험 12개 파일을 갱신하고 4개 사례를 추가했다. 생략한 시험은 등록된 pytest, Vitest 및 Windows DPAPI에 의존한다.</p></section>
+<section>
+<details open><summary>터미널의 첫 차이를 어떻게 고쳤는가</summary>
+<p>처음에는 188개 시점 중 16개만 모든 관측값이 일치했다. 기존 xterm.js가 사용하는 Unicode 6 폭으로 이모지 줄바꿈을 맞췄다. 한글이 차지한 두 칸에는 첫 칸의 색상을 적용했다.</p>
+<article><small>웹 화면</small><pre id="js"></pre><small>Rust 관찰 모듈</small><pre id="rs"></pre><p id="reason"></p></article></details>
+<details><summary>기존 웹 앱과 비교할 때의 주의점</summary><p>4개 패널의 기존 웹 모듈을 불러온 Chrome 전용 작업 집합 중앙값은 141.4MiB였다. 빈 브라우저보다 36.6MiB 증가했다. 새 창과 해상도, 부하와 측정 시점이 달라 절감률은 보류했다. 동일한 데몬과 실제 출력으로 교차 측정해야 한다.</p></details>
+<details><summary>다음 전환 조건</summary><p>실제 IME 확정과 전송 분리, 낭독기와 혼합 배율 모니터 이동, 장치 오류 복구를 먼저 확인한다. 세션 소유권과 활동 시각을 바꾸지 않는 PC 전용 경로를 마련하고 기존 웹과 동일한 실행을 대조한다.</p></details>
+</section>
+<footer>DayDream &nbsp;·&nbsp; M0 기준선 / M1 시제품 / M2 계약 사전 확인 &nbsp;·&nbsp; migrate-to-rust 1.0.1<br>외부 요청이 없는 로컬 보고서다. 제품 출시 판정과 장시간 시험은 별도다.</footer>
+</main>
+<script>
+const report="__TELEMETRY_JSON_PLACEHOLDER__"
+const d=report.daydream
+const el=id=>document.getElementById(id)
+const mib=n=>(n/1048576).toFixed(2)
+const add=(id,arr)=>{const tr=el(id).insertRow();for(const v of arr)tr.insertCell().textContent=v}
+const median=a=>a.slice().sort((x,y)=>x-y)[1]
+function draw(n){
+  const rows=d.probes.filter(p=>p.panes===n)
+  document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.n)===n))
+  el('mem').textContent=mib(median(rows.map(v=>v.privateWorkingSetBytes)))+' MiB'
+  el('time').textContent=(median(rows.map(v=>v.renderP95us))/1000).toFixed(2)+' ms'
+  el('raw').replaceChildren()
+  for(const v of rows)add('raw',[v.trial,v.visibleCells,mib(v.privateWorkingSetBytes),(v.renderP95us/1000).toFixed(2)])
+}
+document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>draw(Number(b.dataset.n))))
+draw(4)
+el('exact').textContent=d.exact+' / '+d.total
+for(const [name,s] of [['v1.0.0 원본',d.pinned],['시험 보완 후',d.forward]])add('tests',[name,s.pass,s.fail,s.skipped])
+el('js').textContent=report.spotlight.legacy_code
+el('rs').textContent=report.spotlight.rust_code
+el('reason').textContent=report.spotlight.explanation
+const i=d.idle
+if(i)el('idle').textContent='별도 유휴 시험 · 4개 패널, 1분 준비 후 '+(i.elapsedMs/1000).toFixed(1)+'초 동안 CPU 시간 '+(i.cpu100ns/10000).toFixed(2)+'ms · 전용 메모리 '+mib(i.privateBytesBefore)+' → '+mib(i.privateBytesAfter)+'MiB'
+</script></body></html>

@@ -196,6 +196,19 @@ async function reviewStillValid(store: Store, r: Run) {
   }
 }
 
+type RejectionActions = {
+  reject: (key: string, runId: string, body: ReturnType<typeof rejectInput.parse>) => Run
+  withdraw: (key: string, runId: string, body: ReturnType<typeof withdrawInput.parse>) => Promise<Run>
+}
+// A PC window uses the same durable decision and reconciliation timer as
+// the authenticated server. Never create a second timer per window.
+const rejectionServices = new WeakMap<Engine, RejectionActions>()
+export function rejectionActions(engine: Engine) {
+  const actions = rejectionServices.get(engine)
+  if (!actions || engine.stopped) throw new Problem(409, 'STOPPING')
+  return actions
+}
+
 // Each decision has a durable, absolute deadline and a versioned audit row.
 // Timers only wake up the DB predicate and never authorize a model or write.
 function registerRejections(app: FastifyInstance, engine: Engine, key: Reader, param: Reader) {
@@ -263,16 +276,15 @@ function registerRejections(app: FastifyInstance, engine: Engine, key: Reader, p
   }
   for (const run of store.list()) if (run.state === 'reject_pending') reconcile(run.id)
   app.addHook('onClose', async () => {
+    if (rejectionServices.get(engine)?.reject === reject) rejectionServices.delete(engine)
     for (const id of timers.keys()) disarm(id)
   })
   app.addHook('preHandler', async () => {
     const now = Date.now()
     for (const [runId, t] of timers) if (t.deadline <= now) reconcile(runId)
   })
-  app.post('/api/runs/:id/reject', async (req) => {
-    const runId = param(req),
-      body = rejectInput.parse(req.body)
-    store.claim(key(req), 'reject', runId, body, () => {
+  function reject(requestKey: string, runId: string, body: ReturnType<typeof rejectInput.parse>) {
+    store.claim(requestKey, 'reject', runId, body, () => {
       const r = store.get(runId)
       if (r.input.scope !== 'applicable') throw new Problem(403, 'PROPOSAL_ONLY')
       const decisionHash = rejectHash(runId, body.generation)
@@ -311,9 +323,8 @@ function registerRejections(app: FastifyInstance, engine: Engine, key: Reader, p
     })
     reconcile(runId)
     return view(store.get(runId))
-  })
-  async function withdraw(req: FastifyRequest, runId: string, body: ReturnType<typeof withdrawInput.parse>) {
-    const requestKey = key(req)
+  }
+  async function withdraw(requestKey: string, runId: string, body: ReturnType<typeof withdrawInput.parse>) {
     const r = store.get(runId)
     const valid =
       !!store.receipt(requestKey) ||
@@ -345,11 +356,13 @@ function registerRejections(app: FastifyInstance, engine: Engine, key: Reader, p
     reconcile(runId)
     return view(store.get(runId))
   }
-  app.post('/api/runs/:id/withdraw', async (req) => withdraw(req, param(req), withdrawInput.parse(req.body)))
+  rejectionServices.set(engine, { reject, withdraw })
+  app.post('/api/runs/:id/reject', async req => reject(key(req), param(req), rejectInput.parse(req.body)))
+  app.post('/api/runs/:id/withdraw', async req => withdraw(key(req), param(req), withdrawInput.parse(req.body)))
   app.post('/api/decisions/:id/retract', async (req) => {
     const decisionId = param(req)
     const { runId } = store.read<RecordOfDecision>('rejection', decisionId)
-    return withdraw(req, runId, { ...cancel.parse(req.body), decisionId })
+    return withdraw(key(req), runId, { ...cancel.parse(req.body), decisionId })
   })
 }
 

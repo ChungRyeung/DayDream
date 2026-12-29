@@ -1,3 +1,4 @@
+import {nodeRuntime,executionPin,m6} from './rust-host.ts'
 import { lstatSync,realpathSync,openSync,closeSync,readFileSync,fstatSync } from 'node:fs'
 import { mkdtemp,rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -47,8 +48,8 @@ export function registeredCondition(name:string|undefined,dir:string) {
       const after=fstatSync(fd,{bigint:true})
       if(opened.mtimeNs!==after.mtimeNs || opened.ctimeNs!==after.ctimeNs || opened.size!==after.size ||
         !/^\s*export\s+default\s+/.test(source)||looksSecret(source)||/[\x00\u202a-\u202e\u2066-\u2069]/.test(source))throw Error()
-      return {source,command:[process.execPath,'--permission','등록된 메타데이터 조건',path],
-        fingerprint:hashBody([path,sha(source),process.execPath,process.version,args]),tests:[]}
+      return {source,command:[nodeRuntime(),'--permission','등록된 메타데이터 조건',path],
+        fingerprint:hashBody([path,sha(source),nodeRuntime(),process.version,...(m6?[executionPin()]:[]),args]),tests:[]}
     } finally {closeSync(fd)}
   } catch {throw new Problem(409,'BOT_CONDITION_CHANGED')}
 }
@@ -59,7 +60,7 @@ export async function runCondition(name:string|undefined,dir:string,pin:string,f
     const current=registeredCondition(name,dir)
     if (current.fingerprint!==pin)throw Error('BOT_AUTHORITY_CHANGED')
     const meta={changed,trigger:source,files:files.map(f=>({path:f.path,bytes:Buffer.byteLength(f.content)}))}
-    const result=await runManaged(process.execPath,args,{
+    const result=await runManaged(nodeRuntime(),args,{
       cwd,env:{SystemRoot:process.env.SystemRoot},signal,timeoutMs:5000,maxBytes:2048,
       input:JSON.stringify({source:current.source,meta}),
       beforeStart:async()=>{

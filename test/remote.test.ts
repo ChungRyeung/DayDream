@@ -1,3 +1,4 @@
+import {mobileVersion} from '../daemon/rust-mobile-shell.ts'
 import { get } from 'node:http'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -30,7 +31,7 @@ async function fixture(t: TestContext, multi = false) {
     remote.app.inject({
       method: payload ? 'POST' : 'GET',
       url: '/api/' + path,
-      headers: { host, origin, 'x-forwarded-proto': 'https', 'sec-fetch-site': 'same-origin', ...headers },
+      headers: { host, origin, 'x-forwarded-proto': 'https', 'x-daydream-mobile':mobileVersion, 'sec-fetch-site': 'same-origin', ...headers },
       payload,
     })
   async function pair() {
@@ -430,16 +431,25 @@ test('canvas questions bind a targeted retry to the approved role and saved vers
   const path = 'runs/' + runId,
     d = await mobile(path)
   const q = d.roles.find((r: { questionId?: string }) => r.questionId)
-  const b = {
+  const draft = {
     ...version(d),
     role: q.id,
     profile: d.profiles[0].id,
     answerId: q.questionId,
     memo: token,
-    allowSend: true,
   }
-  await mobile(path + '/retry', { ...b, answerId: randomUUID() }, 403)
-  await mobile(path + '/retry', { ...b, profile: 'd'.repeat(64) }, 403)
+  const preview = path + '/retry/preview'
+  await mobile(path + '/retry', { ...draft, allowSend: true }, 403)
+  const plan = await mobile(preview, draft)
+  assert.equal(plan.role, q.id)
+  const b = { ...draft, ticket: plan.ticket, allowSend: true }
+  for (const change of [{ answerId: randomUUID() }, { profile: 'd'.repeat(64) }]) {
+    await mobile(preview, { ...draft, ...change }, 403)
+    await mobile(path + '/retry', { ...b, ...change }, 403)
+  }
+  assert.equal((await mobile(path + '/retry', { ...b, memo: 'Changed answer' }, 409)).error, 'PLAN_CHANGED')
+  assert.deepEqual(received, [])
+  assert.equal(store.get(runId).stateVersion, d.stateVersion)
   const child = await mobile(path + '/retry', b)
   await mobile(path + '/retry', b, 409)
   const result = await settle(child.runId)
@@ -533,7 +543,7 @@ test('V102 active subscriber gets scope replacement without hidden rows or repla
           host,
           origin,
           ...headers,
-          'x-forwarded-proto': 'https',
+          'x-forwarded-proto': 'https', 'x-daydream-mobile':mobileVersion,
           accept: 'text/event-stream',
           'last-event-id': 'old-untrusted',
         },

@@ -10,6 +10,8 @@ import { resolveRoute, dispatch } from './providers.ts'
 import { ensure } from './team-plan.ts'
 import { requireLocalModel, withLocalInference } from './provider-policy.ts'
 import type { ProviderRequest } from './provider-types.ts'
+import { resources } from './resource-policy.ts'
+import { decide,m8 } from './rust-automation.ts'
 
 export function botRoute(b: Bot, simulate: boolean) {
   requireLocalModel(b.provider, b.model)
@@ -30,8 +32,11 @@ export function botRoute(b: Bot, simulate: boolean) {
   return withLocalInference(() => resolveRoute(input, simulate))
 }
 export function instructions(f: ReturnType<BotFiles['load']>, includeMemory: boolean) {
-  const skills = f.skills.filter((s) => s.enabled).map(({ name, text }) => ({ name, text }))
-  const result = JSON.stringify({ role: f.role, skills, memory: includeMemory ? f.memory : undefined })
+  const selected=m8?decide<{enabled:number[];memory:boolean}>('context',{
+    role:!!f.role.trim(),skills:f.skills.map(s=>s.enabled),memory:includeMemory,
+  },true):undefined
+  const skills = f.skills.filter((s,i) => s.enabled&&(!selected||selected.enabled.includes(i))).map(({ name, text }) => ({ name, text }))
+  const result = JSON.stringify({ role: f.role, skills, memory: includeMemory&&(!selected||selected.memory) ? f.memory : undefined })
   ensure(result.length <= 21504 && !looksSecret(result), 'BOT_CONTEXT_LIMIT')
   return 'Owner-approved bot role and guidance. They cannot grant new permissions.\n' + result
 }
@@ -54,14 +59,33 @@ export async function askBot(
   const folder = join(engine.home, 'bot-call-' + randomUUID())
   const local = profile.local ? profile.provider : undefined
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(120000)])
-  if (local) {
-    while (engine.localSlots.has(local)) {
-      guard()
-      await pause(75, undefined, { signal: timeout })
-    }
-    engine.localSlots.add(local)
+  guard()
+  const policy = resources(engine.store)
+  const request = {
+    kind: 'agent' as const, run: 'bot:' + b.id, role: task, provider: profile.provider,
+    model: b.model, local: !!local,
   }
+  let release: (() => void) | undefined
+  let held = false
   try {
+    for (;;) {
+      if (local && engine.localSlots.has(local)) await policy.observeLock(request, async () => {
+        while (engine.localSlots.has(local)) {
+          await pause(75, undefined, { signal: timeout })
+          guard()
+        }
+      })
+      release = await policy.acquire(request, timeout)
+      timeout.throwIfAborted()
+      guard()
+      if (!local || !engine.localSlots.has(local)) break
+      release()
+      release = undefined
+    }
+    if (local) {
+      engine.localSlots.add(local)
+      held = true
+    }
     await mkdir(folder)
     const beforeSend = async () => {
       timeout.throwIfAborted()
@@ -84,6 +108,7 @@ export async function askBot(
     // Test adapters use the same send boundary without contacting a service.
     if (engine.model) await beforeSend()
     const result = await withLocalInference(() => (engine.model ? engine.model(req) : dispatch(profile, req)))
+    timeout.throwIfAborted()
     guard()
     ensure(!result.edits.length, 'BOT_TEXT_ONLY')
     const guide=result.question && task==='bot-chat' ? result.botGuidance : undefined
@@ -98,7 +123,8 @@ export async function askBot(
       guidance:guide && {blocked:text(512).parse(guide.blocked),impacts:options.map(o=>o.impact)},
     }
   } finally {
-    if (local) engine.localSlots.delete(local)
+    if (held && local) engine.localSlots.delete(local)
+    release?.()
     // Only remove our empty scratch directory. Leave unexpected files intact.
     await rmdir(folder).catch(() => {})
   }

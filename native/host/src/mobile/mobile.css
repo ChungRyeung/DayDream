@@ -1,0 +1,39 @@
+* { box-sizing: border-box }
+body { margin: 0; color: #f0f1ed; background: #141618; font: 16px/1.55 system-ui,sans-serif; overflow-wrap: anywhere; word-break: keep-all }
+main { max-width: 44rem; margin: auto; padding: 1rem 1rem 2rem }
+header, li { display: flex; align-items: center; gap: .7rem }
+h1, h2 { font-size: 1.2rem; margin: 0; line-height: 1.4 }
+header button { margin-left: auto }
+small, footer { color: #bcc2ca; font-size: .85rem }
+small { display: block; margin: .45rem 0 }
+footer { margin: 1rem 0; border-top: 1px solid #35383c; padding-top: 1rem }
+section { margin: 1rem 0; padding: 1rem; border-radius: 16px; background: #212429; border: 1px solid #353940 }
+output { display: block; font: bold 2.3rem monospace; letter-spacing: .15em; color: #9fe3d5; margin-top: 1rem }
+progress { accent-color: #8edccb; width: 100%; height: .65rem }
+ul { list-style: none; margin: .5rem 0; padding: 0 }
+li { border-top: 1px solid #363b42; padding: .6rem 0; font-size: .95rem }
+li span:last-child { margin-left: auto; flex-shrink: 0 }
+#message, .live { color: #9fe3d5 }
+#result, .error { color: #ffc6a3 }
+textarea, button { min-height: 44px; padding: .6rem .9rem; border: 1px solid #485058; border-radius: 10px; background: #31373e; color: inherit; font: inherit }
+textarea { background: #141618; width: 100%; resize: vertical }
+button { touch-action: manipulation; cursor: pointer; font-size: .92rem }
+button:disabled { opacity: .55 }
+button:focus-visible, textarea:focus-visible { outline: 3px solid #8edccb }
+#apply, #send, #review { color: #0f2d27; background: #9fe3d5; font-weight: 650 }
+#undo { color: #341a0a; background: #ffc6a3 }
+#changes button { margin-top: .5rem }
+label { display: block; white-space: pre-wrap; margin: 1rem 0 }
+pre { max-height: 55vh; overflow: auto; padding: .7rem; border-radius: 8px; background: #131619; tab-size: 4; white-space: pre; unicode-bidi: isolate; font: 14px/1.55 monospace }
+section button { margin: .3rem .15rem .1rem 0 }
+#start, #botRun { color: #0f2d27; background: #9fe3d5; font-weight: 650 }
+#topics label { display: inline-block; margin: .25rem .75rem .75rem 0; font-size: .93rem }
+#topics input { accent-color: #8edccb }
+#selector label, #bot label { font-weight: 620; margin: 0 0 .5rem }
+select { width:100%; max-width:100%; min-height:44px; background:#191c1f; color:inherit; font:inherit; border:1px solid #485058; border-radius:9px; margin-bottom:.6rem; padding:.55rem }
+select:focus-visible, summary:focus-visible { outline: 3px solid #8edccb }
+#device { font: 13px ui-monospace,monospace; color:#9ca7b5 }
+#botLog summary { padding:.75rem 0; color:#9fe3d5; cursor:pointer }
+#botLog li { font-size:.9rem; justify-content:space-between; color:#bcc2ca }
+#message { line-height:1.45; margin-bottom:.25rem }
+#selector { padding-bottom:.4rem }

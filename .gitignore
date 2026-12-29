@@ -15,6 +15,14 @@ dist/
 /tools/audit.ts
 /test/fixtures/*/
 /test/ac-flows-*/
+/test/ac-journal-*/
+/test/native-view-*/
+/test/cutover-*/
+/test/m8-watch-*/
+/test/cli8-*/
+.daydream-m9/
+DayDream-Drafts/
+AgentCanvas-ownership/
 *.db
 *.db-*
 *.token

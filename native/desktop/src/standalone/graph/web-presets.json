@@ -1,0 +1,3071 @@
+{
+  "group-race": {
+    "schema": 1,
+    "name": "두 팀의 구현과 테스트 비교",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 365,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "Gemma · 구현 계획",
+        "x": 371,
+        "y": 30,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1711,
+        "y": 345,
+        "config": {
+          "mode": "compete",
+          "minSuccess": 1,
+          "requireTest": true,
+          "join": "all_settled"
+        }
+      },
+      {
+        "id": "blueCode",
+        "kind": "Agent",
+        "label": "blue · 구현",
+        "x": 1041,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": [],
+          "groupId": "blue",
+          "groupAttempts": 1
+        }
+      },
+      {
+        "id": "blueTests",
+        "kind": "Agent",
+        "label": "blue · 테스트",
+        "x": 1376,
+        "y": 50,
+        "config": {
+          "role": "test",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": [],
+          "groupId": "blue",
+          "groupAttempts": 1
+        }
+      },
+      {
+        "id": "greenCode",
+        "kind": "Agent",
+        "label": "green · 구현",
+        "x": 1041,
+        "y": 585,
+        "config": {
+          "role": "code",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": [],
+          "groupId": "green",
+          "groupAttempts": 1
+        }
+      },
+      {
+        "id": "greenTests",
+        "kind": "Agent",
+        "label": "green · 테스트",
+        "x": 1376,
+        "y": 585,
+        "config": {
+          "role": "test",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": [],
+          "groupId": "green",
+          "groupAttempts": 1
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "최종 결과 리뷰",
+        "x": 2046,
+        "y": 435,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 2046,
+        "y": 40,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 2381,
+        "y": 180,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "blueCode.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "blueCode.workspace"
+      },
+      {
+        "from": "blueCode.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "plan.plan",
+        "to": "blueTests.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "blueTests.workspace"
+      },
+      {
+        "from": "blueTests.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "blueCode.patch",
+        "to": "blueTests.reference"
+      },
+      {
+        "from": "plan.plan",
+        "to": "greenCode.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "greenCode.workspace"
+      },
+      {
+        "from": "greenCode.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "plan.plan",
+        "to": "greenTests.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "greenTests.workspace"
+      },
+      {
+        "from": "greenTests.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "greenCode.patch",
+        "to": "greenTests.reference"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "merge-plans": {
+    "schema": 1,
+    "name": "두 계획을 병합해 공동 구현",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 365,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "Gemma · 구현 계획",
+        "x": 371,
+        "y": 30,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "risks",
+        "kind": "Agent",
+        "label": "Gemma · 위험과 경계 조건",
+        "x": 371,
+        "y": 476,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "요청의 예외 조건과 회귀 위험을 분석해 테스트 계획을 세워 주세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "brief",
+        "kind": "Merge",
+        "label": "결과 병합",
+        "x": 706,
+        "y": 200,
+        "config": {}
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1711,
+        "y": 345,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "jointCode",
+        "kind": "Agent",
+        "label": "joint · 구현",
+        "x": 1041,
+        "y": 134,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "jointTests",
+        "kind": "Agent",
+        "label": "joint · 테스트",
+        "x": 1376,
+        "y": 134,
+        "config": {
+          "role": "test",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "최종 결과 리뷰",
+        "x": 2046,
+        "y": 435,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 2046,
+        "y": 40,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 2381,
+        "y": 180,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "input.request",
+        "to": "risks.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "risks.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "brief.items"
+      },
+      {
+        "from": "risks.plan",
+        "to": "brief.items"
+      },
+      {
+        "from": "input.request",
+        "to": "jointCode.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "jointCode.workspace"
+      },
+      {
+        "from": "brief.results",
+        "to": "jointCode.results"
+      },
+      {
+        "from": "jointCode.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "input.request",
+        "to": "jointTests.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "jointTests.workspace"
+      },
+      {
+        "from": "brief.results",
+        "to": "jointTests.results"
+      },
+      {
+        "from": "jointTests.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "jointCode.patch",
+        "to": "jointTests.reference"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "merge-reviews": {
+    "schema": 1,
+    "name": "두 리뷰 비교와 종합",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "coverage",
+        "kind": "Agent",
+        "label": "테스트 범위 리뷰",
+        "x": 1376,
+        "y": 842,
+        "config": {
+          "role": "review",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "테스트가 요구사항을 충분히 검증하는지 확인하세요. 빠진 경계 조건과 이를 확인할 입력, 기대값을 제시하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      },
+      {
+        "id": "opinions",
+        "kind": "Merge",
+        "label": "최종 리뷰 모음",
+        "x": 1711,
+        "y": 642,
+        "config": {}
+      },
+      {
+        "id": "digest",
+        "kind": "Agent",
+        "label": "리뷰 종합",
+        "x": 2046,
+        "y": 642,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "Summarize the independent reviews in the user language. Keep disagreements and unresolved questions visible. Suggest next steps without approving or editing anything.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b",
+          "readOnly": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "fix.patch",
+        "to": "spec.reference"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "coverage.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "coverage.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "review.findings",
+        "to": "opinions.items"
+      },
+      {
+        "from": "coverage.findings",
+        "to": "opinions.items"
+      },
+      {
+        "from": "input.request",
+        "to": "digest.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "digest.workspace"
+      },
+      {
+        "from": "opinions.results",
+        "to": "digest.results"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "repair-team": {
+    "schema": 1,
+    "name": "실패 분석과 재설계",
+    "scope": "applicable",
+    "localOnly": true,
+    "maxCalls": 16,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      },
+      {
+        "id": "diagnose",
+        "kind": "Agent",
+        "label": "첫 실패 분석",
+        "x": 371,
+        "y": 900,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b",
+          "readOnly": true
+        }
+      },
+      {
+        "id": "redesign",
+        "kind": "Agent",
+        "label": "설계 문제 재계획",
+        "x": 371,
+        "y": 1325,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b",
+          "readOnly": true
+        }
+      },
+      {
+        "id": "failure",
+        "kind": "Condition",
+        "label": "조건 분기",
+        "x": 1041,
+        "y": 980,
+        "config": {
+          "op": "failed",
+          "value": ""
+        }
+      },
+      {
+        "id": "repair",
+        "kind": "Retry",
+        "label": "자동 수정",
+        "x": 706,
+        "y": 1000,
+        "config": {
+          "limit": 2,
+          "timeoutSec": 600,
+          "role": "auto"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      },
+      {
+        "from": "input.request",
+        "to": "diagnose.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "diagnose.workspace"
+      },
+      {
+        "from": "input.request",
+        "to": "redesign.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "redesign.workspace"
+      },
+      {
+        "from": "diagnose.plan",
+        "to": "repair.analysis"
+      },
+      {
+        "from": "redesign.plan",
+        "to": "repair.replan"
+      },
+      {
+        "from": "check.checks",
+        "to": "failure.source"
+      },
+      {
+        "from": "failure.yes",
+        "to": "repair.when"
+      },
+      {
+        "from": "repair.policy",
+        "to": "check.retry"
+      }
+    ]
+  },
+  "branch": {
+    "schema": 1,
+    "name": "답변에 따라 리뷰 선택",
+    "scope": "read_only",
+    "localOnly": true,
+    "maxCalls": 12,
+    "timeoutSec": 180,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 48,
+        "config": {
+          "goal": "주문 합계에서 배송비 계산과 테스트를 검토해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 250,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "choice",
+        "kind": "Human",
+        "label": "사람 질문",
+        "x": 36,
+        "y": 490,
+        "config": {
+          "question": "이번 리뷰에서 확인할 항목을 고르세요.",
+          "choices": [
+            "구현",
+            "테스트"
+          ]
+        }
+      },
+      {
+        "id": "route",
+        "kind": "Condition",
+        "label": "조건 분기",
+        "x": 371,
+        "y": 460,
+        "config": {
+          "op": "equals",
+          "value": "구현"
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "구현 리뷰",
+        "x": 706,
+        "y": 30,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "coverage",
+        "kind": "Agent",
+        "label": "테스트 리뷰",
+        "x": 706,
+        "y": 415,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "테스트가 요구사항을 충분히 검증하는지 확인하세요. 빠진 경계 조건과 이를 확인할 입력, 기대값을 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "choice.answer",
+        "to": "route.source"
+      },
+      {
+        "from": "input.request",
+        "to": "review.target"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "review.workspace"
+      },
+      {
+        "from": "route.yes",
+        "to": "review.when"
+      },
+      {
+        "from": "input.request",
+        "to": "coverage.target"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "coverage.workspace"
+      },
+      {
+        "from": "route.no",
+        "to": "coverage.when"
+      }
+    ]
+  },
+  "retry": {
+    "schema": 1,
+    "name": "실패한 구현 다시 수정",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 180,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "주문 합계는 단가 × 수량 + 배송비입니다. 구현 담당은 계산식만 고치세요. 테스트 담당은 수량 4개 주문의 회귀 테스트를 추가하세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true,
+          "redGreen": true,
+          "testId": "shipping once",
+          "assertion": "assert.equal(total(20, 4, 5), 85)",
+          "expected": "85"
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      },
+      {
+        "id": "repair",
+        "kind": "Retry",
+        "label": "자동 수정",
+        "x": 706,
+        "y": 790,
+        "config": {
+          "limit": 1,
+          "timeoutSec": 300,
+          "role": "code"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      },
+      {
+        "from": "repair.policy",
+        "to": "check.retry"
+      }
+    ]
+  },
+  "three-providers": {
+    "schema": 1,
+    "name": "세 AI 협업",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "fix.patch",
+        "to": "spec.reference"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "gemma-team": {
+    "schema": 1,
+    "name": "Gemma 로컬 협업",
+    "scope": "proposal_only",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 205,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "fix.patch",
+        "to": "spec.reference"
+      },
+      {
+        "from": "check.candidate",
+        "to": "review.target"
+      }
+    ]
+  },
+  "four-providers": {
+    "schema": 1,
+    "name": "네 AI 협업",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": ""
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "gemini",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "fix.patch",
+        "to": "spec.reference"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "five-providers": {
+    "schema": 1,
+    "name": "다섯 AI 협업",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 300,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": ""
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "claude",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "코드 리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "gemini",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "coverage",
+        "kind": "Agent",
+        "label": "테스트 범위 리뷰",
+        "x": 1376,
+        "y": 842,
+        "config": {
+          "role": "review",
+          "provider": "lmstudio",
+          "skills": [],
+          "hooks": [],
+          "instruction": "테스트가 요구사항을 충분히 검증하는지 확인하세요. 빠진 경계 조건과 이를 확인할 입력, 기대값을 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": ""
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "coverage.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "coverage.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "codex-ollama": {
+    "schema": 1,
+    "name": "Codex + Ollama 협업",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 480,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "주문 합계는 단가 × 수량 + 배송비입니다. 배송비는 한 번만 더하세요. 기존 함수와 테스트는 유지하고 total(20, 4, 5)가 85인지 확인하는 회귀 테스트를 추가하세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "One-sentence plan. Shipping is charged once, not multiplied. Preserve all tests and append one test for total(20, 4, 5).",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "Preserve the file layout. Change only the arithmetic expression in total.mjs to implement the requirement. No other changes.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "Return only the full total.test.mjs file as an edit. Keep all existing lines exactly. Append exactly this JavaScript test on its own line: test('many', () => assert.equal(total(20, 4, 5), 85))",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "Review both final files against the request. Check the test math and confirm the regression is covered. Report actual issues only.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "fix.patch",
+        "to": "spec.reference"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "fix-and-test": {
+    "schema": 1,
+    "name": "구현 + 테스트",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 180,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "spec",
+        "kind": "Agent",
+        "label": "테스트",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "test",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": true
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "spec.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "spec.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "spec.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "best-of-n": {
+    "schema": 1,
+    "name": "후보 비교",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 180,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "A",
+        "kind": "Agent",
+        "label": "후보 A",
+        "x": 371,
+        "y": 50,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "B",
+        "kind": "Agent",
+        "label": "후보 B",
+        "x": 371,
+        "y": 400,
+        "config": {
+          "role": "code",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 706,
+        "y": 205,
+        "config": {
+          "mode": "compete",
+          "minSuccess": 1,
+          "requireTest": false
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1041,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1041,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1376,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "A.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "A.workspace"
+      },
+      {
+        "from": "input.request",
+        "to": "B.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "B.workspace"
+      },
+      {
+        "from": "A.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "B.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  },
+  "local-to-review": {
+    "schema": 1,
+    "name": "읽기 전용 리뷰",
+    "scope": "read_only",
+    "localOnly": true,
+    "maxCalls": 12,
+    "timeoutSec": 180,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "묶음 주문에서 배송비가 한 번만 더해지는지 검토하고 빠진 테스트를 찾아 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "코드 리뷰",
+        "x": 706,
+        "y": 50,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "coverage",
+        "kind": "Agent",
+        "label": "테스트 범위 리뷰",
+        "x": 706,
+        "y": 400,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "테스트가 요구사항을 충분히 검증하는지 확인하세요. 빠진 경계 조건과 이를 확인할 입력, 기대값을 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "review.target"
+      },
+      {
+        "from": "plan.plan",
+        "to": "coverage.target"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "review.workspace"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "coverage.workspace"
+      }
+    ]
+  },
+  "plan-and-code": {
+    "schema": 1,
+    "name": "계획 + 구현",
+    "scope": "applicable",
+    "localOnly": false,
+    "maxCalls": 12,
+    "timeoutSec": 180,
+    "maxParallel": 4,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "Input",
+        "label": "요청",
+        "x": 36,
+        "y": 50,
+        "config": {
+          "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+          "targets": []
+        }
+      },
+      {
+        "id": "workspace",
+        "kind": "Workspace",
+        "label": "작업 폴더",
+        "x": 36,
+        "y": 400,
+        "config": {
+          "dir": "C:/Example",
+          "base": "current",
+          "files": [
+            "total.mjs"
+          ],
+          "tests": [
+            "total.test.mjs"
+          ]
+        }
+      },
+      {
+        "id": "plan",
+        "kind": "Agent",
+        "label": "계획",
+        "x": 371,
+        "y": 208,
+        "config": {
+          "role": "plan",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "Agent",
+        "label": "구현",
+        "x": 706,
+        "y": 208,
+        "config": {
+          "role": "code",
+          "provider": "codex",
+          "skills": [],
+          "hooks": [],
+          "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+          "required": true,
+          "paths": []
+        }
+      },
+      {
+        "id": "check",
+        "kind": "Check",
+        "label": "검사",
+        "x": 1041,
+        "y": 205,
+        "config": {
+          "mode": "integrate",
+          "minSuccess": 1,
+          "requireTest": false
+        }
+      },
+      {
+        "id": "review",
+        "kind": "Agent",
+        "label": "리뷰",
+        "x": 1376,
+        "y": 452,
+        "config": {
+          "role": "review",
+          "provider": "ollama",
+          "skills": [],
+          "hooks": [],
+          "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+          "required": true,
+          "paths": [],
+          "model": "gemma4:12b"
+        }
+      },
+      {
+        "id": "approval",
+        "kind": "Approval",
+        "label": "사람 승인",
+        "x": 1376,
+        "y": 60,
+        "config": {}
+      },
+      {
+        "id": "apply",
+        "kind": "Apply",
+        "label": "적용",
+        "x": 1711,
+        "y": 205,
+        "config": {
+          "postTest": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "input.request",
+        "to": "plan.request"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "plan.workspace"
+      },
+      {
+        "from": "plan.plan",
+        "to": "fix.plan"
+      },
+      {
+        "from": "workspace.workspace",
+        "to": "fix.workspace"
+      },
+      {
+        "from": "fix.patch",
+        "to": "check.patches"
+      },
+      {
+        "from": "check.final",
+        "to": "review.target"
+      },
+      {
+        "from": "check.final",
+        "to": "approval.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "approval.checks"
+      },
+      {
+        "from": "check.final",
+        "to": "apply.final"
+      },
+      {
+        "from": "check.finalChecks",
+        "to": "apply.checks"
+      },
+      {
+        "from": "review.findings",
+        "to": "approval.reviews"
+      },
+      {
+        "from": "approval.approval",
+        "to": "apply.approval"
+      }
+    ]
+  }
+}

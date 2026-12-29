@@ -1,18 +1,63 @@
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, readdirSync, lstatSync, readFileSync, renameSync, writeFileSync, copyFileSync, constants, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { openSync,closeSync,fsyncSync,fstatSync } from 'node:fs'
+import { join,relative } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { Problem, id } from '../shared/contracts.ts'
 import { hashBody, sha } from '../shared/local.ts'
 import { magic, schema, readerProtection } from './database.ts'
 import type { Journal } from './journal.ts'
 import { matchesCodeBackup } from './code-backup.ts'
-import { registryPath, type Ownership } from './ownership.ts'
+import { registryPath, registryCompatible, type Ownership } from './ownership.ts'
 import type { Group, Receipt as FileReceipt } from './file-operations.ts'
 import type { Backup } from './file-manifest.ts'
+import { m7 } from './rust-host.ts'
+import {requireProfileEngine} from './native-cutover.ts'
+import { inspectProfile,storageDb } from './rust-storage.ts'
 
 function requireValid(ok: unknown): asserts ok {
   if (!ok) throw new Problem(503,'TRANSFER_FAILED')
+}
+
+function readDb(path:string,mode:'probe'|'snapshot'|'report'='probe') {
+  return m7?storageDb(path,mode):new DatabaseSync(path,{readOnly:true})
+}
+
+function instance(home:string,registry:string){
+  requireProfileEngine(home)
+  const path=join(home,'instance.sqlite')
+  if(!m7)return new DatabaseSync(path)
+  if(readdirSync(home).some(name=>/^profile\.v\d+/i.test(name)&&!['profile.v1','profile.v2'].includes(name)))
+    throw new Problem(503,'M7_PROFILE_PRESERVE')
+  if(!existsSync(path))inspectProfile(home,undefined,registry)
+  return storageDb(path,'instance')
+}
+
+function plain(path:string){
+  if(!m7)return
+  const st=lstatSync(path)
+  requireValid(st.isFile()&&st.nlink===1&&!relative(path,realpathSync.native(path)))
+}
+
+function cleanSnapshot(path:string){
+  if(!m7)return
+  plain(path)
+  for(const suffix of ['-wal','-shm','-journal'])
+    requireValid(!lstatSync(path+suffix,{throwIfNoEntry:false}))
+}
+
+// Do not publish a durable stage marker before the corresponding bytes
+// have reached the filesystem. Only flush the newly created sibling itself.
+function flushSnapshot(path:string) {
+  if(!m7)return
+  cleanSnapshot(path)
+  const before=lstatSync(path,{bigint:true})
+  const fd=openSync(path,'r+')
+  try{
+    const opened=fstatSync(fd,{bigint:true})
+    requireValid(opened.dev===before.dev&&opened.ino===before.ino&&opened.nlink===1n)
+    fsyncSync(fd)
+  }finally{closeSync(fd)}
 }
 
 // SQLite holds the binary originals, including every file in a moved tree.
@@ -72,9 +117,14 @@ function inspectOwnership(home:string,dir:string,holds:Map<string,Hold>,records:
   if(!existsSync(join(dir,'initialized'))||!existsSync(path))return false
   const st=lstatSync(path)
   if(!lstatSync(dir).isDirectory()||!st.isFile()||st.nlink!==1)return false
-  const db=new DatabaseSync(path,{readOnly:true})
+  const db=readDb(path)
   try {
     db.exec('BEGIN')
+    if(m7){
+      const sentinel=join(dir,'initialized')
+      plain(sentinel)
+      if(lstatSync(sentinel).size!==1||readFileSync(sentinel,'ascii')!=='1'||!registryCompatible(db))return false
+    }
     const owner=hashBody([readFileSync(join(home,'profile.v2'),'utf8'),realpathSync.native(home).toLowerCase()])
     for(const c of db.prepare('SELECT id,revision,digest FROM checkpoints WHERE owner=?').iterate(owner)) {
       const key=String(c.id)
@@ -234,6 +284,7 @@ function inspectFiles(db:DatabaseSync,home:string,dir:string,unresolved:string[]
 // A compatible reader may transfer an interrupted profile. Never attach to
 // the user's worktree here. The existing marker remains owned by this DB.
 function inspectCopy(db: DatabaseSync, home: string, registry:string) {
+  plain(join(home,'profile.v2'))
   requireValid(db.prepare('PRAGMA quick_check').get()?.quick_check === 'ok')
   requireValid(
     db.prepare('PRAGMA user_version').get()?.user_version === schema &&
@@ -267,6 +318,7 @@ export function openTransfers(home:string) {
   const keys = new Set<string>()
   for (const file of files) {
     const match = /^transfer-([a-f0-9-]{36})-(?:backup|verified|switched|confirmed)\.json$/.exec(file)
+    if(match)plain(join(home,file))
     if (match) keys.add(match[1])
   }
   return [...keys].filter(key=>!files.includes('transfer-'+key+'-confirmed.json')).sort()
@@ -278,6 +330,7 @@ export function assertTransferredFiles(home:string,db:DatabaseSync) {
   const read=db.prepare('SELECT data,digest FROM objects WHERE kind=? AND key=?')
   for(const file of readdirSync(home)){
     if(!/^transfer-[a-f0-9-]{36}-confirmed\.json$/.test(file))continue
+    plain(join(home,file))
     const stage=JSON.parse(readFileSync(join(home,file),'utf8'))
     for(const {id,operationHash} of (stage.recovery??[]) as TransferFence[]){
       const group=id.startsWith('batch-')
@@ -291,20 +344,35 @@ export function assertTransferredFiles(home:string,db:DatabaseSync) {
   }
 }
 
+function reportHeader(home:string){
+  const path=join(home,'canvas.sqlite')
+  const base={mode:'recovery_only',pending:openTransfers(home),reader:schema}
+  if(!existsSync(path))return {...base,reason:'DATABASE_MISSING',advice:'원본 DB가 필요합니다. 사본을 자동 활성화하지 않습니다.'}
+  const db=readDb(path,'report')
+  try{
+    const version=Number(db.prepare('PRAGMA user_version').get()?.user_version)
+    if(db.prepare('PRAGMA application_id').get()?.application_id!==magic||version!==schema)
+      return {...base,version,reason:'RECOVERY_READER_REQUIRED',
+        advice:'스키마 '+version+'을 지원하는 기존 DayDream 판독기로 미완료 기록을 먼저 복구하세요.'}
+    return {...base,version}
+  }finally{db.close()}
+}
+
 export function databaseReport(home:string, resume?:string, registry=registryPath) {
-  const lock=new DatabaseSync(join(home,'instance.sqlite'))
+  // A missing lock must not be created just to identify a newer profile.
+  if(m7&&!existsSync(join(home,'instance.sqlite'))){
+    const first=reportHeader(home)
+    if('reason' in first)return first
+  }
+  const lock=instance(home,registry)
   try {
     lock.exec('BEGIN EXCLUSIVE')
-    const path=join(home,'canvas.sqlite')
-    const pending=openTransfers(home)
-    const base={mode:'recovery_only',pending,reader:schema}
-    if (!existsSync(path)) return {...base,reason:'DATABASE_MISSING',advice:'원본 DB가 필요합니다. 사본을 자동 활성화하지 않습니다.'}
-    const db=new DatabaseSync(path,{readOnly:true})
+    requireProfileEngine(home)
+    const base=reportHeader(home)
+    if('reason' in base)return base
+    const {pending,version}=base
+    const db=readDb(join(home,'canvas.sqlite'))
     try {
-      const version=Number(db.prepare('PRAGMA user_version').get()?.user_version)
-      if(db.prepare('PRAGMA application_id').get()?.application_id!==magic||version!==schema)
-        return {...base,version,reason:'RECOVERY_READER_REQUIRED',
-          advice:'스키마 '+version+'을 지원하는 기존 DayDream 판독기로 미완료 기록을 먼저 복구하세요.'}
       const info=inspectCopy(db,home,registry)
       if(!info.ownershipConfirmed){
         if(resume)throw new Problem(423,'OWNERSHIP_UNCONFIRMED')
@@ -322,6 +390,7 @@ export function databaseReport(home:string, resume?:string, registry=registryPat
       for(const stage of ['backup','verified','switched']) {
         const file=stem+stage+'.json'
         if (!existsSync(file)) break
+        plain(file)
         const entry=JSON.parse(readFileSync(file,'utf8'))
         if(entry.key!==key||entry.stage!==stage||entry.confirm!==info.digest)
           throw new Problem(409,'TRANSFER_AMBIGUOUS')
@@ -329,7 +398,7 @@ export function databaseReport(home:string, resume?:string, registry=registryPat
       }
       if (!stages.length || (stages.length<3 && existsSync(stem+'switched.json')))
         throw new Problem(409,'TRANSFER_AMBIGUOUS')
-      const backup=new DatabaseSync(stem+'source.sqlite',{readOnly:true})
+      const backup=readDb(stem+'source.sqlite','snapshot')
       try {
         const prior=inspectCopy(backup,home,registry)
         if (!prior.ownershipConfirmed||prior.digest!==info.digest)throw new Problem(409,'TRANSFER_AMBIGUOUS')
@@ -345,7 +414,7 @@ export function databaseReport(home:string, resume?:string, registry=registryPat
 }
 
 export function transferProfile(home: string, confirm?: string, boundary?: (stage: string) => void, registry=registryPath) {
-  const lock = new DatabaseSync(join(home, 'instance.sqlite'))
+  const lock = instance(home,registry)
   const active = join(home, 'canvas.sqlite')
   const key = randomUUID()
   const stage = (stage: string, recovery?:TransferFence[]) => {
@@ -358,8 +427,9 @@ export function transferProfile(home: string, confirm?: string, boundary?: (stag
   }
   try {
     lock.exec('BEGIN EXCLUSIVE')
+    requireProfileEngine(home)
     if(openTransfers(home).length)throw new Problem(503,'DATABASE_RECOVERY_ONLY')
-    const probe = new DatabaseSync(active, { readOnly: true })
+    const probe = readDb(active)
     const info = (() => {
       try {
         return inspectCopy(probe, home,registry)
@@ -372,7 +442,7 @@ export function transferProfile(home: string, confirm?: string, boundary?: (stag
     if (confirm !== info.digest) throw new Problem(409, 'TRANSFER_STALE')
     const prior = join(home, 'transfer-' + key + '-source.sqlite')
     const temp = join(home, 'transfer-' + key + '-next.sqlite')
-    const original = new DatabaseSync(active)
+    const original = m7?storageDb(active,'transfer'):new DatabaseSync(active)
     try {
       if (original.prepare('PRAGMA journal_mode=DELETE').get()?.journal_mode !== 'delete')
         throw new Problem(409, 'DATABASE_BUSY')
@@ -380,10 +450,10 @@ export function transferProfile(home: string, confirm?: string, boundary?: (stag
     } finally {
       original.close()
     }
+    flushSnapshot(prior)
     stage('backup')
-    copyFileSync(prior, temp, constants.COPYFILE_EXCL)
     const verify = (file: string) => {
-      const db = new DatabaseSync(file, { readOnly: true })
+      const db = readDb(file,file===active?'probe':'snapshot')
       try {
         const match=inspectCopy(db,home,registry)
         if (!match.ownershipConfirmed||match.digest!==info.digest) throw new Problem(503, 'TRANSFER_FAILED')
@@ -391,10 +461,16 @@ export function transferProfile(home: string, confirm?: string, boundary?: (stag
         db.close()
       }
     }
+    if(m7)verify(prior)
+    copyFileSync(prior, temp, constants.COPYFILE_EXCL)
+    flushSnapshot(temp)
     verify(temp)
     stage('verified')
+    if(m7)verify(prior)
     verify(active)
     verify(temp)
+    cleanSnapshot(active)
+    cleanSnapshot(temp)
     renameSync(temp, active)
     stage('switched')
     verify(active)

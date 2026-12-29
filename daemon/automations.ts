@@ -1,4 +1,7 @@
 import { guardTrigger } from './bot-state.ts'
+import {automationEnabled,m9} from './native-cutover.ts'
+import { advance, cronShape, cronSlot, decide, m8, notify, tzdb, wakeAt } from './rust-automation.ts'
+import { FileWake } from './rust-automation-files.ts'
 import { requireLocalGraph, withLocalInference } from './provider-policy.ts'
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -53,6 +56,7 @@ type Occasion = {
   repeated?: number
 }
 type Rule = {
+  tzdb?:string
   id: string
   config: Trigger
   revision: number
@@ -113,6 +117,7 @@ function calendar(timeZone: string) {
 }
 const localDay = (at: number, zone: string) => iso(calendar(zone)(at)).slice(0, 10)
 function cronFields(expression: string) {
+  if(m8)return cronShape(expression)
   const parts = expression.trim().split(/\s+/)
   ensure(parts.length === 5, 'INVALID_CRON', 400)
   const [m, h, d, mo, w] = parts
@@ -133,6 +138,7 @@ function schedule(c: Trigger) {
   return hashBody([c.flowId, c.version, zone, cronFields(c.cron)])
 }
 export function nextCron(expression: string, zone: string, after: number) {
+  if(m8)return cronSlot(expression,zone,after,calendar(zone))
   const { mins, hours, dates, months, days, requireBoth } = cronFields(expression)
   const local = calendar(zone)
   const first = Math.floor(local(after) / dayMs) * dayMs
@@ -162,10 +168,13 @@ export function nextCron(expression: string, zone: string, after: number) {
 function next(config: Trigger, now: number, prior = now) {
   if (config.kind === 'cron') return nextCron(config.cron, config.timeZone, now)
   const period = config.kind === 'file' ? filePeriod : config.minutes * minute
+  if(m8)return advance(now,prior,period)[0]
   // One wake-up after sleep, then return to the original cadence.
   return prior + (Math.floor(Math.max(0, now - prior) / period) + 1) * period
 }
 function slots(config: Trigger, start: number) {
+  if(m8&&config.kind!=='cron')
+    return advance(start,start,config.kind==='file'?filePeriod:config.minutes*minute,3).map(iso)
   const values: number[] = []
   for (let i = 0; i < 3; i++) values.push((start = next(config, start)))
   return values.map(iso)
@@ -245,6 +254,7 @@ function fmt(rule: Rule, store: Store, now: number) {
     enabled,
     reason,
     nextAt: enabled ? iso(nextAt) : null,
+    ...(m8?{tzdb:rule.tzdb??tzdb}:{}),
     today: rule.day >= localDay(now, config.timeZone) ? rule.count : 0,
     logs,
   }
@@ -276,7 +286,7 @@ async function inspect(engine: Engine, config: Trigger, at: number) {
     pin,
     digest: hashBody(check.files),
     prior,
-    summary: { name, config, consentHash, nextSlots, plan: plan.summary, unknown },
+    summary: { name, config, consentHash, nextSlots, plan: plan.summary, unknown, ...(m8?{tzdb}:{}) },
   }
 }
 function busy(run: Run) {
@@ -289,6 +299,7 @@ function busy(run: Run) {
 }
 function save(store: Store, rule: Rule) {
   store.save(kind, rule.id, rule)
+  if(m8)notify(store,'canvas')
 }
 function paused(rule: Rule, reason: string) {
   rule.enabled = false
@@ -322,7 +333,8 @@ function finish(store: Store, r: Rule, event: Occasion, status: Occasion['status
 }
 function resolveInterrupted(store: Store, r: Rule, e: Occasion) {
   const receipt = e.launchKey && store.receipt(e.launchKey)
-  if (receipt && receipt.action === 'flow-run' && receipt.runId) {
+  if (receipt && receipt.runId && (m8?
+    decide('recover',{linked:true,action:receipt.action})==='launched':receipt.action === 'flow-run')) {
     r.lastRun = e.runId = receipt.runId
     finish(store, r, e, 'launched')
   } else {
@@ -378,6 +390,7 @@ function enable(
       digest: info.digest,
       enabled: true,
       nextAt: next(c, Date.now()),
+      ...(m8?{tzdb}:{}),
       lastRun: prior?.lastRun,
       logs: prior?.logs ?? [],
     }
@@ -393,10 +406,24 @@ function enable(
 // Only one daemon owns this database. Ledger + cursor are claimed in the same
 // transaction, before any provider probe. A crash never replays an uncertain send.
 export class AutomationQueue {
+  private watched?:FileWake
   engine: Engine
   closed = false
   constructor(engine: Engine) {
     this.engine = engine
+  }
+  listen(run:()=>Promise<void>){
+    const {store}=this.engine
+    this.watched=new FileWake(()=>notify(store,'canvas'))
+    const stop=wakeAt(store,'canvas',run,()=>{
+      const list=rules(store).filter(r=>r.enabled)
+      const watched=list.filter(r=>r.config.kind==='file')
+      this.watched?.reset(watched.map(r=>r.id+':'+r.revision))
+      for(const r of watched)this.watched?.subscribe(r.id+':'+r.revision,()=>getGraph(store,r.config).source)
+      if(!list.length)return
+      return Math.min(...list.map(r=>r.logs[0]?.status==='pending'?Date.now()+60000:r.nextAt))
+    },e=>console.warn('automation',errorCode(e)))
+    return ()=>{stop();this.watched?.close()}
   }
   recover() {
     const { store } = this.engine
@@ -410,6 +437,11 @@ export class AutomationQueue {
       if (r.enabled) {
         try {
           getGraph(store, r.config)
+          if(m8){
+            if(r.config.kind==='cron'&&r.tzdb!==tzdb&&r.nextAt>Date.now())r.nextAt=next(r.config,Date.now())
+            if(r.config.kind==='file')r.nextAt=Math.min(r.nextAt,Date.now())
+            if(r.config.kind==='file'||r.tzdb!==tzdb){r.tzdb=tzdb;save(store,r)}
+          }
         } catch (err) {
           paused(r, errorCode(err))
           save(store, r)
@@ -423,6 +455,10 @@ export class AutomationQueue {
       if (this.engine.stopped || this.closed) break
       try {
         const r = read(store, id)
+        if(this.watched?.take(id+':'+r.revision)&&r.enabled&&r.config.kind==='file'&&r.logs[0]?.status!=='pending'){
+          r.nextAt=Math.min(r.nextAt,at)
+          save(store,r)
+        }
         if (!r.enabled || r.nextAt > at || r.logs[0]?.status === 'pending') continue
         await this.fire(id, r.revision, at, r.nextAt)
       } catch (err) {
@@ -437,10 +473,14 @@ export class AutomationQueue {
     const claim = () => {
       ensure(!this.closed && !engine.stopped, 'STOPPING')
       const r = read(store, ruleId)
-      ensure(revision === r.revision && r.enabled, 'AUTOMATION_PAUSED')
-      ensure(r.logs[0]?.status !== 'pending', 'AUTOMATION_BUSY')
+      if(m8)decide('claim',{enabled:r.enabled,revision:r.revision,requested:revision,
+        pending:r.logs[0]?.status==='pending',cursor:r.nextAt,due,now:at})
+      else{
+        ensure(revision === r.revision && r.enabled, 'AUTOMATION_PAUSED')
+        ensure(r.logs[0]?.status !== 'pending', 'AUTOMATION_BUSY')
+      }
       if (due !== undefined) {
-        ensure(due === r.nextAt && due <= at, 'STALE_OCCURRENCE')
+        if(!m8)ensure(due === r.nextAt && due <= at, 'STALE_OCCURRENCE')
         r.nextAt = next(r.config, at, due)
       }
       const e: Occasion = {
@@ -489,6 +529,13 @@ export class AutomationQueue {
       return { r, e }
     }
     function blocked(r: Rule) {
+      if(m8){
+        const recent=r.lastRun?store.get(r.lastRun):undefined
+        const peer=rules(store).some(other=>other.id!==r.id&&other.config.flowId===r.config.flowId&&
+          other.config.version===r.config.version&&other.lastRun&&busy(store.get(other.lastRun)))
+        return decide<string>('gate',{state:recent?.state??'idle',busy:!!recent&&busy(recent),peer,
+          day:r.day,today:localDay(at,r.config.timeZone),count:r.count,limit:r.config.dailyLimit,slots:engine.slots.size})
+      }
       if (r.lastRun) {
         const recent = store.get(r.lastRun)
         ensure(recent.state !== 'unknown', 'AUTOMATION_INTERRUPTED')
@@ -559,9 +606,15 @@ export function registerAutomations(
 ) {
   const { store } = engine
   const queue = new AutomationQueue(engine)
+  let cancel:(()=>void)|undefined
   let timer: ReturnType<typeof setInterval> | undefined, work: Promise<void> | undefined
   app.addHook('onListen', async () => {
     queue.recover()
+    if(!automationEnabled)return
+    if(m8){
+      cancel=queue.listen(()=>work=queue.tick())
+      return
+    }
     timer = setInterval(() => {
       if (engine.stopped || queue.closed || work) return
       work = queue
@@ -577,10 +630,12 @@ export function registerAutomations(
   })
   app.addHook('onClose', async () => {
     queue.closed = true
+    cancel?.()
     clearInterval(timer)
     await work
   })
   app.get('/api/automations', async () => ({
+    ...(m9?{schedulerActive:automationEnabled}:{}),
     automations: rules(store)
       .map((r) => fmt(r, store, Date.now()))
       .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name)),

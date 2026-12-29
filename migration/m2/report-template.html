@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'">
+<title>DayDream · Windows M2 측정 기록</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151e;color:#edf1f8;font:16px/1.65 'Segoe UI','Malgun Gothic',sans-serif}
+main{max-width:990px;margin:0 auto;padding:52px 5%}section{padding:24px;border:1px solid #334154;background:#171f2b;border-radius:16px;margin:20px 0}
+h1,h2{margin:0 0 12px;letter-spacing:-.04em}h1{font-size:clamp(26px,5vw,40px)}h2{font-size:21px}
+small,.muted{color:#aebbd0}b,strong{color:#82e0cc}strong{font:600 26px/1.5 'Segoe UI',sans-serif;display:block}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:20px}
+.row{display:grid;grid-template-columns:5em auto 6em;align-items:center;gap:12px;padding:8px 0;font-variant-numeric:tabular-nums}
+i{display:block;background:#80a7ef;height:16px;border-radius:4px}i.native{background:#74dec8}
+button{font:inherit;color:inherit;background:transparent;border-radius:7px;border:1px solid #566782;margin:0 5px 10px 0;padding:4px 13px;cursor:pointer}
+button[aria-pressed=true]{background:#ccdcfc;color:#121b2b}button:focus-visible{outline:3px solid #77dece}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:right;padding:9px 5px;border-bottom:1px solid #344155}td:first-child,th:first-child{text-align:left}
+summary{cursor:pointer}code{overflow-wrap:anywhere;color:#bed5ff}a{color:#b3cbff}
+@media(max-width:540px){main{padding:24px 4%}section{padding:14px}table,.row{font-size:13px}}
+</style>
+<main><small>DAYDREAM　 /　 WINDOWS x64　 /　 M2　 ·　 2026.12.27</small>
+<h1>캔버스와 참여 터미널의 선택 동기화</h1>
+<p>PC Studio에서 연결한 터미널을 Windows 창에 표시했다. 노드와 터미널의 선택은 양쪽에서 바꿀 수 있고 입력과 승인은 PC Studio에 남는다.</p>
+<section class="stats"><div><small>네이티브 선택 응답</small><strong id="picks"></strong></div><div><small>모의 입력 p95 중앙값</small><strong id="input"></strong></div><div><small>분할 간격 p95 중앙값</small><strong id="split"></strong></div><div><small>UI Automation 등</small><strong>18 / 18</strong></div></section>
+<p class="muted">한글을 포함한 모의 입력과 분할선 이동을 40회씩 세 번 측정했다. DwmFlush 완료 시점까지이며 실제 키보드와 모니터의 물리 지연은 제외했다.</p>
+<section><h2>화면 프로세스의 전용 커밋 메모리</h2>
+<div id="choices" role="group" aria-label="터미널 패널 수"></div>
+<div aria-live="polite" id="bars"></div>
+<p class="muted">막대는 각 3회 중앙값이며 단위는 MiB다. 임시 프로필의 헤드리스 Chrome 전체와 숨은 네이티브 창을 따로 측정했다. 데몬과 실제 PTY, 빈 브라우저 기준값은 포함하지 않았다.</p>
+<b>지금은 두 화면을 함께 사용하므로 네이티브 창이 메모리를 추가로 쓴다.</b>
+</section>
+<section><h2>Windows ConPTY · 한글 출력과 선택</h2>
+<table><thead><tr><th>패널</th><th>출력 페이지</th><th>선택 응답</th><th>재생 시간</th></tr></thead><tbody id="results"></tbody></table>
+<p class="muted">격리된 Node CLI로 수집한 출력을 한글 바이트 중간에서 나눠 재생했다. 재생 시간은 해당 패널 묶음 전체 기준이다.</p>
+<details><summary>별도 워크플로우 시험과 범위</summary>
+<p>실행 엔진에 연결한 터미널 한 개를 세 번의 창 열기 동안 유지했다. 관찰자가 보낸 입력은 0건이었다. 저장본에서는 PTY를 생성하지 않았다. 임시 Chrome에서 Studio 버튼, 참여 카드와 캔버스 노드를 직접 선택해 Win32 목록과 양방향으로 반영되는 것을 확인했다. 외부 AI 호출, 물리 IME, 내레이터 음성, 실제 드라이버 장애와 8시간 부하는 별도 확인이 필요하다.</p>
+<small>시험 실행 파일 SHA-256</small><br><code id="build"></code></details>
+</section><a href="../DayDream/native/README.md">사용법</a>　<a href="../DayDream/migration/m2/README.md">시험과 재현 절차</a></main>
+<script>
+const {m2:d}="__TELEMETRY_JSON_PLACEHOLDER__"
+const by=id=>document.getElementById(id)
+const median=x=>x.slice().sort((a,b)=>a-b)[1]
+by('picks').textContent=d.sessions.reduce((n,s)=>n+s.selectionReplies,0)+'건'
+by('input').textContent=(median(d.frames.map(f=>f.inputToFlushP95us))/1000).toFixed(2)+' ms'
+by('split').textContent=(median(d.frames.map(f=>f.splitIntervalP95us))/1000).toFixed(2)+' ms'
+by('build').textContent=d.hash
+function append(parent,tag,value){
+ const el=document.createElement(tag)
+ if(value!==undefined) el.textContent=value
+ parent.append(el)
+ return el
+}
+function choose(n){
+ for(const b of by('choices').children)b.setAttribute('aria-pressed',String(b.value===String(n)))
+ const bars=by('bars')
+ bars.replaceChildren()
+ const s=d.samples.filter(v=>v.panes===n)
+ for(const [id,label] of [['web','Chrome'],['native','Rust']]){
+  const row=append(bars,'div')
+  row.className='row'
+  append(row,'span',label)
+  const value=median(s.map(x=>x[id].privateBytes))/1048576
+  const bar=append(append(row,'div'),'i')
+  bar.className=id
+  bar.style.width=value/4+'%'
+  append(row,'span',value.toFixed(2)+' MiB')
+ }
+}
+for(const s of d.sessions){
+ const b=append(by('choices'),'button',s.sessions+'개')
+ b.value=s.sessions
+ b.onclick=()=>choose(s.sessions)
+ const r=append(by('results'),'tr')
+ for(const v of [s.sessions,s.pages,s.selectionReplies,s.replayMs.toFixed(2)+' ms'])append(r,'td',v)
+}
+choose(4)
+</script></html>

@@ -2,9 +2,10 @@ import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { unlinkSync } from 'node:fs'
 import { lstat, mkdir } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { checkExecution, executionBinary, executionSignal, nodeRuntime, quarantineExecution, quarantined, registerProcess } from './rust-host.ts'
 
 export type ManagedOptions = {
   cwd: string
@@ -63,12 +64,16 @@ async function build() {
 }
 
 let building: Promise<string> | undefined
-export async function prepareRunner(): Promise<string> {
+async function legacyRunner(): Promise<string> {
   building ??= build().catch(() => {
     building = undefined
     throw fault('JOB_FAILED', 'Windows x64 .NET Framework helper build failed')
   })
   return building
+}
+
+export async function prepareRunner(): Promise<string> {
+  return executionBinary('Job') ?? legacyRunner()
 }
 
 // CommandLineToArgvW/CRT quoting. CreateProcessW receives an explicit .exe
@@ -86,7 +91,7 @@ function field(data: string, max: number, encoding: BufferEncoding = 'utf16le') 
   return buf
 }
 
-function encode(exe: string, args: string[], opts: ManagedOptions) {
+export function encodeManaged(exe: string, args: string[], opts: ManagedOptions) {
   if (
     !isAbsolute(exe) ||
     !/\.exe$/i.test(exe) ||
@@ -119,7 +124,21 @@ export async function runManaged(
   args: string[],
   opts: ManagedOptions,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const { timeoutMs = 120_000, maxBytes = 4 * 1024 * 1024, signal } = opts
+  const { code, stdout, stderr } = await runManagedBytes(exe, args, opts)
+  return { code, stdout: stdout.toString('utf8'), stderr: stderr.toString('utf8') }
+}
+
+// Preserve exact Git blobs and NUL-separated records. Invalid UTF-8 is
+// rejected by the workspace checks, never normalized by the process bridge.
+export async function runManagedBytes(
+  exe: string,
+  args: string[],
+  opts: ManagedOptions,
+): Promise<{ code: number; stdout: Buffer; stderr: Buffer }> {
+  const { timeoutMs = 120_000, maxBytes = 4 * 1024 * 1024 } = opts
+  const workflow = executionSignal()
+  const signal = workflow && opts.signal && workflow !== opts.signal
+    ? AbortSignal.any([workflow, opts.signal]) : workflow ?? opts.signal
   if (
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1 ||
@@ -131,14 +150,25 @@ export async function runManaged(
     throw fault('JOB_FAILED', 'invalid limits')
   }
   if (signal?.aborted) throw fault('CANCELLED')
-  const payload = encode(exe, args, opts)
-  const helper = await prepareRunner()
-  if (opts.beforeStart) await opts.beforeStart()
+  const payload = encodeManaged(exe, args, opts)
+  const native = executionBinary('Job')
+  const javascript = native && !relative(exe, process.execPath)
+  if (javascript) nodeRuntime()
+  const helper = native ?? await legacyRunner()
+  if (!native && opts.beforeStart) await opts.beforeStart()
   if (signal?.aborted) throw fault('CANCELLED')
   return new Promise((resolve, reject) => {
-    const worker = spawn(helper, [], { cwd: bin, env: minimalEnv(), windowsHide: true, stdio: 'pipe' })
+    const worker = spawn(helper, [], {
+      cwd: native ? dirname(helper) : bin, env: minimalEnv(), windowsHide: true, stdio: 'pipe',
+    })
     let reason = ''
     let loss = false
+    let closed = false
+    let registered: Promise<() => void> | undefined
+    let approved = !native
+    let startError: unknown
+    const header = Buffer.alloc(8)
+    let prefixBytes = 0
     let total = 0
     let forced: NodeJS.Timeout | undefined
     const stdout: Buffer[] = []
@@ -175,15 +205,19 @@ export async function runManaged(
       }
     }
 
+    function unknown() {
+      if (native) quarantineExecution()
+      reject(fault('JOB_UNKNOWN'))
+    }
     function stop(code: string) {
-      if (reason) return
+      if (reason || closed) return
       reason = code
       // EOF is also delivered if the entire daemon exits unexpectedly.
       worker.stdin.end()
       forced = setTimeout(() => {
         loss = true
         worker.kill()
-        reject(fault('JOB_UNKNOWN'))
+        unknown()
       }, 8_000)
     }
     const cancel = () => stop('CANCELLED')
@@ -198,7 +232,36 @@ export async function runManaged(
         if (dst === stdout && opts.onJsonLine && !reason) tap(chunk)
       }
     }
-    worker.stdout.on('data', (buf) => receive(stdout, buf))
+    // The target is suspended in its own kill-on-close job. Only a verified
+    // registration AND the caller's final authorization allow the resume byte.
+    async function approve(pid: number) {
+      try {
+        registered = registerProcess(pid)
+        await registered
+        if (closed || reason) return
+        checkExecution()
+        if (javascript) nodeRuntime()
+        await opts.beforeStart?.()
+        if (closed || reason || signal?.aborted) return
+        checkExecution()
+        if (javascript) nodeRuntime()
+        approved = true
+        worker.stdin.write(Buffer.of(1))
+      } catch (error) {
+        startError = error
+        stop('JOB_FAILED')
+      }
+    }
+    worker.stdout.on('data', (buf: Buffer) => {
+      if (approved) return receive(stdout, buf)
+      if (reason) return
+      if (buf.length > header.length - prefixBytes) return stop('JOB_UNKNOWN')
+      prefixBytes += buf.copy(header, prefixBytes)
+      if (prefixBytes < header.length) return
+      const pid = header.readUInt32LE(4)
+      if (header.toString('latin1', 0, 4) !== 'DDRG' || !pid) return stop('JOB_UNKNOWN')
+      void approve(pid)
+    })
     worker.stderr.on('data', (buf) => receive(stderr, buf))
     for (const stream of [worker.stdout, worker.stderr]) {
       stream.on('error', () => {
@@ -216,26 +279,51 @@ export async function runManaged(
         stop('JOB_UNKNOWN')
       }
     })
-    worker.on('close', (status) => {
+    worker.on('close', async (status) => {
+      closed = true
       signal?.removeEventListener('abort', cancel)
       clearTimeout(timer)
       clearTimeout(forced)
-      if (loss) return reject(fault('JOB_UNKNOWN'))
+      if (!worker.pid) return reject(fault('JOB_FAILED', 'helper launch failed'))
+      if (loss || reason === 'JOB_UNKNOWN') return unknown()
+      const out = status === 0 && !reason ? Buffer.concat(stdout) : Buffer.alloc(0)
+      if (native) {
+        // Only these exit paths observed an empty job. A missing receipt,
+        // worker crash or broken pipe never frees an uncertain slot.
+        if (status !== 41 && status !== 43 && status !== 44 && status !== 45 && status !== 0)
+          return unknown()
+        if (status === 41 && prefixBytes !== 0) return unknown()
+        if (status === 0 && !approved) return unknown()
+        if (status === 0 && !reason && (out.length < 8 || out.readUInt32LE(out.length - 8) !== 0x574a4341))
+          return unknown()
+        const release = await registered?.catch(() => undefined)
+        try { await release?.() } catch { return unknown() }
+        if(quarantined())return unknown()
+        if (startError !== undefined) return reject(startError)
+        if (reason) return reject(fault(reason))
+        if (status === 45) return reject(fault('TIMEOUT'))
+        if (status === 43) return reject(fault('CANCELLED'))
+      }
       if (status === 41)
         return reject(fault('JOB_FAILED', Buffer.concat(stderr).toString().trim().slice(0, 120)))
       if (status === 44) return reject(fault('INPUT_INCOMPLETE'))
       if (status !== 0 && status !== 43) return reject(fault('JOB_UNKNOWN'))
       if (reason) return reject(fault(reason))
-      const out = Buffer.concat(stdout)
       if (status !== 0 || out.length < 8 || out.readUInt32LE(out.length - 8) !== 0x574a4341)
         return reject(fault('JOB_UNKNOWN'))
       if (opts.onJsonLine && consumed < out.length - 8) observe(out.subarray(consumed, out.length - 8))
       resolve({
         code: out.readUInt32LE(out.length - 4),
-        stdout: out.toString('utf8', 0, out.length - 8),
-        stderr: Buffer.concat(stderr).toString('utf8'),
+        stdout: out.subarray(0, out.length - 8),
+        stderr: Buffer.concat(stderr),
       })
     })
+    if (native) {
+      const preamble = Buffer.alloc(8)
+      preamble.write('DDJ6')
+      preamble.writeUInt32LE(timeoutMs, 4)
+      worker.stdin.write(preamble)
+    }
     worker.stdin.write(payload)
   })
 }

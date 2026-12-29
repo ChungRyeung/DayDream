@@ -1,0 +1,13 @@
+[package]
+name = "dd-rules"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[[bin]]
+name = "daydream-rules"
+path = "src/main.rs"
+
+[dependencies]
+dd-platform-win = { path = "../platform-win" }

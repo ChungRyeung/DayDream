@@ -3,6 +3,7 @@ import { id } from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
 import { z } from '../shared/flow.ts'
 import { nextCron, roleAuthority } from './automations.ts'
+import { advance,decide,m8,tzdb } from './rust-automation.ts'
 import { githubRepo, connectGithub, eventKinds, bitbucketSource, type GithubSource } from './bot-events.ts'
 import { botRoute, instructions } from './bot-model.ts'
 import { assertRuleModels, projectPin, iso, positive, type Bot, type Config, type Item } from './bot-state.ts'
@@ -55,12 +56,16 @@ export function nextAt(c: Config, now: number, prior = now) {
   if (c.kind === 'cron' || c.kind === 'memory')
     return nextCron(c.kind === 'cron' ? c.cron! : '0 3 * * *', c.timeZone, now)
   const period = c.minutes! * 60000
+  if(m8)return advance(now,prior,period)[0]
   return prior + (Math.floor(Math.max(0, now - prior) / period) + 1) * period
 }
 export function flowFor(engine: Engine, b: Bot, c: Config) {
   assertRuleModels(engine.store, b, c)
   const { graph, name } = getFlow(engine.store, c.flowId!, c.version!)
   const ws = graph.nodes.find((n) => n.kind === 'Workspace')?.config
+  if(m8)decide('profile',{project:!!(ws?.dir&&ws.files?.length&&ws.base&&!relative(ws.dir,b.dir)),
+    checkup:c.kind==='checkup',readOnly:graph.scope==='read_only',testRequired:['tests','failed_tests'].includes(c.precheck),
+    tests:!!ws?.tests?.length,restricted:b.localOnly,local:!!graph.localOnly,event:c.kind==='event'},true)
   ensure(ws?.dir && ws.files?.length && ws.base && !relative(ws.dir, b.dir), 'BOT_WORKSPACE_MISMATCH')
   ensure(c.kind !== 'checkup' || graph.scope === 'read_only', 'CHECKUP_READ_ONLY')
   ensure(!['tests', 'failed_tests'].includes(c.precheck) || !!ws.tests?.length, 'TEST_REQUIRED')
@@ -157,7 +162,8 @@ export async function inspect(engine: Engine, b: Bot, f: Profile, c: Config, at 
   day(c, at)
   ensure((c.precheck==='registered')===!!c.condition,'BOT_CONDITION_REQUIRED')
   let time = at
-  const nextSlots = Array.from({ length: 3 }, () => iso((time = nextAt(c, time))))
+  const nextSlots = m8&&c.kind!=='cron'&&c.kind!=='memory'?
+    advance(at,at,c.minutes!*60000,3).map(iso):Array.from({ length: 3 }, () => iso((time = nextAt(c, time))))
   let pin: string,
     source: GithubSource | undefined,
     digest = '',
@@ -197,6 +203,7 @@ export async function inspect(engine: Engine, b: Bot, f: Profile, c: Config, at 
       files,
       models,
       nextSlots:c.eventType==='bitbucket_pr'?[]:nextSlots,
+      ...(m8?{tzdb}:{}),
       source: source && { login: source.login, repo: source.repo },
       details,
     },

@@ -158,6 +158,7 @@ export function desktopTools(menu, api) {
       api.planning,
       'Alt+6',
     )
+    put('resources', 'monitor', 'PC 자원 · 작업 대기열', 'PC resources and queue', api.resources, 'Alt+7')
     if (visibleRun()) {
       put('changes', 'code', '현재 역할의 변경 보기', 'Changes for this role', () => api.showDetails(0))
       put('checks', 'check', '기록·검사', 'History and checks', () => api.showDetails(1))

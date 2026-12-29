@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import { m6, toolIdentity } from './rust-host.ts'
+import { managedDuplex, type DuplexServer } from './rust-duplex.ts'
 import type { BigIntStats } from 'node:fs'
 import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve, win32 } from 'node:path'
@@ -9,6 +11,7 @@ import { looksSecret, version } from '../shared/contracts.ts'
 type RecordValue = Record<string, unknown>
 type LiveOptions = {
   executable: string
+  fingerprint?: string
   cwd: string
   env: NodeJS.ProcessEnv
   featureArgs: string[]
@@ -646,9 +649,15 @@ export async function liveCodex(opts: LiveOptions): Promise<Output> {
   const unchanged = async () => {
     await verifyScratch()
     check(await currentHome() === homeStamp,'CODEX_LIVE_CONFIG')
+    if (m6 && opts.fingerprint)
+      check(toolIdentity(executable) === opts.fingerprint,'CODEX_PROFILE_CHANGED')
   }
   check(!signal.aborted, 'CANCELLED')
-  const proc = spawn(executable, liveArgs(opts.featureArgs), {
+  const args = liveArgs(opts.featureArgs)
+  const managed = m6 ? await managedDuplex(executable,args,{
+    env,cwd,signal,timeoutMs:225_000,fingerprint:opts.fingerprint,
+  }) : undefined
+  const proc: DuplexServer = managed ?? spawn(executable, args, {
     env,
     cwd,
     shell: false,
@@ -701,7 +710,8 @@ export async function liveCodex(opts: LiveOptions): Promise<Output> {
   } finally {
     lines.close()
     proc.stdin.end()
-    if (proc.exitCode === null)
+    if (managed) await managed.shutdown()
+    else if (proc.exitCode === null)
       await new Promise<void>((done) => {
         const timer = setTimeout(() => {
           proc.kill()

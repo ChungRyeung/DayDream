@@ -1,0 +1,22 @@
+{
+  "commit": "746d49d157fb0a409df37ff38ba0c9ed191e698c",
+  "mode": "tests",
+  "node": "v26.13.0",
+  "arch": "x64",
+  "logicalCpus": 16,
+  "started": "2026-12-27T03:15:07.396Z",
+  "typecheck": {
+    "exit": 0,
+    "elapsedMs": 720
+  },
+  "suite": {
+    "exit": 1,
+    "elapsedMs": 168219,
+    "tests": 691,
+    "pass": 671,
+    "fail": 17,
+    "cancelled": 0,
+    "skipped": 3,
+    "todo": 0
+  }
+}

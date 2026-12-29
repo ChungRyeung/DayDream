@@ -1,4 +1,4 @@
-import { isPaid, e, tasks, split, errorText, button, ib, json, fold, providers, writeControl } from './ui.js'
+import { isPaid, e, tasks, split, errorText, button, ib, json, fold, providers, writeControl, selectCommand } from './ui.js'
 import { confirmTeamAnswer, dependentChoices } from './consult.js'
 import {
   catalogNote,
@@ -45,6 +45,7 @@ import { installLocale } from './locale.js'
 const $ = (q) => document.querySelector(q)
 const language=installLocale(document)
 const ticket = location.hash.slice(1)
+const nativeRun=new URLSearchParams(location.search).get('nativeRun')
 const initialView=new URLSearchParams(location.search).get('view')
 if (location.hash || location.search) history.replaceState(null, '', location.pathname)
 const media = matchMedia('(max-width: 1023px)')
@@ -121,8 +122,8 @@ function signedOut() {
   banner.hidden = true
   $('#auth').hidden = false
   $('#auth-text').innerHTML = document.documentElement.lang==='en'
-    ? 'Start DayDream on this PC and open a fresh link from the project directory.<pre>.\\daydream.cmd up\n.\\daydream.cmd ui</pre>Each sign-in link can only be used once.'
-    : '이 PC에서 DayDream을 연결하세요. 프로젝트 루트에서 데몬을 시작한 뒤 새 링크를 열어 주세요.<pre>.\\daydream.cmd up\n.\\daydream.cmd ui</pre>로그인 링크는 한 번만 사용할 수 있습니다.'
+    ? 'Open a fresh link using the PC workbench. For Windows releases, run <code>.\\DayDream.exe web</code> from the extracted folder. Each sign-in link can only be used once.'
+    : 'PC 작업실에서 웹 화면을 새로 여세요. Windows 배포판은 압축을 푼 폴더에서 <code>.\\DayDream.exe web</code>을 실행하세요. 로그인 링크는 한 번만 사용할 수 있습니다.'
 }
 function offline(message) {
   if (!token) return
@@ -171,7 +172,7 @@ function watchWrite(path, key) {
   timer=setTimeout(update,250)
   return ()=>{clearTimeout(timer);area.remove()}
 }
-async function request(path, body, record = false, interactive = [], retry) {
+async function request(path, body, record = false, interactive = [], retry, readSignal) {
   if (!token) throw Error('LOCAL_AUTH_REQUIRED')
   if (record && s.offline) throw Error('연결 상태와 이전 요청을 먼저 확인하세요.')
   const headers = { 'X-Canvas': token, ...ttyHeaders(path, body, interactive) }
@@ -195,12 +196,13 @@ async function request(path, body, record = false, interactive = [], retry) {
   try {
     response = await fetch('/api' + path, {
       method: body ? 'POST' : 'GET',
-      keepalive: path === '/studio/close',
+      keepalive: path === '/studio/close' || path === '/studio/native/close',
       headers,
       cache: 'no-store',
       redirect: 'error',
       // Never time out or retry an approval, model submission or other mutation here.
-      signal: path==='/studio/read' ? AbortSignal.timeout(10000) :
+      signal: !body&&path==='/ui/resources' ? readSignal :
+        path==='/studio/read' ? AbortSignal.timeout(10000) :
         !body && /^\/(?:runs\/(?:snapshot|[^/]+\/decision-state)|ui\/(?:questions|outbox|edit-notices)|health|lifecycle|backups\/notice|requests\/)/.test(path) ?
           AbortSignal.timeout(20000) : undefined,
       body: serialized,
@@ -488,6 +490,7 @@ const desk=workbench($('#workbench'),{
 })
 const usage=usageDashboard($('#usage-dashboard'),{
   get,post,jump,toast,current:visibleRun,role:visibleRole,dir:activeDir,runs:()=>s.runs,
+  resourceSnapshot:signal=>request('/ui/resources',undefined,false,[],undefined,signal),
   canvas:()=>editor.summary(),
   async advise(id,signals){
     const before=editor.summary()
@@ -1657,11 +1660,14 @@ async function boot() {
       sessionStorage.canvasToken = token = value.token
     }
     if (!token) return signedOut()
-    features = new Set((await get('/health')).features)
+    const health=await get('/health')
+    selectCommand(health.engine)
+    features = new Set(health.features)
     desktopTools($('#dd-commands'),{
       toast,desk,editor,studio,visibleRun,visibleRole,showDetails,features,
       language,
       planning:()=>usage.planning(),
+      resources:()=>usage.resources(),
       updates:()=>showUpdates({get,post,dialog,modal,toast,localOnly:()=>!!(
         editor.summary()?.graph?.localOnly || visibleRun()?.input?.localOnly || (!editor.isOpen()&&!s.run&&s.d.localOnly)
       )}),
@@ -1674,7 +1680,8 @@ async function boot() {
     for (const id of ['canvas', 'personal_bots', 'mobile_remote', 'skill_management'])
       document.documentElement.classList.toggle('without-' + id, !features.has(id))
     Object.assign(s, await readDashboard())
-    select(sessionStorage.canvasSelection)
+    select(nativeRun && /^[a-f0-9-]{36}$/.test(nativeRun) && s.runs.some(r=>r.id===nativeRun)
+      ? nativeRun : sessionStorage.canvasSelection)
     paint()
     appliedCursor = s.cursor
     void subscribe()

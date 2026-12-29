@@ -1,3 +1,4 @@
+import {nodeRuntime} from './rust-host.ts'
 import { channel } from 'node:diagnostics_channel'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
@@ -268,7 +269,7 @@ async function withCli<T>(
     active(signal)
     await checkCwd()
     if ((await executableRevision(executable)) !== revision) throw fault('CLOUD_PROFILE_CHANGED')
-    const result = await run(js ? process.execPath : executable, js ? [executable, ...args] : args, {
+    const result = await run(js ? nodeRuntime() : executable, js ? [executable, ...args] : args, {
       cwd,
       env,
       input,

@@ -1,0 +1,27 @@
+[package]
+name = "dd-host"
+version = "1.11.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[dependencies]
+base64 = "0.23"
+dd-client = { path = "../client" }
+dd-engine = { path = "../engine" }
+dd-terminal = { path = "../terminal" }
+dd-rules = { path = "../rules" }
+dd-storage = { path = "../storage" }
+dd-owner = { path = "../owner" }
+dd-effects = { path = "../effects" }
+dd-pty = { path = "../pty" }
+serde_json = "1"
+serde = {version="1", features=["derive"]}
+httparse = "1"
+getrandom = "0.3"
+qrcode = { version="0.14", default-features=false, features=["svg"] }
+sha2 = "0.10"
+hmac = "0.12"
+ureq = {version="3", default-features=false,features=["native-tls","json"]}
+chrono = {version="0.4",default-features=false,features=["std","clock"]}
+chrono-tz = "0.10"

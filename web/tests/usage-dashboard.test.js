@@ -1,8 +1,51 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {flatten,groupBy,modelId,rowValue,stats,daysEnding,dayKey,buckets,range,within,latestLimit,byMetric,scoped,HOUR} from '../usage-math.js'
-import {accountCards,summary,section} from '../usage-views.js'
+import {accountCards,summary,section,resourceView} from '../usage-views.js'
+import {observeResources} from '../usage-dashboard.js'
 const asOf=+new Date(2026,5,18,10,30)
+test('PC resources distinguish zero from unknown, group runs and escape queue values',()=>{
+  const task={kind:'agent',run:'run-1',role:'<tag>',local:true,provider:'ollama',model:'<b>model',condition:'<script>'}
+  const html=resourceView({
+    settings:{mode:'save',limits:{runs:1,agents:2,local:2,sessions:3,checks:1,provider:2,memory:512,cpu:90}},
+    metrics:{cpu:0,appCpu:null,availableMiB:256},active:[task,task],waiting:[task]
+  })
+  assert.match(html,/실행<\/small><strong>1 \/ 1/)
+  assert.match(html,/역할<\/small><strong>2 \/ 2/)
+  assert.match(html,/0%<\/strong>/)
+  assert.match(html,/—<\/strong>/)
+  assert.match(html,/class="ask">256 MiB/)
+  assert.match(html,/&lt;script&gt;/)
+  assert.match(html,/Alt\+7/)
+  assert.doesNotMatch(html,/undefined|NaN|<script>|<tag>|<b>model|<button/)
+})
+test('PC sampling starts only when visible and disposes in-flight reads on hide and close',async()=>{
+  const doc=new EventTarget(),requests=[],seen=[]
+  doc.hidden=true
+  const ctx={available:()=>true,resourceSnapshot:signal=>new Promise(resolve=>requests.push({resolve,signal}))}
+  const watch=observeResources(doc,ctx,data=>seen.push(data),()=>seen.push('error'))
+  const visibility=hidden=>{doc.hidden=hidden;doc.dispatchEvent(new Event('visibilitychange'))}
+  try{
+    assert.equal(requests.length,0)
+    visibility(false)
+    await watch.refresh()
+    assert.equal(requests.length,1)
+    visibility(true)
+    assert.ok(requests[0].signal.aborted)
+    visibility(false)
+    requests[1].resolve('current');requests[0].resolve('stale')
+    await Promise.resolve()
+    assert.deepEqual(seen,['current'])
+    void watch.refresh()
+    watch.close()
+    assert.ok(requests[2].signal.aborted)
+    requests[2].resolve('closed')
+    visibility(false)
+    await Promise.resolve()
+    assert.equal(requests.length,3)
+    assert.deepEqual(seen,['current'])
+  }finally{watch.close()}
+})
 const a={provider:'codex',kind:'role',model:'editor',role:'fix',at:asOf-1000,runId:'a',number:1,input:100,output:20,cached:80,cacheBasis:'input-detail',reportedUSD:0.11,estimate:1e9}
 const b={...a,runId:'b',provider:'claude',input:300,cached:150,cacheBasis:'separate-field',reportedUSD:undefined,estimate:340000000}
 const c={role:'plan',provider:'ollama',model:'<u title="x">',state:'pending',number:2,at:asOf-900,runId:'b'}

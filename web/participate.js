@@ -9,7 +9,8 @@ const reasons = {
   STEER_UNKNOWN: '현재 턴에 지시가 도착했는지 확인할 수 없습니다. 중복 전송을 피하고 실행 상태를 확인하세요.',
   NATIVE_SCOPE_DENIED: '현재 모델이나 설정에서는 Codex 실행 중 개입을 사용할 수 없습니다.',
   TTY_CALL_CHANGED: '이미 다른 호출로 넘어갔습니다. 새 상태를 확인하세요.',
-  TTY_IN_USE: '다른 탭에서 이 역할의 터미널을 사용 중입니다.',
+  TTY_IN_USE: '다른 탭이나 네이티브 창에서 이 역할의 터미널을 사용 중입니다.',
+  TERMINAL_GONE: '인계 코드가 만료되었거나 이 호출과 맞지 않습니다. 원래 창과 현재 회차를 확인하세요.',
   CLAUDE_RESUME_UNAVAILABLE: '이 역할이나 CLI 설정에서는 공식 대화를 재개할 수 없습니다.',
   CLAUDE_RESUME_CHANGED: '대화 참조가 만료되었거나 계정·시도·모델·입력이 변경되었습니다.',
   TTY_TASK_REQUIRED: '작업을 넣고 직접 Enter로 제출한 뒤 결과를 채택하세요.',
@@ -35,7 +36,7 @@ const headerState = (model, slot) => {
   if (slot?.state === 'running') return slot.submitted?'제출됨':slot.placed?'Enter 대기':'연결됨'
   if (slot?.state === 'starting') return '연결 중'
   if (slot?.state === 'failed') return '연결 오류'
-  return t.attached ? '다른 탭' : '연결 대기'
+  return t.attached ? '다른 창 또는 보관 중' : '연결 대기'
 }
 
 // The operator supplies the selection. No scrollback capture or automatic submission.
@@ -348,7 +349,10 @@ export function createParticipants({
           const expires=saved(turn.call)?.expires
           if(expires)detail.textContent='CLI · '+new Date(expires).toLocaleTimeString()+'까지 다시 연결'
           html+=button('rejoin','보관한 CLI 다시 연결','history',true)
-        }else if (!running && !pending && (!turn.attached || slot)){
+        }else if (!running && !pending && turn.attached) {
+          detail.textContent='현재 입력권은 다른 창에 있거나 인계 대기 중입니다.'
+          html+=button('fromNative','네이티브에서 받기','terminal')
+        }else if (!running && !pending){
           html += button('attach', 'CLI 열기', 'terminal', true)
           if(turn.provider==='claude'&&!turn.review){
             html += button('roleNew','대화 기록 시작','chat')
@@ -364,6 +368,7 @@ export function createParticipants({
             html += button('adopt', turn.review ? '의견 검토' : '결과 채택', 'check', true, !slot.submitted||!!slot.readLost)
           html += button('interrupt', 'Ctrl+C', 'pause') + button('detach', '연결 종료', 'stop')
           html += button('keepRole','CLI 유지 · 5분','history')
+          html += button('toNative','네이티브로 인계','terminal',false,!!slot.parking||!!slot.readLost)
           if(turn.provider==='claude'&&slot.roleConversation&&slot.submitted&&!turn.review)
             html+=button('saveRole','CLI 종료 후 대화 보관 · 15분','history')+
               (Object.values(current?.team?.roles??{}).some(x=>x.memories?.length)?'':
@@ -699,6 +704,14 @@ export function createParticipants({
         if(cards.get(role.id)===card)draw(card)
         return
       }
+      case 'toNative': {
+        if(!slot?.id||!window.confirm('이 탭의 입력권을 해제하고 같은 CLI를 5분 동안 보관합니다. 네이티브 작업 창에서 같은 실행·역할을 선택한 뒤 다시 연결하세요. 지금 인계할까요?'))return
+        const parked=await parkConsole(slot,id=>post('/studio/park',{owner,id,target,destination:'native'}),
+          ()=>{},close)
+        if(parked)toast('네이티브 작업 창에서 5분 안에 이 참여 CLI를 다시 연결하세요.')
+        if(cards.get(role.id)===card)draw(card)
+        return
+      }
       case 'keepRole': {
         if(!slot?.id||!window.confirm('CLI를 계속 실행합니다. 이 탭에서 5분 안에 같은 호출에 다시 연결하세요. 작업 제한 시간은 계속 흐릅니다.'))return
         const key='daydream.role.'+turn.call
@@ -708,12 +721,20 @@ export function createParticipants({
         if(cards.get(role.id)===card)draw(card)
         return
       }
+      case 'fromNative':
       case 'rejoin':
       case 'roleNew':
       case 'roleRestore':
       case 'roleResume':
       case 'roleCarry':
       case 'attach':
+        let code
+        if(action==='fromNative'){
+          code=window.prompt('네이티브 작업 창에서 이 역할을 웹으로 인계한 뒤 표시된 일회용 코드를 입력하세요. 5분 뒤 만료됩니다.')?.trim().toLowerCase()
+          if(!code)return
+          if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(code))return toast('인계 코드 형식이 맞지 않습니다.')
+          if(current?.id!==target.runId||card.model.turn?.call!==target.call)return
+        }
         if(action==='rejoin'){
           const retained=saved(turn.call)
           if(!retained)return
@@ -739,7 +760,7 @@ export function createParticipants({
           linked.set(turn.call, slot)
         }
         slot.placed = slot.submitted = false
-        return start(slot,action==='rejoin'?saved(turn.call)?.lease:undefined,action==='roleNew'?{mode:'new',consent:true}:
+        return start(slot,action==='rejoin'?saved(turn.call)?.lease:code,action==='roleNew'?{mode:'new',consent:true}:
           carry?{mode:'carry',ref:carry,consent:true}:
           history?{mode:'resume',ref:history.ref,consent:true}:
           action==='roleResume'?{mode:'resume',ref:slot.roleConversation,consent:true}:undefined,history?.ticket)
@@ -779,13 +800,13 @@ export function createParticipants({
   })
   return {
     sync,
-    focusRole(id){
+    focusRole(id, observer=false){
       selected=cards.has(id)?id:''
-      if(expanded)expanded=selected
+      if(expanded && !observer)expanded=selected
       layout()
       const card=cards.get(selected)
       if(card && !root.hidden)card.node.scrollIntoView({block:'nearest',inline:'nearest'})
-      for(const s of linked.values()) scheduleFit(s)
+      if(!observer)for(const s of linked.values()) scheduleFit(s)
     },
     refresh,
     dispose() {

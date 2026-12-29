@@ -1,0 +1,20 @@
+[package]
+name = "dd-effects"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[[bin]]
+name = "daydream-effects"
+path = "src/main.rs"
+
+[dependencies]
+dd-owner = { path = "../owner" }
+
+[target.'cfg(windows)'.dependencies]
+dd-storage = { path = "../storage" }
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem", "Win32_System_IO",
+] }

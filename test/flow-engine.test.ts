@@ -255,7 +255,7 @@ test('Split authors supply only explicitly wired patches with per-attempt eviden
     req.readOnly.includes('other.mjs'))!
   assert.match(testRequest().instruction, /Read-only reference patch from fix /)
   assert.doesNotMatch(testRequest().instruction, /value = 5/)
-  const rerun = { parentId:first.id, from:[second] }
+  const rerun = { parentId:first.id, from:[second], intent:'compare', stateVersion:first.stateVersion }
   assert.ok((await api('/flows/plan',{graph:split,rerun})).reuse.includes('spec'))
   split.edges.unshift({from:second+'.patch',to:'spec.reference'})
   const plan = await api('/flows/plan', {graph:split,rerun})
@@ -479,12 +479,21 @@ test('P4-2 restores upstream bytes into fresh workspaces, invalidates only depen
   const g = graph()
   const parent = await awaitRun(await submit(g))
   assert.equal(parent.state, 'waiting_approval', parent.reason)
-  const rerun = { parentId: parent.id, from: ['review'] }
+  const source = { parentId: parent.id, from: ['review'] }
+  const rerun = { ...source, intent: 'compare', stateVersion: parent.stateVersion }
+  for (const incomplete of [{ ...source, stateVersion: parent.stateVersion }, { ...source, intent: 'compare' }]) {
+    assert.equal((await api('/flows/plan', { graph: g, rerun: incomplete }, 409)).error, 'RERUN_INTENT_REQUIRED')
+  }
+  const stale = { ...rerun, stateVersion: parent.stateVersion - 1 }
+  assert.equal((await api('/flows/plan', { graph: g, rerun: stale }, 409)).error, 'STALE_RUN')
   conf(g, 'review').model = 'new-local'
   const preview = await api('/flows/plan', { graph: g, rerun })
   assert.deepEqual(preview.reuse.sort(), ['fix', 'plan', 'spec'])
   assert.equal(preview.plannedCalls, 1)
   const next = await awaitRun(await submit(g, { rerun }))
+  assert.equal(store.get(parent.id).state, 'waiting_approval')
+  assert.equal(store.get(parent.id).stateVersion, parent.stateVersion)
+  assert.deepEqual(store.get(parent.id).review, parent.review)
   assert.equal(next.parentId, parent.id)
   assert.equal(next.state, 'waiting_approval', next.reason)
   assert.equal(next.team?.calls, 1)
@@ -493,11 +502,12 @@ test('P4-2 restores upstream bytes into fresh workspaces, invalidates only depen
   assert.equal(await readFile(join(next.team!.roles.fix.workspace!, 'sum.mjs'), 'utf8'), corrected)
   assert.equal(permissions.length, 1)
   assert.notEqual(next.review!.reviewHash, parent.review!.reviewHash)
-  const same = await awaitRun(await submit(g, { rerun: { parentId: next.id, from: ['approval'] } }))
+  const compareNext = { parentId: next.id, intent: 'compare', stateVersion: next.stateVersion }
+  const same = await awaitRun(await submit(g, { rerun: { ...compareNext, from: ['approval'] } }))
   assert.equal(same.state, 'waiting_approval', same.reason)
   assert.equal(same.team!.calls, 0)
   assert.notEqual(same.review!.reviewHash, next.review!.reviewHash)
-  const other = { parentId: next.id, from: ['fix'] }
+  const other = { ...compareNext, from: ['fix'] }
   assert.deepEqual((await api('/flows/plan', { graph: g, rerun: other })).reuse.sort(), ['plan', 'spec'])
   g.edges.push({ from: 'fix.patch', to: 'spec.reference' })
   assert.deepEqual((await api('/flows/plan', { graph: g, rerun: other })).reuse, ['plan'])
@@ -627,7 +637,7 @@ test('P4-2 file-specific assertions and imports invalidate reused writers and up
   const g=proofGraph(graph(),0)
   const parent=await awaitRun(await submit(g))
   assert.equal(parent.state,'waiting_approval',parent.reason)
-  const rerun={parentId:parent.id,from:['review']}
+  const rerun={parentId:parent.id,from:['review'],intent:'compare',stateVersion:parent.stateVersion}
   for(const extra of [{proofRows:'sum.test.mjs | other | assert.equal(sum(2,3),5) | 5'},{testModule:'sum.mjs'}]){
     const changed=structuredClone(g)
     Object.assign(conf(changed,'check'),extra)
@@ -647,7 +657,7 @@ test('P4-2 file-specific assertions and imports invalidate reused writers and up
   assert.deepEqual(hostPlan.expected,[{assertion:'assert.equal(sum(2,3),5)',value:'5'}])
 })
 test('P4-3 and V27 a real assertion fails on base, one code repair passes all four checks', async (t) => {
-  const { graph, submit, awaitRun, calls, disk, permissions } = await fixture(t, { wrong: 1 })
+  const { graph, submit, awaitRun, calls, disk, permissions, api, store } = await fixture(t, { wrong: 1 })
   const r = await awaitRun(await submit(proofGraph(graph())))
   assert.equal(r.state, 'waiting_approval', r.reason)
   assert.equal(r.team!.rounds?.[0].reason, 'GREEN_NOT_PROVEN')
@@ -658,9 +668,21 @@ test('P4-3 and V27 a real assertion fails on base, one code repair passes all fo
   assert.equal(permissions.length, 2)
   assert.equal(calls.filter((r) => !r.task && r.readOnly?.includes('sum.mjs')).length, 1)
   assert.equal(calls.filter((r) => r.instruction.includes('Previous proposal and host failure')).length, 1)
-  const replay = await awaitRun(
-    await submit(proofGraph(graph()), { rerun: { parentId: r.id, from: ['review'] } }),
-  )
+  const rerun = { parentId: r.id, from: ['review'], intent: 'replace', stateVersion: r.stateVersion }
+  const g = proofGraph(graph())
+  const previousApproval = approval(r)
+  await api('/flows/plan', { graph: g, rerun })
+  assert.equal(store.get(r.id).state, 'waiting_approval')
+  const replay = await awaitRun(await submit(g, { rerun }))
+  const closed = store.get(r.id)
+  assert.equal(closed.state, 'superseded')
+  assert.equal(closed.supersededBy, replay.id)
+  assert.equal(closed.review, undefined)
+  assert.equal(replay.parentId, r.id)
+  if(process.env.DAYDREAM_M6==='1'&&process.env.DAYDREAM_M7!=='1')
+    assert.equal((await api(pathOf(r)+'/apply',previousApproval,403)).error,'M6_ORIGINAL_DISABLED')
+  else await api(pathOf(r) + '/apply', previousApproval, 409)
+  assert.equal((await api('/flows/plan', { graph: g, rerun }, 409)).error, 'STALE_RUN')
   assert.equal(replay.team?.calls, 1)
   assert.equal(replay.state, 'waiting_approval', replay.reason)
   assert.equal(replay.team!.roles.fix.sourceAttempt, r.team!.roles.fix.attemptId)

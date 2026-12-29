@@ -1,3 +1,4 @@
+import {nodeRuntime,executionPin,m6} from './rust-host.ts'
 import { Problem, type Run, type AgentRole } from '../shared/contracts.ts'
 import { hashBody } from '../shared/local.ts'
 import type { Store } from './store.ts'
@@ -32,7 +33,7 @@ export function teamGrant(s:Store,r:Run){
   const roles=Object.values(r.team!.roles).filter(x=>x.hooks?.length&&
     !(x.id==='synthesis'&&i.recipe==='local-to-review')).map(x=>[x.id,binding(x)]).sort(([a],[b])=>a.localeCompare(b))
   const key=hashBody([i.dir,projectFor(i.dir,s)??null,i.recipe,i.scope,i.graph,i.automation,roles,
-    process.platform,process.execPath,process.version])
+    process.platform,nodeRuntime(),process.version,...(m6?[executionPin()]:[])])
   const grant=record(s,key)
   return {key,...grant,trusted:!i.automation&&grant.trusted}
 }

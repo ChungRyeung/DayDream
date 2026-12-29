@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import { m6 } from './rust-host.ts'
+import { managedDuplex, type DuplexServer } from './rust-duplex.ts'
 import { lstat, mkdtemp, readdir, realpath, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
@@ -83,12 +85,15 @@ async function protocol(read: Read, cwd: string, disable?: string[]): Promise<Us
   return { ...status('connected'), ...(limits.length ? { limits } : {}), ...(lifetime != null ? { lifetime } : {}) }
 }
 
-async function stdio(executable: string, cwd: string, signal: AbortSignal, disable: string[]) {
+async function stdio(executable: string, cwd: string, signal: AbortSignal, disable: string[], fingerprint?:string) {
   signal.throwIfAborted()
-  const child = spawn(executable, [
+  const args = [
     ...liveArgs(featureArgs), '-c', 'chatgpt_base_url=' + JSON.stringify(endpoint),
     ...disable.flatMap(name => ['-c', 'mcp_servers.' + name + '.enabled=false']),
-  ], { env: restrictedEnv(process.env), cwd, windowsHide: true, shell: false, stdio: 'pipe' })
+  ]
+  const env = restrictedEnv(process.env)
+  const managed = m6 ? await managedDuplex(executable,args,{env,cwd,signal,timeoutMs:15_000,fingerprint}) : undefined
+  const child: DuplexServer = managed ?? spawn(executable, args, { env, cwd, windowsHide: true, shell: false, stdio: 'pipe' })
   let pending: ReturnType<typeof Promise.withResolvers<unknown>> | undefined
   let seq = 0, bytes = 0, closed = false, accountRead = false
   let requested: Parameters<Read>[0] | undefined
@@ -144,9 +149,12 @@ async function stdio(executable: string, cwd: string, signal: AbortSignal, disab
     signal.removeEventListener('abort', fail)
     lines.close()
     child.stdin.end()
-    const timer = setTimeout(() => { child.kill(); done.resolve() }, 1000)
-    await done.promise
-    clearTimeout(timer)
+    if (managed) await managed.shutdown()
+    else {
+      const timer = setTimeout(() => { child.kill(); done.resolve() }, 1000)
+      await done.promise
+      clearTimeout(timer)
+    }
   }
 }
 
@@ -164,9 +172,9 @@ export async function codexAccountUsage(): Promise<Usage> {
         !(await lstat(cwd)).isDirectory() || (await realpath(cwd)).toLowerCase() !== cwd.toLowerCase() ||
         (await readdir(cwd)).length) return status('unavailable')
     const disable: string[] = []
-    const first = await stdio(exe, cwd, signal, disable)
+    const first = await stdio(exe, cwd, signal, disable, profile.fingerprint)
     if (!disable.length || (await readdir(cwd)).length) return first
-    return await stdio(exe, cwd, signal, disable)
+    return await stdio(exe, cwd, signal, disable, profile.fingerprint)
   } catch {
     return status('offline')
   } finally {

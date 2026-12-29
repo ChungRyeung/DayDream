@@ -211,7 +211,7 @@ export async function localLoop(
       if(digest!==suiteHash(candidate,tests))throw new Problem(409,'CHECK_INPUT_CHANGED')
       ops.phase('local_check_running')
       const work=()=>checkSlot(join(attemptDir,prefix,'slot'),candidate,tests,request.signal,
-        undefined,mode,store,digest)
+        undefined,mode,store,digest,{run:run.id,role:role?.id??'single'})
       const cases=await (ops.checkWork?ops.checkWork(work):work())
       if(!cases?.length||!validCases(cases))throw new Problem(409,'INCOMPLETE_REPORT')
       await ops.checkHook('afterCheck')

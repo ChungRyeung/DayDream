@@ -1,4 +1,6 @@
+import {nodeRuntime,executionPin} from './rust-host.ts'
 import { randomBytes } from 'node:crypto'
+import {resources as resourcePolicy} from './resource-policy.ts'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, writeFile, rename, lstat, unlink } from 'node:fs/promises'
 import { basename, join, dirname } from 'node:path'
@@ -152,7 +154,7 @@ function externalPlan(kind: External, tests: string[], report = '<fresh-report>'
       '--no-watch',
       '--no-cache',
     ]
-    return { exe: process.execPath, args, format: 'vitest' as const, config, content, identities }
+    return { exe: nodeRuntime(), args, format: 'vitest' as const, config, content, identities }
   } catch {
     return
   }
@@ -180,7 +182,7 @@ export function checkCommand(tests: string[]) {
   if (kind !== 'pytest' && kind !== 'vitest') {
     const isolated=offlineNodePlan()
     return isolated ? ['격리 Node 검사 · 외부 네트워크 및 호스트 마운트 차단',isolated.exe,isolated.image,
-      ...isolated.flags,'/usr/local/bin/node',...isolated.args,...tests] : [process.execPath, ...checkArgs(tests)]
+      ...isolated.flags,'/usr/local/bin/node',...isolated.args,...tests] : [nodeRuntime(), ...checkArgs(tests)]
   }
   const sandbox=offlinePlan(kind)
   if(sandbox)return ['격리 검사 · 별도 포트·DB·빌드·캐시 · 호스트 연결 없음',sandbox.exe,sandbox.image,
@@ -197,7 +199,7 @@ export function checkCommand(tests: string[]) {
   ]
 }
 export function checkPolicy(tests: string[]) {
-  const exe = statSync(process.execPath, { bigint: true })
+  const exe = statSync(nodeRuntime(), { bigint: true })
   const kind = tests.length && testRunner(tests[0])
   // The application-wide review policy uses [] and also protects post-apply
   // verification. A changed runtime invalidates pending external approvals.
@@ -216,10 +218,10 @@ export function checkPolicy(tests: string[]) {
     ...((!tests.length||kind==='node')&&process.env.DAYDREAM_OFFLINE_NODE_IMAGE!==undefined?
       {isolatedNode:offlineNodePlan()}:{}),
     installer: installPolicy,
-    runtime: [process.version, process.execPath, process.platform, process.arch],
+    runtime: [process.version, nodeRuntime(), process.platform, process.arch],
     file: [exe.dev, exe.ino, exe.size, exe.mtimeNs, exe.ctimeNs].map(String),
     reporter: sha(readFileSync(reporter)),
-    helper: sha(readFileSync(helper)),
+    helper: executionPin()??sha(readFileSync(helper)),
     limits,
     command: external ? { version: 'daydream-external/2', external, tests } : checkArgs(tests),
     env: checkerEnv('<slot>'),
@@ -371,7 +373,36 @@ function readNode(
   }
 }
 
+// Candidate IDs can identify an aggregate, not a selectable workflow node.
+// Prefer the graph's Check node, then its concrete author on a fixed team.
+export function checkCaller(run:Run,candidate=run.team?.selected){
+  const check=run.input.graph?.nodes.find(n=>n.kind==='Check')?.id
+  const actor=candidate&&run.team?.roles[candidate]?.id
+  const author=run.team?.candidates.find(c=>c.id===candidate)?.authors?.[0]?.id
+  return {run:run.id,role:check??actor??author??'single'}
+}
 export async function checkSlot(
+  cwd:string,files:TextFile[],tests:string[],signal:AbortSignal,
+  proof?:AssertionProof|AssertionProof[],mode?:'bot-precheck'|'isolated',
+  host?:Store,approvedSuite?:string,caller?:{run:string;role:string;admissionMs?:number},
+){
+  signal.throwIfAborted()
+  if(!tests.length)return
+  const deadline=caller?.admissionMs?AbortSignal.timeout(caller.admissionMs):undefined
+  const waiting=deadline?AbortSignal.any([signal,deadline]):signal
+  let release:(()=>void)|undefined
+  try{
+    if(host)release=await resourcePolicy(host).acquire({kind:'check',run:caller?.run??'',
+      role:caller?.role??'check',provider:testRunner(tests[0])??'check',local:false},waiting)
+    waiting.throwIfAborted()
+    // The queue deadline ends here. Execution uses the approved runner limits.
+    return await executeCheck(cwd,files,tests,signal,proof,mode,host,approvedSuite)
+  }catch(error){
+    if(deadline?.aborted&&error===deadline.reason)throw Error('RESOURCE_QUEUE_TIMEOUT')
+    throw error
+  }finally{release?.()}
+}
+async function executeCheck(
   cwd: string,
   files: TextFile[],
   tests: string[],
@@ -496,7 +527,7 @@ export async function checkSlot(
   }
   const sandbox=offlineNodePlan()
   const result = sandbox?await isolatedNode(sandbox,materialized,tests,marker,readFileSync(reporter,'utf8'),
-    signal,verify,mode==='bot-precheck'):await runManaged(process.execPath, checkArgs(tests), {
+    signal,verify,mode==='bot-precheck'):await runManaged(nodeRuntime(), checkArgs(tests), {
     cwd,
     env: checkerEnv(cwd),
     input: marker,
@@ -518,6 +549,7 @@ export function pairedSlot(
   signal: AbortSignal,
   approved?: string[],
   mode?: 'isolated',
+  caller?: {run:string;role:string},
 ) {
   const cwd = join(attemptDir, 'check-candidate')
   const identity = async () => {
@@ -538,7 +570,7 @@ export function pairedSlot(
       await rename(cwd, join(attemptDir, 'check-base'))
       expected = undefined
     }
-    const cases = await checkSlot(cwd, files, tests, signal, undefined, mode, host, approved?.[index])
+    const cases = await checkSlot(cwd, files, tests, signal, undefined, mode, host, approved?.[index],caller)
     if (!index && cases) {
       const staged = installationMode(files)?[]:selectedInstall(files)?.files ?? []
       const refs=await registeredReferences(policyForSlot(host,cwd))

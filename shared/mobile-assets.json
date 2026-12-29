@@ -1,0 +1,16 @@
+{
+  "version": "1.1.0-mobile-9",
+  "assets": [
+    "index.html",
+    "boot.js",
+    "app.js",
+    "view.js",
+    "language.js",
+    "state.js",
+    "style.css",
+    "sw.js",
+    "manifest.webmanifest",
+    "icon-192.png",
+    "icon-512.png"
+  ]
+}
