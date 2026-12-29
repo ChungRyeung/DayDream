@@ -1,7 +1,7 @@
 //! PC observation view. Scene and hit tests share the same fitted node rectangles.
 #![forbid(unsafe_code)]
 use super::{Area, Focus, Grid, Painter, Preview};
-use crate::live::{Live, short};
+use crate::live::{Live, Tool, Wiring, short};
 use dd_observer::State;
 use windows::core::Result;
 
@@ -47,15 +47,23 @@ fn port(s: &str, english: bool) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+fn blend(a: u32, b: u32, t: u32) -> u32 {
+    [0, 8, 16]
+        .into_iter()
+        .map(|shift| {
+            (((((a >> shift) & 255) * (100 - t)) + ((b >> shift) & 255) * t) / 100) << shift
+        })
+        .sum()
+}
 fn status(s: &str) -> u32 {
     match s {
         "ready" => 0xa5e4cf,
         "skipped" => 0x85878d,
-        "running" | "executing" | "active" | "working" => 0x57d9ca,
-        "failed" | "rejected" | "blocked" | "error" => 0xff928b,
-        "completed" | "approved" | "succeeded" | "done" => 0x93d49a,
-        v if v.starts_with("waiting") => 0xffc378,
-        _ => 0xa5b6ce,
+        "running" | "executing" | "active" | "working" => 0x98bdf5,
+        "failed" | "rejected" | "blocked" | "error" => 0xff8f87,
+        "completed" | "approved" | "succeeded" | "done" => 0x80dcbc,
+        "question" | "held" | "waiting_approval" | "waiting_selection" => 0xefbf78,
+        _ => 0xa0a4ab,
     }
 }
 pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
@@ -63,7 +71,7 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
         (0, 0, 0xffffff, 0xffffff, 0xffffff, 0xffff00, 0)
     } else {
         (
-            0x17181a, 0x1e1f22, 0xecedef, 0xbcbfc5, 0x393b40, 0xa5e4cf, 0x101316,
+            0x17181a, 0x1e1f22, 0xecedef, 0xbcbfc5, 0x34363b, 0xa5e4cf, 0x101317,
         )
     };
     let tr = |a: &'static str, b: &'static str| m.tr(a, b);
@@ -82,30 +90,54 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
     }
     let graph = l.mirror.graph();
     let mid = m.boundary();
-    p.rect(0., 0., m.width, 56., surface);
-    p.rounded(15., 11., 31., 31., 8., 0x26282b);
-    p.rounded(22., 17., 18., 19., 9., ink);
-    p.rect(22., 17., 9., 19., ink);
-    text(Area::new(23., 14., 19., 24.), "✦", 14., true, bg);
-    text(Area::new(55., 0., 90., 53.), "DayDream", 15., true, ink);
+    p.rect(0., 0., mid - 4., 52., bg);
+    p.rect(mid + 4., 0., (m.width - mid - 4.).max(0.), 52., surface);
+    p.rect(0., 52., m.width, 1., edge);
+    p.rounded(10., 10., 31., 31., 8., 0x26282b);
+    p.rounded(17., 16., 18., 19., 9., ink);
+    p.rect(17., 16., 9., 19., ink);
+    text(Area::new(18., 13., 19., 24.), "✦", 14., true, bg);
     text(
-        Area::new(169., 0., m.width - 530., 56.),
-        &format!(
-            "{}{}{}",
-            if graph.saved {
-                tr("저장본 · 읽기 전용", "Saved · Read only")
-            } else if l.control {
-                tr("작업실", "Workbench")
-            } else {
-                tr("참여 CLI · 읽기 전용", "PC · Read only")
-            },
-            if graph.title.is_empty() { "" } else { "  /  " },
-            graph.title
-        ),
-        13.,
+        Area::new(51., 0., (mid - 59.).min(86.), 52.),
+        "DayDream",
+        15.,
         true,
-        accent,
+        ink,
     );
+    let first_button = m.live_buttons()[0].1.x;
+    let title = if graph.saved {
+        tr("저장본 · 읽기 전용", "Saved · Read only")
+    } else if l.control {
+        tr("라이브 스튜디오", "Live studio")
+    } else {
+        tr("참여 CLI · 읽기 전용", "PC · Read only")
+    };
+    let title_area = Area::new(146., 0., mid.min(first_button) - 154., 52.);
+    let right = first_button - mid - 24.;
+    if right > 90. && !graph.title.is_empty() {
+        text(title_area, title, 13., true, accent);
+        let pick = Area::new(mid + 12., 9., right, 34.);
+        card(pick, edge, bg);
+        text(
+            Area::new(pick.x + 10., pick.y, pick.w - 18., pick.h),
+            &graph.title,
+            12.,
+            true,
+            ink,
+        );
+    } else {
+        text(
+            title_area,
+            if graph.title.is_empty() {
+                title
+            } else {
+                &graph.title
+            },
+            13.,
+            true,
+            accent,
+        );
+    }
     let labels = [
         (tr("정렬 보기", "Grid"), l.compact),
         (
@@ -229,20 +261,22 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
     let panes = m.live_panes();
     let highlight = |i| if i == m.selected { accent } else { edge };
     let linked = l.slot_for(m.selected);
+    p.rect(0., 53., mid - 4., 39., surface);
+    p.rect(0., 91., mid - 4., 1., edge);
     text(
-        Area::new(16., 58., g.w, 37.),
+        Area::new(13., 54., g.w - 19., 37.),
         &format!(
-            "{}   {}  ·  #{}",
-            tr("워크플로우", "Workflow"),
-            graph.nodes.len(),
-            short(&graph.run)
+            "▣  {}   ·   {}   /   {}",
+            tr("실행 당시 배선", "Run wiring"),
+            tr("읽기 전용", "Read only"),
+            node.name
         ),
-        15.,
+        12.,
         true,
-        if m.focus == Focus::Canvas {
-            accent
+        if m.focus == Focus::Canvas && !m.contrast {
+            0x98bdf5
         } else {
-            ink
+            muted
         },
     );
     let rb = m.roster_button();
@@ -260,57 +294,77 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
         true,
         accent,
     );
-    let heading = if graph.saved {
-        tr("저장된 구성", "Saved graph").to_owned()
+    let label = if graph.saved {
+        tr("저장된 구성", "Saved graph")
+    } else if l.roster {
+        tr("스웜", "Swarm")
     } else {
-        format!(
-            "{}   {}   /   {}   ·   {}",
-            tr("참여 CLI", "Sessions"),
-            l.mirror.slots().count(),
-            node.name,
-            linked.map_or_else(
-                || tr("대기", "Standby").to_owned(),
-                |s| format!("{}  {}", tr("패널", "Pane"), s + 1)
-            )
-        )
+        tr("참여 CLI", "Sessions")
     };
-    text(
-        Area::new(mid + 11., 58., m.width - mid - 147., 37.),
-        &heading,
-        15.,
-        true,
+    let width: f32 = if graph.saved { 103. } else { 92. };
+    let tab = Area::new(mid + 12., 61., width.min((rb.x - mid - 18.).max(0.)), 27.);
+    card(
+        tab,
         if m.focus == Focus::Terminals {
             accent
         } else {
-            ink
+            edge
         },
+        surface,
     );
-    p.rect(mid - 1., 65., 2., m.height - 123., edge);
-    p.rounded(mid - 2., m.height * 0.5 - 19., 4., 38., 2., muted);
+    text(
+        Area::new(tab.x + 8., tab.y, tab.w - 12., tab.h),
+        &format!("▣  {label}"),
+        12.,
+        true,
+        accent,
+    );
+    let x = tab.x + tab.w + 11.;
+    let selected = if let Some(s) = linked {
+        format!("CLI {} · {}", s + 1, node.name)
+    } else {
+        format!("{} · {}", node.name, state_label(&node.state, m.english))
+    };
+    let details = if graph.saved {
+        short(&graph.run)
+    } else {
+        format!("{}   /   {selected}", l.mirror.slots().count())
+    };
+    text(
+        Area::new(x, 56., rb.x - x - 6., 37.),
+        &details,
+        12.,
+        true,
+        muted,
+    );
+    p.rect(mid - 4., 53., 8., m.height - 100., edge);
+    p.rounded(mid - 1.5, m.height * 0.5 - 19., 3., 38., 2., muted);
     let swarm = m.swarm();
     if !swarm.is_empty() {
-        card(Area::new(g.x, 97., g.w, 92.), edge, surface);
+        let r = Area::new(g.x + 46., 94., g.w - 53., g.y - 99.);
+        card(r, edge, if m.contrast { bg } else { 0x202124 });
         text(
-            Area::new(22., 105., 42., 28.),
+            Area::new(10., r.y + r.h * 0.5 - 20., 35., 22.),
             tr("스웜", "Team"),
-            12.,
+            11.,
             true,
-            ink,
+            muted,
         );
-        let total = l.tree.agents;
         let visible = swarm
             .iter()
-            .map(|(i, _)| i)
+            .map(|(i, _)| *i)
             .collect::<std::collections::BTreeSet<_>>()
             .len();
+        let clipped = l.tree.agents.saturating_sub(visible);
+        let count = if clipped > 0 {
+            format!("+{clipped}")
+        } else {
+            l.tree.agents.to_string()
+        };
         text(
-            Area::new(25., 136., 40., 30.),
-            &if visible < total {
-                format!("+{}", total - visible)
-            } else {
-                total.to_string()
-            },
-            13.,
+            Area::new(15., r.y + r.h * 0.5, 31., 22.),
+            &count,
+            12.,
             true,
             accent,
         );
@@ -320,323 +374,542 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                     .iter()
                     .find(|(j, b)| b.y < 140. && Some(*j) == l.tree.parent[i])
             {
-                let c = if i == m.selected { accent } else { muted };
-                p.line(b.x + 16., 135., b.x + 16., 143., 1., c);
-                p.line(b.x + 16., 143., a.x + 16., 143., 1., c);
-                p.line(a.x + 16., 143., a.x + 16., 151., 1., c);
+                let c = if i == m.selected { accent } else { 0x85878d };
+                let y = (b.y + b.h + a.y) * 0.5;
+                p.line(b.x + 17., b.y + b.h, b.x + 17., y, 1.3, c);
+                p.line(b.x + 17., y, a.x + 17., y, 1.3, c);
+                p.line(a.x + 17., y, a.x + 17., a.y, 1.3, c);
             }
         }
         for (i, a) in swarm {
             let n = &graph.nodes[i];
             let (badge, hue) = match n.provider.as_str() {
-                "codex" => ("Co", 0xe2e3e5),
-                "claude" => ("Cl", 0xe19b78),
-                "gemini" => ("Ge", 0x98bdf5),
-                "ollama" => ("Ol", 0x9fdcef),
-                "lmstudio" => ("LM", 0xd3acf6),
-                "agy" => ("Ag", 0xa5c3fa),
-                _ => ("AI", 0xbfc7db),
+                "codex" => ("Co", 0xe5e9ec),
+                "claude" => ("Cl", 0xbd6d4d),
+                "gemini" => ("Ge", 0x9eb4fe),
+                "ollama" => ("Ol", 0xb5d7ed),
+                "lmstudio" => ("LM", 0xd2baff),
+                "agy" => ("Ag", 0xa3cbff),
+                "openai-api" => ("OA", 0x91dbbf),
+                "anthropic-api" => ("An", 0xf0bc9e),
+                "gemini-api" => ("GA", 0xbbbcff),
+                "xai-api" => ("xA", 0xc7c9d0),
+                _ => ("AI", 0xd5d5d9),
             };
-            let border = if i == m.selected {
-                accent
-            } else {
-                status(&n.state)
-            };
+            let tint = if m.contrast { accent } else { status(&n.state) };
             if i == m.selected {
-                card(a.inset(-3.), ink, edge)
+                card(a.inset(-3.), ink, bg)
             }
-            card(a, border, if m.contrast { bg } else { hue });
+            card(a, tint, bg);
+            let inset = a.inset(3.6);
+            crate::shell::palette::raw(|| {
+                p.rounded(
+                    inset.x,
+                    inset.y,
+                    inset.w,
+                    inset.h,
+                    6.,
+                    if m.contrast { bg } else { hue },
+                );
+                text(
+                    Area::new(inset.x + 4., inset.y, inset.w - 4., inset.h),
+                    badge,
+                    12.5,
+                    true,
+                    if m.contrast || badge == "Cl" {
+                        0xffffff
+                    } else {
+                        0x1a222c
+                    },
+                );
+            });
+            let chip = Area::new(a.x + 23., a.y + 22., 16., 16.);
+            card(chip, edge, bg);
+            let mark = match n.state.as_str() {
+                "succeeded" | "done" | "completed" | "approved" => "✓",
+                "question" | "waiting_approval" | "waiting_selection" => "?",
+                "failed" | "blocked" | "rejected" | "error" => "!",
+                "running" | "executing" | "active" => "▶",
+                "skipped" => "–",
+                _ => "•",
+            };
             text(
-                Area::new(a.x + 7., a.y, 25., a.h),
-                badge,
-                13.,
+                Area::new(chip.x + 4., chip.y, 11., chip.h),
+                mark,
+                10.5,
                 true,
-                if m.contrast { ink } else { 0x13161a },
+                tint,
             );
-            p.rounded(a.x + 21., a.y + 20., 13., 13., 7., surface);
-            p.rounded(a.x + 24., a.y + 23., 7., 7., 4., status(&n.state));
+            if let Some(slot) = l.slot_for(i) {
+                let r = Area::new(a.x - 5., a.y - 6., 18., 15.);
+                card(r, edge, bg);
+                text(
+                    Area::new(r.x + 5., r.y, 12., r.h),
+                    &(slot + 1).to_string(),
+                    10.,
+                    true,
+                    accent,
+                );
+            }
         }
     }
-    card(g, edge, bg);
-    for x in 0..(g.w / 16.) as usize {
-        for y in 0..(g.h / 16.) as usize {
-            p.rect(
-                g.x + 9. + 16. * x as f32,
-                g.y + 9. + 16. * y as f32,
-                1.5,
-                1.5,
-                edge,
-            )
-        }
-    }
+    // Keep the live canvas in the editor's coordinate system. The same
+    // geometry is used by live_hit, keyboard reveal, dragging and the minimap.
+    p.rect(g.x, g.y, g.w, g.h, bg);
     let areas = l.nodes(g.inset(10.));
-    p.clipped(g.inset(1.), || {
-        let connect = |a: usize, b: usize, parent: bool, label: &str| {
-            let x = areas[a];
-            let y = areas[b];
-            if (x.x + x.w).max(y.x + y.w) < g.x
-                || x.x.min(y.x) > g.x + g.w
-                || (x.y + x.h).max(y.y + y.h) < g.y
-                || x.y.min(y.y) > g.y + g.h
+    let wire_tint = |name: &str| {
+        if m.contrast {
+            ink
+        } else {
+            match name {
+                "workspace" | "settings" | "answer" => 0x98bdf5,
+                "yes" | "no" | "when" | "retry" | "policy" => 0xc6a6fe,
+                "approval" => 0xefbf78,
+                _ => accent,
+            }
+        }
+    };
+    let role_tint = |i: usize| {
+        let n = &graph.nodes[i];
+        if m.contrast {
+            return ("·", ink);
+        }
+        match n.name.as_str() {
+            "계획" | "Plan" => ("≡", 0x98bdf5),
+            "요청" | "Input" => ("▤", 0x98bdf5),
+            "테스트" | "Test" => ("⊙", 0xc6a6fe),
+            "리뷰" | "Review" => ("◇", 0xf1a6be),
+            "작업 폴더" | "Workspace" => ("▱", 0xefbf78),
+            "사람 승인" | "Approval" => ("◇", 0xefbf78),
+            "적용" | "Apply" => ("↑", accent),
+            "검사" | "Check" => ("✓", accent),
+            "질문" | "사용자 질문" | "Question" => ("?", 0xefbf78),
+            "조건 분기" | "Condition" => ("⑂", 0xc6a6fe),
+            _ if !n.provider.is_empty() => ("‹›", accent),
+            _ => ("·", accent),
+        }
+    };
+    p.clipped(g, || {
+        for x in 0..(g.w / 16.).ceil() as usize {
+            for y in 0..(g.h / 16.).ceil() as usize {
+                p.rect(
+                    g.x + 8. + l.pan.0 % 16. + 16. * x as f32,
+                    g.y + 8. + l.pan.1 % 16. + 16. * y as f32,
+                    1.6,
+                    1.6,
+                    edge,
+                );
+            }
+        }
+        let connect = |a: usize, output: usize, b: usize, input: usize, parent: bool| {
+            let left = areas[a];
+            let right = areas[b];
+            if (left.x + left.w).max(right.x + right.w) < g.x
+                || left.x.min(right.x) > g.x + g.w
+                || (left.y + left.h).max(right.y + right.h) < g.y
+                || left.y.min(right.y) > g.y + g.h
             {
                 return;
             }
-            let (sx, sy) = (x.x + x.w / 2., x.y + x.h / 2.);
-            let (tx, ty) = (y.x + y.w / 2., y.y + y.h / 2.);
-            let active = a == m.selected || b == m.selected;
-            let c = if !m.contrast
-                && (label.starts_with("workspace") || label.starts_with("settings"))
-            {
-                0x98bdf5
-            } else if !m.contrast
-                && (label.contains("when") || label.starts_with("yes") || label.starts_with("no"))
-            {
-                0xc6a6fe
-            } else if active {
-                accent
-            } else if parent && !m.contrast {
-                0xc6a6fe
+            let label = if parent {
+                "when"
             } else {
-                edge
+                &l.wiring.rows[a][1][output]
             };
-            let sign = if tx >= sx { 1. } else { -1. };
-            let vertical = (ty - sy).abs() >= 0.52 * (x.h + y.h)
-                && (graph.nodes[a].x < graph.nodes[b].x && ty > sy || (tx - sx).abs() < x.w);
-            let dir = (ty - sy).signum();
-            let start = if vertical {
-                (sx, sy + x.h * 0.5 * dir)
-            } else {
-                (sx + x.w * 0.5 * sign, sy)
-            };
-            let end = if vertical {
-                (tx, ty - y.h * 0.5 * dir)
-            } else {
-                (tx - y.w * 0.5 * sign, ty)
-            };
-            let c = if c == edge && !m.contrast {
-                0x718d86
-            } else {
+            let start = Wiring::anchor(left, 1, output);
+            let end = Wiring::anchor(right, 0, input);
+            let primary = a == m.selected || b == m.selected;
+            let c = wire_tint(label);
+            let color = if primary || m.contrast {
                 c
-            };
-            let thick = if active { 2.1 } else { 1.3 };
-            if vertical {
-                let mut prev = start;
-                for j in 1..=32 {
-                    let t = j as f32 / 32.;
-                    let next = (
-                        sx + (tx - sx) * t * t * (3. - 2. * t),
-                        start.1 + (end.1 - start.1) * t,
-                    );
-                    if !parent || j % 3 != 0 {
-                        p.line(prev.0, prev.1, next.0, next.1, thick, c)
-                    }
-                    prev = next;
-                }
             } else {
-                crate::shell::wire(
-                    p,
-                    start,
-                    end,
-                    c,
-                    parent || label.starts_with("workspace") || label.starts_with("settings"),
-                    thick,
-                )
-            }
-            for (cx, cy) in [start, end] {
-                p.rounded(cx - 4., cy - 4., 8., 8., 4., c)
-            }
+                blend(c, bg, 32)
+            };
+            crate::shell::wire(
+                p,
+                start,
+                end,
+                color,
+                parent || matches!(label, "workspace" | "settings" | "answer"),
+                if primary { 2.2 } else { 1.45 },
+            );
         };
-        for e in &graph.edges {
-            connect(e.from, e.to, false, &e.label)
+        for &(a, output, b, input) in &l.wiring.links {
+            connect(a, output, b, input, false)
         }
-        for &(parent, child) in &l.tree.indirect {
-            connect(parent, child, true, "")
+        for &(a, b) in &l.tree.indirect {
+            connect(a, 0, b, 0, true)
         }
         for (i, n) in graph.nodes.iter().enumerate() {
             let a = areas[i];
             if a.x + a.w < g.x || a.x > g.x + g.w || a.y + a.h < g.y || a.y > g.y + g.h {
                 continue;
             }
-            let active = i == m.selected;
-            let c = if m.contrast { ink } else { status(&n.state) };
-            card(
-                a,
-                highlight(i),
-                if active && !m.contrast {
-                    0x24332f
-                } else {
-                    surface
-                },
-            );
-            if a.w >= 109. && a.h >= 60. {
-                let shade = if m.contrast {
-                    bg
-                } else if active {
-                    0x263a35
-                } else {
-                    match n.name.as_str() {
-                        "계획" | "요청" => 0x262b32,
-                        "리뷰" => 0x30272d,
-                        "테스트" => 0x2b2936,
-                        "작업 폴더" | "사람 승인" => 0x302c28,
-                        _ => 0x232d2b,
-                    }
-                };
-                let heading = if a.h >= 86. { 46. } else { a.h * 0.48 };
-                p.rounded(a.x + 1., a.y + 1., a.w - 2., heading, 6., shade);
-                p.rect(a.x + 1., a.y + heading - 7., a.w - 2., 8., shade);
-                p.rounded(a.x + 9., a.y + heading / 2. - 3., 6., 6., 3., c);
-                text(
-                    Area::new(a.x + 20., a.y, a.w - 26., heading),
-                    &n.name,
-                    13.,
-                    true,
-                    ink,
+            let selected = i == m.selected;
+            let (symbol, base) = role_tint(i);
+            let state = state_label(&n.state, m.english);
+            let tint = if m.contrast { ink } else { status(&n.state) };
+            let border = if m.contrast {
+                if selected { accent } else { ink }
+            } else if selected {
+                base
+            } else {
+                blend(0x44464d, base, 21)
+            };
+            if selected {
+                let r = a.inset(-3.);
+                p.rounded(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    10.,
+                    if m.contrast {
+                        accent
+                    } else {
+                        blend(bg, base, 20)
+                    },
                 );
-                let role = if n.provider.is_empty() {
-                    state_label(&n.state, m.english)
+            }
+            card(a, border, surface);
+            let k = a.w / 216.;
+            if a.w < 96. || a.h < 42. {
+                let label = if a.w < 49. {
+                    (i + 1).to_string()
                 } else {
-                    provider(&n.provider)
+                    n.name.clone()
                 };
+                if a.w > 34. {
+                    p.rounded(a.x + 5., a.y + a.h / 2. - 3., 6., 6., 3., tint);
+                }
+                let pad = if a.w > 34. { 15. } else { 3. };
                 text(
-                    Area::new(a.x + 10., a.y + heading, a.w - 16., 24.),
-                    role,
-                    11.6,
+                    Area::new(a.x + pad, a.y, a.w - pad - 3., a.h),
+                    &label,
+                    11.,
                     true,
-                    if n.provider.is_empty() { c } else { muted },
+                    if selected { base } else { ink },
                 );
-                if a.h >= 91. && !n.provider.is_empty() {
-                    let label = format!("{}   {}", state_label(&n.state, m.english), n.model);
-                    text(
-                        Area::new(a.x + 10., a.y + heading + 19., a.w - 16., 21.),
-                        &label,
-                        11.,
-                        false,
-                        c,
-                    )
-                }
-                if a.h > 113. {
-                    for (j, e) in graph.edges.iter().filter(|e| e.to == i).enumerate() {
-                        let y = a.y
-                            + heading
-                            + if n.provider.is_empty() { 23. } else { 42. }
-                            + j as f32 * 19.;
-                        if y + 19. >= a.y + a.h {
-                            break;
-                        }
-                        let label = if e.label.is_empty() {
-                            graph.nodes[e.from].name.clone()
-                        } else {
-                            port(&e.label, m.english)
-                        };
-                        p.rounded(a.x - 3., y + 6., 7., 7., 3.5, accent);
-                        text(
-                            Area::new(a.x + 10., y, a.w - 14., 19.),
-                            &label,
-                            11.2,
-                            false,
-                            muted,
-                        )
-                    }
-                }
                 continue;
             }
-            let title = if a.w < 73. {
-                format!("{}", i + 1)
+            let heading = (k * 70.).min(a.h - 4.);
+            let shade = if m.contrast {
+                bg
             } else {
-                format!("{}  {}", i + 1, n.name)
+                blend(surface, base, if selected { 13 } else { 6 })
             };
-            let h = if a.h >= 42. { a.h / 2. } else { a.h };
-            let offset = if a.w >= 73. { 16. } else { 3. };
-            if a.w >= 73. {
-                p.rounded(a.x + 5., a.y + h / 2. - 3., 6., 6., 3., c);
-            }
+            p.rounded(a.x + 1., a.y + 1., a.w - 2., heading - 1., 6., shade);
+            p.rect(a.x + 1., a.y + heading - 7., a.w - 2., 7., shade);
+            let size = (15. * k).clamp(11., 16.);
+            let name_height = heading * 0.55;
+            let show_state = a.w >= 142. && heading > 36.;
+            let badge = if show_state {
+                if m.english { 64. } else { 51. }
+            } else {
+                0.
+            };
             text(
-                Area::new(a.x + offset, a.y, a.w - offset - 2., h),
-                &title,
-                if a.w < 88. { 11. } else { 13. },
+                Area::new(a.x + 8., a.y, 15., name_height),
+                symbol,
+                size,
                 true,
-                if active { accent } else { ink },
+                base,
             );
-            if a.h >= 42. {
-                let session = l
-                    .slot_for(i)
-                    .map(|s| format!("CLI {} · ", s + 1))
-                    .unwrap_or_default();
+            text(
+                Area::new(a.x + 24., a.y, a.w - 32. - badge, name_height),
+                &n.name,
+                size,
+                true,
+                ink,
+            );
+            if show_state {
+                let r = Area::new(
+                    a.x + a.w - badge - 7.,
+                    a.y + (name_height - 18.) / 2.,
+                    badge,
+                    18.,
+                );
+                p.rounded(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    4.,
+                    if m.contrast {
+                        bg
+                    } else {
+                        blend(shade, tint, 12)
+                    },
+                );
                 text(
-                    Area::new(a.x + 8., a.y + h - 1., a.w - 13., h),
-                    &format!(
-                        "{session}{}{}",
-                        state_label(&n.state, m.english),
-                        if n.provider.is_empty() {
-                            String::new()
+                    Area::new(r.x + 4., r.y, r.w - 6., r.h),
+                    state,
+                    10.4,
+                    true,
+                    tint,
+                );
+            }
+            let detail = if !n.provider.is_empty() {
+                format!("{}  {}", provider(&n.provider), n.model)
+            } else if !show_state {
+                state.to_owned()
+            } else {
+                n.id.clone()
+            };
+            text(
+                Area::new(
+                    a.x + 8.,
+                    a.y + name_height - 2.,
+                    a.w - 13.,
+                    heading - name_height,
+                ),
+                &detail,
+                (k * 12.).clamp(10., 13.),
+                false,
+                muted,
+            );
+            for (side, ports) in l.wiring.rows[i].iter().enumerate() {
+                let other = l.wiring.rows[i][1 - side].len();
+                for (row, name) in ports.iter().take(8).enumerate() {
+                    let (cx, cy) = Wiring::anchor(a, side, row);
+                    let radius = (5. * k).clamp(2.8, 5.5);
+                    p.rounded(
+                        cx - radius,
+                        cy - radius,
+                        radius * 2.,
+                        radius * 2.,
+                        radius,
+                        wire_tint(name),
+                    );
+                    let label = if row == 7 && ports.len() > 8 {
+                        format!("+{}", ports.len() - 7)
+                    } else if name.is_empty() {
+                        if side == 0 {
+                            tr("입력", "Input")
                         } else {
-                            format!(" · {}", provider(&n.provider))
+                            tr("출력", "Output")
                         }
-                    ),
-                    11.,
-                    false,
-                    c,
-                )
+                        .to_owned()
+                    } else {
+                        port(name, m.english)
+                    };
+                    let tw = if other > row {
+                        a.w * 0.5 - 11.
+                    } else {
+                        a.w - 20.
+                    };
+                    let sz = (12.5 * k).clamp(10., 13.);
+                    let width = label
+                        .chars()
+                        .map(|c| if c.is_ascii() { 0.61 } else { 1.05 })
+                        .sum::<f32>()
+                        * sz;
+                    let x = if side == 0 {
+                        a.x + 9.
+                    } else {
+                        cx - width.min(tw) - 9.
+                    };
+                    text(
+                        Area::new(x, cy - 12. * k, tw, 24. * k),
+                        &label,
+                        sz,
+                        true,
+                        if selected { ink } else { muted },
+                    );
+                }
             }
         }
     });
-    if g.w > 248. {
-        let width = if l.zoom > 1. { 179. } else { 98. };
-        let bar = Area::new(g.x + g.w - width - 6., g.y + g.h - 30., width, 25.);
-        card(bar, edge, surface);
-        let hint = if l.zoom > 1. {
-            tr("더블 클릭 맞춤", "Double click to fit")
-        } else {
-            tr("휠 확대", "Zoom")
-        };
-        text(
-            Area::new(bar.x + 8., bar.y, bar.w - 10., bar.h),
-            &format!("{:.0}%    {hint}", 100. * l.zoom.max(1.)),
-            11.,
-            true,
-            muted,
+    if let Some(map) = m.minimap() {
+        card(map, edge, surface);
+        let inner = map.inset(5.);
+        let world = g.inset(10.);
+        let w = inner.w / world.w;
+        let h = inner.h / world.h;
+        let z = l.zoom.max(1.);
+        p.clipped(inner, || {
+            for (i, a) in areas.iter().enumerate() {
+                let tint = role_tint(i).1;
+                p.rounded(
+                    inner.x + (a.x - world.x - l.pan.0) * w / z,
+                    inner.y + (a.y - world.y - l.pan.1) * h / z,
+                    (a.w * w / z).max(2.),
+                    (a.h * h / z).max(2.),
+                    1.,
+                    if i == m.selected {
+                        tint
+                    } else {
+                        blend(tint, bg, 32)
+                    },
+                );
+            }
+            let x = inner.x - l.pan.0 * w / z;
+            let y = inner.y - l.pan.1 * h / z;
+            let right = x + inner.w / z - 1.;
+            let bottom = y + inner.h / z - 1.;
+            for (a, b, c, d) in [
+                (x, y, right, y),
+                (x, y, x, bottom),
+                (right, y, right, bottom),
+                (x, bottom, right, bottom),
+            ] {
+                p.line(a, b, c, d, 1.3, muted)
+            }
+        })
+    }
+    let controls = m.zoom_controls();
+    if let Some((_, first)) = controls.first() {
+        card(
+            Area::new(first.x - 3., first.y - 3., 161., 38.),
+            edge,
+            surface,
         );
     }
+    for (tool, r) in controls {
+        let label = match tool {
+            Tool::GraphZoom(-1) => "−".to_owned(),
+            Tool::GraphZoom(1) => "+".into(),
+            Tool::GraphFit => "⛶".into(),
+            _ => format!("{:.0}%", areas.first().map_or(1., |r| r.w / 216.) * 100.),
+        };
+        if r.contains(l.cursor.0, l.cursor.1) {
+            p.rounded(r.x, r.y, r.w, r.h, 5., 0x26282b);
+        }
+        let wide = r.w > 40.;
+        text(
+            Area::new(r.x + if wide { 12. } else { 9. }, r.y, r.w - 10., r.h),
+            &label,
+            if wide { 12. } else { 16. },
+            true,
+            ink,
+        );
+    }
+    let foot = g.y + g.h;
+    p.rect(g.x, foot, g.w, 42., surface);
+    p.rect(g.x, foot, g.w, 1., edge);
+    let legend = [
+        (tr("자료", "Data"), accent),
+        (tr("설정", "Config"), 0x98bdf5),
+        (tr("실행 조건", "Control"), 0xc6a6fe),
+    ];
+    let mut pad = 12.;
+    if g.w > 378. {
+        for (name, c) in legend {
+            p.line(
+                pad,
+                foot + 20.,
+                pad + 20.,
+                foot + 20.,
+                1.7,
+                if m.contrast { ink } else { c },
+            );
+            text(
+                Area::new(pad + 26., foot, 60., 41.),
+                name,
+                11.5,
+                false,
+                muted,
+            );
+            pad += if m.english { 76. } else { 66. };
+        }
+        pad += 15.;
+    }
     text(
-        Area::new(16., g.y + g.h + 2., g.w, 21.),
+        Area::new(pad, foot, g.w - pad - 8., 41.),
         &format!(
-            "{}  ·  {}  {}  {}",
-            node.name,
-            state_label(&node.state, m.english),
-            provider(&node.provider),
-            node.model
+            "{} {} · {} {}",
+            graph.nodes.len(),
+            tr("개 노드", "nodes"),
+            l.wiring.links.len(),
+            tr("개 연결", "links")
         ),
-        12.,
-        true,
-        ink,
-    );
-    let path = graph
-        .edges
-        .iter()
-        .filter(|e| e.from == m.selected || e.to == m.selected)
-        .map(|e| {
-            format!(
-                "{} → {} {}",
-                graph.nodes[e.from].name,
-                graph.nodes[e.to].name,
-                port(&e.label, m.english)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("   ");
-    let parent = if node.parent.is_empty() {
-        String::new()
-    } else {
-        format!("↑ {}  ·  ", node.parent)
-    };
-    text(
-        Area::new(16., g.y + g.h + 22., g.w, 20.),
-        &format!("{parent}{path}"),
         12.,
         false,
         muted,
     );
+    // A role keeps its header and zoom target as a real terminal binds or exits.
+    let pane_chrome = |i: usize, r: Area, state: &str, tint: u32| {
+        let n = &graph.nodes[i];
+        let selected = i == m.selected;
+        let linked = l.slot_for(i).is_some();
+        let frame = if selected {
+            accent
+        } else if linked && !m.contrast {
+            blend(edge, 0x80dcbc, 58)
+        } else {
+            edge
+        };
+        card(r, frame, terminal);
+        let h = crate::live::pane_heading(r);
+        let shade = if selected && !m.contrast {
+            0x22302f
+        } else {
+            surface
+        };
+        p.rounded(r.x + 1., r.y + 1., r.w - 2., h - 1., 7., shade);
+        p.rect(r.x + 1., r.y + h - 8., r.w - 2., 8., shade);
+        p.rect(r.x + 1., r.y + h, r.w - 2., 1., edge);
+        let mut end = r.x + r.w - 7.;
+        if let Some(solo) = Preview::pane_solo(r) {
+            if solo.contains(l.cursor.0, l.cursor.1) {
+                p.rounded(solo.x, solo.y, solo.w, solo.h, 5., edge);
+            }
+            let (x, y) = (solo.x + (solo.w - 12.) / 2., solo.y + (solo.h - 12.) / 2.);
+            for u in [0., 12.] {
+                for v in [0., 12.] {
+                    p.line(x + u, y + v, x + u + (6. - u) * 0.73, y + v, 1.3, muted);
+                    p.line(x + u, y + v, x + u, y + v + (6. - v) * 0.73, 1.3, muted)
+                }
+            }
+            p.rounded(
+                x + 4.,
+                y + 4.,
+                4.,
+                4.,
+                1.,
+                if l.single { accent } else { muted },
+            );
+            end = solo.x - 3.;
+        }
+        if r.w > 151. {
+            let label_width = state
+                .chars()
+                .map(|ch| if ch.is_ascii() { 6.3 } else { 11.8 })
+                .sum::<f32>()
+                .min(r.w * 0.25);
+            end -= 14. + label_width;
+            p.rounded(end, r.y + h * 0.5 - 3., 6., 6., 3., tint);
+            text(
+                Area::new(end + 11., r.y, label_width + 3., h),
+                state,
+                11.2,
+                true,
+                tint,
+            );
+        }
+        let name = format!("{}{}", if l.pinned(i) { "◆  " } else { "" }, n.name);
+        let width = (end - r.x - 12.).max(0.);
+        let name_width = (name
+            .chars()
+            .map(|ch| if ch.is_ascii() { 8. } else { 13.5 })
+            .sum::<f32>()
+            + 3.)
+            .min(if width > 100. { width * 0.5 } else { width });
+        text(
+            Area::new(r.x + 10., r.y, name_width, h),
+            &name,
+            13.,
+            true,
+            if selected { accent } else { ink },
+        );
+        text(
+            Area::new(r.x + 15. + name_width, r.y, width - name_width - 7., h),
+            &format!("{} {}", provider(&n.provider), n.model),
+            11.5,
+            false,
+            muted,
+        );
+    };
     let roles = m.role_cards();
     if !roles.is_empty() {
         for (i, rect) in roles {
@@ -650,33 +923,7 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
             } else {
                 status(&n.state)
             };
-            card(rect, highlight(i), terminal);
-            let bg = if selected && !m.contrast {
-                0x24332f
-            } else {
-                surface
-            };
-            p.rounded(rect.x + 1., rect.y + 1., rect.w - 2., 33., 7., bg);
-            p.rect(rect.x + 1., rect.y + 25., rect.w - 2., 9., bg);
-            text(
-                Area::new(rect.x + 11., rect.y, rect.w - 25., 34.),
-                &format!(
-                    "{}{}    {}",
-                    if l.pinned(i) { "◆  " } else { "" },
-                    n.name,
-                    provider(&n.provider)
-                ),
-                13.,
-                true,
-                if selected { accent } else { ink },
-            );
-            text(
-                Area::new(rect.x + 11., rect.y + 38., rect.w - 20., 23.),
-                &format!("●  {}    {}", state_label(&n.state, m.english), n.model),
-                (12. * l.role_scale(i, m.zoom)).clamp(10., 16.),
-                false,
-                color,
-            );
+            pane_chrome(i, rect, state_label(&n.state, m.english), color);
             if rect.h > 135. {
                 let hint = match n.state.as_str() {
                     "ready" if n.provider == "manual" => {
@@ -710,7 +957,7 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                     ),
                 };
                 text(
-                    Area::new(rect.x + 11., rect.y + 65., rect.w - 18., 46.),
+                    Area::new(rect.x + 11., rect.y + 47., rect.w - 18., 36.),
                     hint,
                     12.,
                     false,
@@ -718,7 +965,7 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                 )
             }
             if rect.h >= 207. {
-                let mut y = rect.y + 121.;
+                let mut y = rect.y + 90.;
                 let mut header = true;
                 for edge in graph.edges.iter().filter(|e| e.to == i) {
                     if y + 45. > rect.y + rect.h - 36. {
@@ -752,20 +999,30 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                     y += 22.;
                 }
             }
-            let bottom = rect.y + rect.h - 34.;
-            p.rect(rect.x + 1., bottom, rect.w - 2., 31., surface);
+            let bottom = rect.y + rect.h - 39.;
+            p.rounded(rect.x + 1., bottom, rect.w - 2., 38., 8., surface);
+            p.rect(rect.x + 1., bottom, rect.w - 2., 9., surface);
+            p.rect(rect.x + 1., bottom, rect.w - 2., 1., edge);
             let count = graph.edges.iter().filter(|e| e.to == i).count();
             text(
-                Area::new(rect.x + 11., bottom, rect.w - 86., 31.),
-                &format!("{}  ·  {}", tr("입력", "Inputs"), count),
+                Area::new(rect.x + 11., bottom, rect.w - 96., 39.),
+                &format!("{}   ·   {} {}", n.id, count, tr("개 입력", "inputs")),
                 12.,
                 false,
                 muted,
             );
-            let button = Area::new(rect.x + rect.w - 79., bottom + 4., 71., 23.);
-            card(button, if selected { accent } else { edge }, bg);
+            let button = Area::new(rect.x + rect.w - 82., bottom + 6., 74., 27.);
+            card(
+                button,
+                if selected { accent } else { edge },
+                if active && !m.contrast {
+                    accent
+                } else {
+                    surface
+                },
+            );
             text(
-                Area::new(button.x + 8., button.y, 63., 23.),
+                Area::new(button.x + 8., button.y, 64., button.h),
                 if selected {
                     tr("선택됨", "Selected")
                 } else {
@@ -773,7 +1030,11 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                 },
                 12.,
                 true,
-                color,
+                if active && !m.contrast {
+                    0x112720
+                } else {
+                    color
+                },
             )
         }
     } else if panes.is_empty() {
@@ -919,36 +1180,48 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
         } else {
             muted
         };
-        card(a, highlight(index), terminal);
+        pane_chrome(index, a, state, c);
         let h = crate::live::pane_heading(a);
-        let badge = if a.w >= 150. { 62. } else { 0. };
-        let caption = format!(
-            "{}{}  {} · {}  #{}  /  {}",
-            if l.pinned(index) { "◆  " } else { "" },
-            s + 1,
-            role.name,
-            provider(&role.provider),
-            short(&role.attempt),
-            short(&pane.target().call.0)
-        );
-        text(
-            Area::new(a.x + 8., a.y, a.w - 13. - badge, h),
-            &caption,
-            12.5,
-            true,
-            if selected { accent } else { ink },
-        );
-        text(
-            Area::new(a.x + a.w - badge, a.y, badge, h),
-            state,
-            11.,
-            true,
-            c,
-        );
-        p.rect(a.x + 2., a.y + h, a.w - 4., 1., edge);
+        let f = crate::live::pane_footer(a);
+        if f > 0. {
+            let bottom = a.y + a.h - f;
+            p.rounded(a.x + 1., bottom, a.w - 2., f - 1., 8., surface);
+            p.rect(a.x + 1., bottom, a.w - 2., 12., surface);
+            p.rect(a.x + 1., bottom, a.w - 2., 1., edge);
+            let mut right = a.x + a.w - 10.;
+            if let Some(button) = m.pane_float(index, a) {
+                right = button.x - 6.;
+                card(button, edge, if m.contrast { bg } else { 0x26282b });
+                text(
+                    Area::new(button.x + 8., button.y, button.w - 9., button.h),
+                    tr("분리  F11", "Float F11"),
+                    11.5,
+                    true,
+                    ink,
+                );
+            }
+            let mode = if selected && l.typing {
+                tr("직접 입력", "Typing")
+            } else {
+                ""
+            };
+            let caption = format!(
+                "CLI {}   {mode}  #{}  /  {}",
+                s + 1,
+                short(&role.attempt),
+                short(&pane.target().call.0)
+            );
+            text(
+                Area::new(a.x + 10., bottom, right - a.x - 10., f),
+                &caption,
+                11.5,
+                false,
+                if selected && l.typing { accent } else { muted },
+            );
+        }
         let scale = l.role_scale(index, m.zoom);
         let grid = Grid {
-            area: Area::new(a.x + 8., a.y + h + 3., a.w - 16., a.h - h - 6.),
+            area: Area::new(a.x + 8., a.y + h + 3., a.w - 16., a.h - h - f - 6.),
             width: 7.65 * scale,
             height: 18. * scale,
             font: 12.5 * scale,
@@ -961,7 +1234,7 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                 a.x + 2.,
                 a.y + h + 1.,
                 (a.w - 4.).max(0.),
-                (a.h - h - 4.).max(0.),
+                (a.h - h - f - 3.).max(0.),
                 terminal,
             );
             grid.draw(

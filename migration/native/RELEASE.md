@@ -10,7 +10,7 @@
 
 ```powershell
 $store = 'D:\Apps\DayDream'
-$zip = 'D:\Downloads\DayDream-1.11.0-native-windows-x64.zip'
+$zip = 'D:\Downloads\DayDream-1.12.0-native-windows-x64.zip'
 $sha = Read-Host '확인한 64자리 ZIP SHA-256'
 .\migration\native\switch_release.ps1 -Action Stage -Store $store -Zip $zip -ExpectedSha256 $sha
 .\migration\native\switch_release.ps1 -Action Current -Store $store

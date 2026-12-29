@@ -5,6 +5,143 @@ use dd_observer::stream::decode;
 use std::fmt::Write;
 use std::str::Split;
 
+/// Desktop management pages share the same sheet on both renderers.
+pub(crate) fn manager(name: &str) -> bool {
+    // The caller excludes live bindings and overlays. All other detail
+    // forms are sheets unless their controls operate on the visible graph.
+    !matches!(
+        name,
+        "" | "새 실행"
+            | "로컬 작업실"
+            | "노드 편집"
+            | "노드 추가"
+            | "노드 작업 범위"
+            | "포트 연결"
+            | "포트 선택"
+            | "병렬 팀원"
+            | "실행 · 참여 CLI"
+            | "참여 CLI · 직접 입력"
+            | "사용량 대시보드"
+            | "이 PC에서만 표시 · 휴대폰 연결"
+    )
+}
+
+pub(crate) fn section(title: &str) -> (&'static str, &'static str) {
+    let has = |names: &[&str]| names.iter().any(|key| title.contains(key));
+    if has(&["휴대폰", "원격", "실행 공유", "기기 연결"]) {
+        ("원격 제어", "Remote access")
+    } else if has(&["개인 봇", "봇 ·", "자동화", "봇 가져오기", "예약"]) {
+        ("봇과 일정", "Bots & schedules")
+    } else if has(&["자료", "스킬", "플러그인", "훅", "컨텍스트", "기억"]) {
+        ("스킬과 컨텍스트", "Skills & context")
+    } else if has(&["비용", "예산", "사용량", "한도", "모델 비교"]) {
+        ("사용량과 예산", "Usage & budget")
+    } else if has(&["백업", "복원", "검토", "원본", "경로", "승인", "수정 요청"]) {
+        ("변경 관리", "Changes")
+    } else if has(&["작업 폴더", "파일", "프로젝트", "Git", "폴더 이동", "사본"]) {
+        ("프로젝트", "Projects")
+    } else if has(&[
+        "실행 목록",
+        "실행 연결",
+        "세션",
+        "기록",
+        "중단",
+        "작업 이어가기",
+        "실행 준비",
+        "현황",
+        "스웜",
+        "팀 협업",
+    ]) {
+        ("라이브 스튜디오", "Live studio")
+    } else if has(&["설정", "버전 정보", "명령 팔레트", "DayDream"]) {
+        ("작업실", "Workspace")
+    } else {
+        ("워크플로우", "Workflow")
+    }
+}
+
+/// Shortcuts point back to a real form value. Picking a list entry never
+/// sends a request or bypasses the revision or action confirmation.
+pub(crate) struct Collection {
+    pub field: usize,
+    pub items: Vec<(String, String)>,
+}
+
+impl Form {
+    pub fn collection(&self) -> Option<Collection> {
+        let name = self.title.as_str();
+        if !manager(name) || name == "명령 팔레트" {
+            return None;
+        }
+        if matches!(name, "개인 봇 · 일정" | "봇 · 자동화 설정") {
+            let field = self
+                .fields
+                .iter()
+                .position(|f| f.kind == 'e' && f.label == "봇 이름")?;
+            let items: Vec<_> = self
+                .text
+                .lines()
+                .filter_map(|line| {
+                    let mut parts = line.split(" · ");
+                    let key = parts.next()?;
+                    if key.is_empty()
+                        || key.chars().count() > 64
+                        || !key.chars().all(|c| c.is_alphanumeric() || "-_".contains(c))
+                    {
+                        return None;
+                    }
+                    let state = parts.next()?;
+                    if !matches!(state, "활성" | "중지") {
+                        return None;
+                    }
+                    let mode = parts.next()?;
+                    if !matches!(mode, "준비" | "로컬 자동") {
+                        return None;
+                    }
+                    Some((format!("{key} · {state} · {mode}"), key.to_string()))
+                })
+                .take(500)
+                .collect();
+            return (!items.is_empty()).then_some(Collection { field, items });
+        }
+        let (field, f) = self
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.kind == 'c' && !f.choices.is_empty())
+            .find(|(_, f)| {
+                matches!(
+                    f.label.as_str(),
+                    "실행"
+                        | "저장본"
+                        | "기억한 폴더"
+                        | "대상 파일"
+                        | "등록 자료"
+                        | "시작 템플릿"
+                        | "연결 기기"
+                        | "이름 · 고정 버전"
+                        | "버전"
+                        | "후보"
+                        | "저장 지점"
+                ) || matches!(
+                    name,
+                    "설치된 자료 찾기"
+                        | "플러그인 관리"
+                        | "중단 지점 복구"
+                        | "개인 봇 · 이전 자료"
+                        | "현황 · 기록"
+                        | "저장 버전 · 이전 실행"
+                        | "백업 보관 관리"
+                        | "하위 워크플로우"
+                )
+            })?;
+        Some(Collection {
+            field,
+            items: f.choices.clone(),
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Form {
     pub revision: u64,
@@ -90,12 +227,18 @@ impl Form {
         }
         let mut frame = format!("ACT\t{}\t", self.revision);
         if nav {
-            if index >= 23 || !values.is_empty() {
+            if index >= 25 {
                 return None;
             }
-            return Some(format!("{frame}n{index}"));
+            if values.is_empty() {
+                return Some(format!("{frame}n{index}"));
+            }
+            if self.title != "새 실행" || self.fields.len() != 10 {
+                return None;
+            }
+            frame.push('n');
         }
-        if index >= self.actions.len() || values.len() != self.fields.len() {
+        if (!nav && index >= self.actions.len()) || values.len() != self.fields.len() {
             return None;
         }
         write!(frame, "{index}").ok()?;

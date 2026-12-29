@@ -99,6 +99,8 @@ impl State {
         };
         let selected = self.selection.first().and_then(|&i| draft.nodes.get(i));
         let mut page = match self.screen {
+            Screen::Compose => self.compose_page(),
+            Screen::Commands => self.command_page(),
             Screen::Updates => self
                 .updates
                 .page(draft.local_only || self.runner.snap.local_only),

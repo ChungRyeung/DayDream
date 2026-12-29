@@ -48,83 +48,68 @@ impl Desk {
         }
     }
 }
-pub(super) fn menu(hwnd: HWND, button: HWND) -> Option<Intent> {
-    let revision = with_window(|app| app.desk.as_ref().map(|d| d.form.revision))??;
-    let en = prefs::english();
-    let entries = [
-        (1, if en { "한국어로 전환" } else { "English" }),
-        (
-            2,
-            match (en, prefs::light()) {
-                (true, true) => "Dark theme",
-                (true, false) => "Light theme",
-                (false, true) => "어두운 테마",
-                (false, false) => "밝은 테마",
-            },
-        ),
-        (
-            21,
-            if en {
-                "Open selected participant"
-            } else {
-                "선택한 노드의 참여 CLI 열기"
-            },
-        ),
-        (
-            14,
-            if en {
-                "Reports and devices"
-            } else {
-                "현황 및 기기 관리"
-            },
-        ),
-        (
-            22,
-            if en {
-                "Version and updates…"
-            } else {
-                "버전 및 업데이트…"
-            },
-        ),
-    ];
-    // SAFETY: do not hold an app borrow during the modal message loop.
-    // The temporary menu owns each copied string and is always destroyed.
-    let cmd = unsafe {
-        let mut bounds = RECT::default();
-        GetWindowRect(button, &mut bounds).ok()?;
-        let menu = CreatePopupMenu().ok()?;
-        for (id, text) in entries {
-            let label = windows::core::HSTRING::from(text);
-            if AppendMenuW(menu, MF_STRING, id, &label).is_err() {
-                let _ = DestroyMenu(menu);
-                return None;
-            }
+mod panel;
+pub(super) fn menu(hwnd: HWND, _button: HWND) -> Option<Intent> {
+    let (revision, contrast) =
+        with_window(|app| Some((app.desk.as_ref()?.form.revision, app.view.contrast)))??;
+    let options = panel::Options::load(contrast);
+    match panel::open(hwnd, options)? {
+        panel::Selection::Go(id) => {
+            let frame = with_window(|app| {
+                let d = app.desk.as_ref()?;
+                (revision == d.form.revision && !d.waiting)
+                    .then(|| d.nav_frame(id))
+                    .flatten()
+            })??;
+            Some(Intent::Action(revision, String::new(), frame))
         }
-        let picked = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY,
-            bounds.right,
-            bounds.bottom,
-            None,
-            hwnd,
-            None,
-        )
-        .0;
-        let _ = DestroyMenu(menu);
-        picked
-    };
-    match cmd {
-        1 => {
-            prefs::set_english(!en);
-            with_window(|a| a.refresh_language(hwnd));
+        panel::Selection::Apply(chosen) => {
+            if chosen.english != options.english {
+                prefs::set_english(chosen.english)
+            }
+            if chosen.light != options.light || chosen.contrast != options.contrast {
+                prefs::set_light(chosen.light && !chosen.contrast);
+                if chosen.contrast {
+                    prefs::save("theme", "contrast")
+                }
+            }
+            let layout = chosen.preset().filter(|_| chosen.layout != options.layout);
+            if let Some((split, mode)) = layout {
+                save_layout(split, mode)
+            }
+            with_window(|app| {
+                let Some(d) = &mut app.desk else { return };
+                d.bright = chosen.light && !chosen.contrast;
+                set(
+                    d.theme,
+                    if d.bright {
+                        "어두운 배경"
+                    } else {
+                        "밝은 배경"
+                    },
+                );
+                palette::select(d.bright);
+                app.view.contrast = chosen.contrast;
+                if let Some((split, mode)) = layout {
+                    app.view.split = f32::from(split) / 100.;
+                    if let Some(l) = &mut app.view.live {
+                        l.set_tile_layout(mode);
+                    }
+                }
+                app.refresh_language(hwnd);
+            });
             None
         }
-        2 => Some(Intent::Palette),
-        14 | 21 | 22 => Some(Intent::Action(
-            revision,
-            String::new(),
-            format!("ACT\t{revision}\tn{cmd}"),
-        )),
-        _ => None,
     }
+}
+
+/// Adjust only presentation preferences, including before a run is open.
+/// Preserve the per-run pin and role fonts saved by the live toolbar.
+fn save_layout(split: u8, mode: u8) {
+    let mut data = prefs::load("terminals")
+        .and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).ok())
+        .unwrap_or_default();
+    data.insert("layout".into(), mode.into());
+    data.insert("split".into(), split.into());
+    prefs::save("terminals", &serde_json::Value::Object(data).to_string());
 }

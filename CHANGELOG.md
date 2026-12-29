@@ -1,5 +1,27 @@
 # DayDream 변경 기록
 
+## 1.12.0 · 네이티브 작업 화면 개편 / Native workspace refresh
+
+[v1.12.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.12.0) · [한국어 화면 안내](README.md) · [English walkthrough](README.en.md)
+
+### 한국어
+
+- **새 실행에서 캔버스까지** · 최근 실행을 검색하고 작업 폴더, 파일, 목표와 테스트를 지정합니다. 역할별로 모델을 고른 뒤 같은 초안을 캔버스에서 열어 노드와 연결을 조정하고 실행 전에 권한을 검토할 수 있습니다.
+- **캔버스와 참여 CLI** · 노드, 연결선, 미니맵과 팀 구성을 더 쉽게 구분하도록 정리했습니다. 라이브 스튜디오에서 캔버스와 해당 실행의 CLI를 함께 보고 관심 있는 역할로 이동할 수 있습니다.
+- **입력과 관리** · 검색, 선택 목록, 확인 창과 좁은 창의 배치를 다듬었습니다. Ctrl+K로 화면을 찾고 스킬, 프로젝트, 개인 봇과 자동화를 관리할 수 있습니다. 환경 설정에 언어, 테마와 분할 배치를 모았습니다.
+- **사용량** · 한도와 추이, 타임라인, 역할별 토큰, 35일 히트맵, 비용과 시스템 자원 보기를 정리했습니다. 제공사에서 보내지 않은 사용량은 미상으로 표시합니다.
+
+### English
+
+- **From a new run to the canvas** · Search recent runs, choose a folder and files, describe the task and tests, then assign models by role. Open the same draft on the canvas to edit connections and review permissions before starting.
+- **Canvas and participating CLIs** · Updated nodes, links, the minimap and team view make it easier to follow the workflow. Use Live Studio to view the graph alongside the CLIs for that run and focus on a role.
+- **Controls and management** · Improved search, selection, confirmation dialogs and compact layouts. Use Ctrl+K to find screens, manage skills, projects, bots and automations, and choose language, theme and pane layout in preferences.
+- **Usage** · Updated the views for limits, trends, timelines, tokens by role, the 35-day heatmap, costs and system resources. Missing provider data stays unknown.
+
+Windows x64와 Linux x86-64 프리뷰를 제공합니다. Linux는 Windows에서 교차 빌드와 UI 렌더링을 확인했습니다. 실제 Linux 환경 실행은 확인하지 않았습니다.
+
+Available for Windows x64 and as a Linux x86-64 preview. The Linux build was cross-compiled and its UI rendered on Windows. Live Linux testing is pending.
+
 ## 1.11.0 · Linux x86-64 프리뷰 / Linux x86-64 Preview
 
 [Linux tar.gz](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256) · [한국어](README.md#linux-설치-및-사용) · [English](README.en.md#linux-installation-and-usage)

@@ -72,6 +72,13 @@ impl Window {
         self.redraw(hwnd);
     }
     pub(super) fn key(&mut self, hwnd: HWND, key: VIRTUAL_KEY) -> bool {
+        if self
+            .desk
+            .as_ref()
+            .is_some_and(|d| d.composing() || d.dialog(self.view.width, self.view.height))
+        {
+            return false;
+        }
         let old = self.view.selected;
         // SAFETY: checks modifier state for the current message, without polling.
         let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 };
@@ -186,6 +193,13 @@ impl Window {
         (l.0 as i16 as f32 / scale, (l.0 >> 16) as i16 as f32 / scale)
     }
     pub(super) fn mouse(&mut self, hwnd: HWND, msg: u32, l: LPARAM) {
+        if self
+            .desk
+            .as_ref()
+            .is_some_and(|d| d.composing() || d.dialog(self.view.width, self.view.height))
+        {
+            return;
+        }
         let (x, y) = self.point(l);
         if self.overlay.active() {
             self.overlay_mouse(hwnd, msg, l, x, y);
@@ -193,6 +207,8 @@ impl Window {
         }
         if self.view.live.is_some() {
             let g = self.view.live_graph();
+            let graph_tool = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+                && self.view.graph_tool(x, y).is_some();
             if let Some(live) = self.view.live.as_mut() {
                 let prev = live.cursor;
                 if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
@@ -203,13 +219,14 @@ impl Window {
                     self.redraw(hwnd);
                     return;
                 }
-                if msg == WM_LBUTTONDBLCLK && g.contains(x, y) {
+                if msg == WM_LBUTTONDBLCLK && !graph_tool && g.contains(x, y) {
                     live.zoom = 1.;
                     live.pan = (0., 0.);
                     self.redraw(hwnd);
                     return;
                 }
                 if msg == WM_LBUTTONDOWN
+                    && !graph_tool
                     && live.zoom > 1.
                     && g.contains(x, y)
                     && !live.nodes(g.inset(10.)).iter().any(|r| r.contains(x, y))

@@ -1720,3 +1720,17 @@ CLI 연결|Link CLI
 전체 작업실에서|In the workbench
 실행 중 변경 검토 화면에서|During change review
 새 정식 버전이 있습니다.|A new stable release is available.
+현재 구성|Current
+최근 실행 불러오기|Load recent runs
+일치하는 실행 없음|No matching runs
+역할 편집|Edit role
+초안 저장|Save draft
+방식 적용|Use preset
+현재 캔버스|Current canvas
+에이전트 없음|No agents
+명령 찾기|Search commands
+명령|Command
+검색 결과 없음|No matches
+최근 실행|Recent runs
+세부 정보|Details
+지원|Support

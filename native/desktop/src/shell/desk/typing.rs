@@ -107,6 +107,23 @@ impl Window {
         }
     }
     pub(crate) fn raw_changed(&mut self, h: HWND) {
+        if let Some(d) = &self.desk
+            && let Some(list) = &d.shelf
+            && d.dialog(self.view.width, self.view.height)
+            && list.changed(d, h)
+        {
+            d.refresh_shelf(self.view.width, self.view.height, self.scale(), self.font);
+            return;
+        }
+        if let Some(d) = &self.desk
+            && d.form.title == "명령 팔레트"
+            && !d.links.is_empty()
+            && d.rows[0].input == h
+            && d.dialog(self.view.width, self.view.height)
+        {
+            d.filter_commands(self.view.width, self.view.height, self.scale(), self.font);
+            return;
+        }
         if let Some(d) = &mut self.desk {
             d.flush(h)
         }
@@ -118,6 +135,44 @@ impl Window {
         if self.outline.open && msg.hwnd == self.outline.control {
             return false;
         }
+        if key == VK_ESCAPE
+            && d.dialog(self.view.width, self.view.height)
+            && !crate::ime::composing(msg.hwnd)
+        {
+            // SAFETY: release an open combo before interpreting a second Esc as close.
+            unsafe {
+                if d.rows.iter().zip(&d.form.fields).any(|(r, f)| {
+                    f.kind == 'c' && SendMessageW(r.input, CB_GETDROPPEDSTATE, None, None).0 != 0
+                }) {
+                    return false;
+                }
+                let _ = PostMessageW(Some(d.dismiss), BM_CLICK, WPARAM(0), LPARAM(0));
+            }
+            return true;
+        }
+        if d.form.title == "명령 팔레트" && !crate::ime::composing(msg.hwnd) {
+            if key == VK_ESCAPE {
+                if !d.nav(24) {
+                    self.end_stream(hwnd, true);
+                }
+                return true;
+            }
+            if key == VK_RETURN && d.rows.first().is_some_and(|r| r.input == msg.hwnd) {
+                // SAFETY: only dispatch to a visible command button of this revision.
+                unsafe {
+                    if let Some(b) = d
+                        .links
+                        .iter()
+                        .map(|(b, _, _)| *b)
+                        .find(|b| IsWindowVisible(*b).as_bool())
+                        .or_else(|| d.actions.first().copied())
+                    {
+                        let _ = PostMessageW(Some(b), BM_CLICK, WPARAM(0), LPARAM(0));
+                    }
+                }
+                return true;
+            }
+        }
         // SAFETY: read modifier state only. Do not capture a terminal shortcut
         // or interrupt composition of an IME conversion.
         if key == VK_K
@@ -125,7 +180,7 @@ impl Window {
             && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 }
             && !crate::ime::composing(msg.hwnd)
         {
-            if !d.nav(13) {
+            if !d.nav(if d.nav.len() == 18 { 24 } else { 13 }) {
                 self.end_stream(hwnd, true)
             }
             return true;
@@ -151,7 +206,11 @@ impl Window {
             self.expand(hwnd);
             return true;
         }
-        if msg.hwnd == hwnd && self.overlay.active() && !matches!(key, VK_F6 | VK_TAB | VK_F2) {
+        if msg.hwnd == hwnd
+            && self.overlay.active()
+            && !d.dialog(self.view.width, self.view.height)
+            && !matches!(key, VK_F6 | VK_TAB | VK_F2)
+        {
             self.overlay_key(hwnd, key);
             return true;
         }

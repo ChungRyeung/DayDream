@@ -69,17 +69,17 @@ impl Dashboard {
         } else {
             (h * 0.17).clamp(96., 136.)
         };
-        let muted = if v.contrast { 0xffffff } else { 0xa6bad3 };
-        let ink = 0xf2f6fc;
-        let mint = 0x67e2ca;
-        let amber = 0xffbf7c;
+        let muted = if v.contrast { 0xffffff } else { 0xa0a4ab };
+        let ink = 0xecedef;
+        let mint = 0x7bd8bc;
+        let amber = 0xefbf78;
         p.text(
             v.tr("시스템 자원", "Resources"),
             left,
             15.,
             w * 0.44,
             32.,
-            21.,
+            17.,
             true,
             false,
             ink,
@@ -95,29 +95,32 @@ impl Dashboard {
             false,
             mint,
         );
+        p.rect(0., 51., w, 1., 0x34363b);
         for (i, c) in self.cards.iter().enumerate() {
             let x = left + (cw + gap) * (i % cols) as f32;
             let y = 62. + (ch + gap) * (i / cols) as f32;
             let accent = if c.ratio >= 90 {
                 amber
             } else if i % 2 == 0 {
-                0x91b6ff
+                0x96b4ff
             } else {
                 mint
             };
+            p.rounded(x, y, cw, ch, 13., 0x34363b);
             p.rounded(
-                x,
-                y,
-                cw,
-                ch,
-                10.,
-                if v.contrast { 0x171717 } else { 0x1b283b },
+                x + 1.,
+                y + 1.,
+                cw - 2.,
+                ch - 2.,
+                12.,
+                if v.contrast { 0x171717 } else { 0x232427 },
             );
+            p.rounded(x + 13., y + 15., 8., 8., 4., accent);
             p.text(
                 &c.title,
-                x + 12.,
+                x + 28.,
                 y + 9.,
-                cw - 24.,
+                cw - 40.,
                 21.,
                 13.,
                 true,
@@ -147,7 +150,7 @@ impl Dashboard {
                 muted,
             );
             if c.ratio >= 0 {
-                p.rounded(x + 12., y + ch - 12., cw - 24., 4., 2., 0x3b4a5f);
+                p.rounded(x + 12., y + ch - 12., cw - 24., 4., 2., 0x34363b);
                 if c.ratio > 0 {
                     p.rounded(
                         x + 12.,
@@ -194,7 +197,7 @@ impl Dashboard {
                 break;
             }
             let tone = if r.waiting { amber } else { mint };
-            p.line(left, y, w - left, y, 1., 0x304059);
+            p.line(left, y, w - left, y, 1., 0x34363b);
             p.rounded(left, y + 14., 7., 7., 3.5, tone);
             p.text(
                 &r.label,

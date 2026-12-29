@@ -17,6 +17,7 @@ use super::{
     work,
 };
 use dd_client::call;
+pub(super) use pages::phase;
 
 const REPORTS: [(&str, &str); 8] = [
     ("서비스 · 자원", "info"),

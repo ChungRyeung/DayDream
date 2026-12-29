@@ -1,4 +1,4 @@
-# DayDream 1.11.0 Windows Rust 네이티브 빌드
+# DayDream 1.12.0 Windows Rust 네이티브 빌드
 
 [웹판과 대조한 결과](PARITY-1.11.md) · [사용자 안내](portable.md) · [이전 구조와 전환 원칙](blueprint.md) · [1.1.0 호환판](../m9/windows.md)
 
@@ -37,7 +37,7 @@ python migration/native/package.py
 다음 시험은 임시 프로필과 임시 프로젝트만 만듭니다. `--extensions`는 기존 Python과 Git에서 훅·변경 사본·사후 검사·후보 격리·동적 라우팅을 실행합니다. `--previous`는 지정한 이전 실행기로 임시 초안을 만든 뒤 새 실행기로 이어 엽니다. GUI 시험은 실제 Windows 세션에서 실행합니다. 모바일 시험에는 비어 있는 8766 포트가 필요합니다.
 
 ```powershell
-$exe = '.\dist\DayDream-1.11.0-native-windows-x64\DayDream.exe'
+$exe = '.\dist\DayDream-1.12.0-native-windows-x64\DayDream.exe'
 python -B migration/native/smoke.py $exe --auto
 python -B migration/native/smoke.py $exe --python
 python -B migration/native/smoke.py $exe --extensions --previous .\dist\DayDream-1.6.0-native-windows-x64\DayDream.exe

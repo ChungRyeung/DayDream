@@ -1,4 +1,8 @@
-# DayDream 1.11.0 · Windows x64 네이티브 전환판
+# DayDream 1.12.0 · Windows x64 네이티브 전환판
+
+프로젝트를 지정하지 않고 열면 **새 실행** 화면이 나옵니다. 왼쪽에서 최근 실행을 찾고, 가운데에서 작업 폴더와 파일, 지시를 입력하세요. 오른쪽 역할 카드에서 모델을 바꿀 수 있습니다. **캔버스**를 선택하면 같은 초안의 노드와 연결을 편집합니다. **실행 검토**에서 요청·파일·권한을 확인한 뒤 실행하세요. **Ctrl+K**로 화면을 검색할 수 있습니다.
+
+Start without a project to open **New run**. Find previous runs on the left, enter the folder, files and instructions in the center, and use the role cards on the right to choose models. **Canvas** opens the same draft for wiring. Review the request, files and permissions before starting. Press **Ctrl+K** to search for a screen.
 
 ## 1.7부터 1.11까지 달라진 조작
 

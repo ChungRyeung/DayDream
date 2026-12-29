@@ -15,6 +15,63 @@ const SCOPES: [(&str, &str); 7] = [
     ("전체 권한", "full"),
 ];
 
+/// Present only the status response here. The pairing page owns the QR
+/// payload and never passes it through this formatter.
+fn status_text(status: &str) -> String {
+    let mut lines = status.lines();
+    let mut header = lines.next().unwrap_or_default().split('\t');
+    let en = crate::prefs::english();
+    let tr = |ko, en_label| if en { en_label } else { ko };
+    let state = match header.next().unwrap_or_default() {
+        "off" => tr("원격 제어 꺼짐", "Remote control off"),
+        "enabled" => tr("원격 제어 켜짐", "Remote control on"),
+        "pending" => tr(
+            "휴대폰에서 QR 스캔 대기 중",
+            "Waiting for the phone to scan the QR code",
+        ),
+        "confirm" => tr(
+            "PC에서 확인 코드 승인 대기 중",
+            "Waiting for confirmation on this PC",
+        ),
+        "paired" => tr("휴대폰 연결됨", "Phone connected"),
+        _ => return status.to_owned(),
+    };
+    let count = status
+        .lines()
+        .filter(|line| line.starts_with("device\t"))
+        .count();
+    let mut out = format!("{state}   ·   {} {count}", tr("등록 기기", "Devices"));
+    if let Some(address) = header.next().filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\n{address}"));
+    }
+    if let Some(grant) = header.next().filter(|s| !s.is_empty() && *s != "-") {
+        out.push_str(&format!("\n{}  {grant}", tr("실행 공유", "Shared run")));
+    }
+    for line in lines {
+        out.push('\n');
+        if let Some(device) = line.strip_prefix("device\t") {
+            out.push_str(&device.replace('\t', " · "));
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+#[test]
+fn display_status_keeps_device_scope_and_current_origin() {
+    let view = status_text(
+        "paired\thttps://pc.test\t-\ndevice\t123456abcdef\t12분\t실행 1 · 봇 0\n  실행 · example · view",
+    );
+    assert!(!view.contains('\t'));
+    assert!(
+        view.contains("https://pc.test")
+            && view.contains("123456abcdef")
+            && view.contains("example · view")
+    );
+    assert!(!status_text("off\t\t-").ends_with('-'));
+}
+
 fn device_choices(status: &str) -> Vec<(String, String)> {
     let mut out = status
         .lines()
@@ -228,7 +285,8 @@ impl Runner {
                 "실행 공유",
                 format!(
                     "{}\n{}\n\n연결한 장치에 이 실행에 대한 권한을 부여합니다. 승인과 Undo는 원본 파일을 변경할 수 있습니다. 필요한 최소 권한을 고르세요.",
-                    self.snap.run, self.data
+                    self.snap.run,
+                    status_text(&self.data)
                 ),
             );
             if !self.choices.is_empty() {
@@ -256,7 +314,7 @@ impl Runner {
                 "휴대폰 · 원격 제어",
                 format!(
                     "{}\n\n신뢰하는 HTTPS 주소를 직접 구성한 경우에만 원격 연결을 켜세요. 휴대폰 연결을 승인한 뒤 공유할 실행을 열어 권한을 지정하세요.",
-                    self.data
+                    status_text(&self.data)
                 ),
             );
             q.entry("HTTPS 주소", 'e', "");

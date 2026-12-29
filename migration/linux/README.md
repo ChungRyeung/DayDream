@@ -1,15 +1,17 @@
-# DayDream 1.11.0 · Linux x86-64 Preview
+# DayDream 1.12.0 · Linux x86-64 Preview
 
 Rust 실행 엔진과 워크플로우를 Windows판과 공유합니다. Linux 데스크톱은 egui로 그리고 참여 CLI는 Linux 가상 터미널(PTY)에서 실행합니다. DayDream 자체에 브라우저나 Node.js가 필요하지 않습니다. Windows용 Win32 화면과 웹판은 별도입니다.
 
 ## 처음 실행하기
 
+프로젝트를 지정하지 않고 열면 **새 실행** 화면이 나옵니다. 왼쪽에서 최근 실행을 찾고, 가운데에서 작업 폴더와 파일, 지시를 입력하세요. 오른쪽 역할 카드에서 모델을 바꿀 수 있습니다. **캔버스**를 선택하면 같은 초안의 노드와 연결을 편집합니다. **실행 검토**에서 요청·파일·권한을 확인한 뒤 실행하세요. **Ctrl+K**로 화면을 검색할 수 있습니다.
+
 신뢰할 수 있는 곳에서 받은 압축 파일과 같은 이름의 `.sha256` 파일을 한 폴더에 둡니다. 일반 사용자 계정으로, 실행 권한을 지원하는 로컬 Linux 파일시스템의 새 위치에 풀어 주세요. 아래 확인 단계가 실패하면 멈추세요. 체크섬은 손상과 변경을 감지하며 배포자 서명은 제공하지 않습니다.
 
 ```sh
-sha256sum -c DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256
-tar -xzf DayDream-1.11.0-linux-preview-x86_64.tar.gz
-cd DayDream-1.11.0-linux-preview-x86_64
+sha256sum -c DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256
+tar -xzf DayDream-1.12.0-linux-preview-x86_64.tar.gz
+cd DayDream-1.12.0-linux-preview-x86_64
 sha256sum -c SHA256SUMS
 ./daydream doctor
 ./daydream
@@ -61,6 +63,8 @@ python3 migration/linux/package.py
 ```
 
 ## English quick start
+
+Start without a project to open **New run**. Find previous runs on the left, enter the folder, files and instructions in the center, and use the role cards on the right to choose models. **Canvas** opens the same draft for wiring. Review the request, files and permissions before starting. Press **Ctrl+K** to search for a screen.
 
 This preview shares DayDream's Rust engine with the Windows build. It uses egui and Linux PTYs. The graphical layout differs from Win32. It was cross-compiled on Windows. Live Linux desktop, provider and storage tests are pending. Use a disposable copy of your project first.
 

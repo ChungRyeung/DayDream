@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-set "DD_NATIVE=%~dp0dist\DayDream-1.11.0-native-windows-x64\DayDream.exe"
+set "DD_NATIVE=%~dp0dist\DayDream-1.12.0-native-windows-x64\DayDream.exe"
 if not exist "%DD_NATIVE%" goto missing
 "%DD_NATIVE%" %*
 exit /b %errorlevel%

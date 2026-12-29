@@ -25,7 +25,6 @@ use windows::core::{Error, Result, w};
 use windows_numerics::Vector2;
 
 fn rgb(color: u32) -> D2D1_COLOR_F {
-    let color = crate::shell::color(color);
     D2D1_COLOR_F {
         r: ((color >> 16) & 255) as f32 / 255.0,
         g: ((color >> 8) & 255) as f32 / 255.0,
@@ -96,7 +95,7 @@ impl Painter {
             target,
             write,
             formats: RefCell::new(HashMap::new()),
-            ink: Cell::new(0),
+            ink: Cell::new(u32::MAX),
             utf16: RefCell::new(Vec::with_capacity(128)),
             error: Cell::new(None),
             _ui_thread: PhantomData,
@@ -119,7 +118,7 @@ impl Painter {
         // SAFETY: the target belongs to this thread. Clear copies the color.
         unsafe {
             self.target.BeginDraw();
-            self.target.Clear(Some(&rgb(bg)));
+            self.target.Clear(Some(&rgb(crate::shell::color(bg))));
         }
     }
 
@@ -132,6 +131,9 @@ impl Painter {
     }
 
     fn brush(&self, color: u32) -> &ID2D1SolidColorBrush {
+        // ANSI and logo swatches bypass the light palette. Cache the rendered
+        // value so toggling raw colors cannot reuse a theme-mapped brush.
+        let color = crate::shell::color(color);
         if self.ink.replace(color) != color {
             // SAFETY: a single target-local brush is reused only on this thread.
             unsafe { self.brush.SetColor(&rgb(color)) };
@@ -152,6 +154,15 @@ impl Painter {
             draw();
             self.target.PopAxisAlignedClip();
         }
+    }
+    pub(crate) fn backdrop(&self, w: f32, h: f32) {
+        // SAFETY: the brush belongs to the target and is used only on this UI thread.
+        crate::shell::palette::raw(|| unsafe {
+            let brush = self.brush(0x08090b);
+            brush.SetOpacity(0.62);
+            self.target.FillRectangle(&bounds(0., 0., w, h), brush);
+            brush.SetOpacity(1.);
+        });
     }
     pub(crate) fn rect(&self, x: f32, y: f32, w: f32, h: f32, color: u32) {
         if w > 0.0 && h > 0.0 {

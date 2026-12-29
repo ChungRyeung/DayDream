@@ -2,6 +2,7 @@
 //! All data comes from the filtered desktop report. User gestures identify
 //! only a visible row in that revision, never a provider-supplied run ID.
 #![forbid(unsafe_code)]
+use super::skin::{self, line_text, web};
 use crate::{prefs, work::decode_string};
 use eframe::egui::{self, Color32 as Color, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::Value;
@@ -88,13 +89,29 @@ fn dashboard(ui: &mut Ui, d: &Value) -> Option<String> {
         "calls" => "telemetry",
         name => name,
     };
+    let c = web(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.heading(tr("사용량", "Usage"));
-        for (id, ko, en) in TABS {
-            if ui.selectable_label(id == tab, tr(ko, en)).clicked() {
-                action = Some(id.to_owned());
-            }
-        }
+        ui.label(
+            RichText::new(tr("사용량 대시보드", "Usage dashboard"))
+                .size(16.)
+                .strong(),
+        );
+        egui::Frame::NONE
+            .fill(c.nav)
+            .inner_margin(4)
+            .corner_radius(8)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    for (id, ko, en) in TABS {
+                        if skin::tab(ui, tr(ko, en), id == tab).clicked() {
+                            action = Some(id.into());
+                        }
+                    }
+                });
+            });
+        ui.colored_label(c.ok, "●");
+        ui.small(s(&d["now"]));
     });
     ui.separator();
     if tab == "resources" {
@@ -102,42 +119,47 @@ fn dashboard(ui: &mut Ui, d: &Value) -> Option<String> {
         return action;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.weak(format!(
-            "{}  ·  {}  ·  {}",
+        ui.small(format!(
+            "{}   ·   {}",
             s(&d["range"]),
-            prefs::label(s(&d["metric"])),
-            s(&d["now"])
+            prefs::label(s(&d["metric"]))
         ));
-        for key in ["provider", "model", "role", "scope"] {
-            if let Some(f) = d[key].as_str().filter(|f| !matches!(*f, "*" | "all" | "")) {
-                ui.strong(f);
-            }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        for (i, ko, en) in [
-            (0, "총 토큰", "Tokens"),
-            (3, "캐시 적중률", "Cache hit"),
-            (4, "호출", "Calls"),
-            (5, "비용", "Cost"),
-            (8, "실패", "Failed"),
+        for (key, ko, en) in [
+            ("scope", "전체 기록", "All records"),
+            ("provider", "전체 연결", "All providers"),
+            ("model", "전체 모델", "All models"),
+            ("role", "전체 역할", "All roles"),
         ] {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.weak(tr(ko, en));
-                ui.label(RichText::new(s(&d["totals"][i])).size(18.).strong());
-            });
+            let label = d[key]
+                .as_str()
+                .filter(|f| !matches!(*f, "*" | "all" | ""))
+                .unwrap_or(tr(ko, en));
+            ui.small(label);
         }
     });
-    ui.add_space(8.);
     egui::ScrollArea::vertical()
         .id_salt(("metrics", tab))
         .auto_shrink([false; 2])
         .show(ui, |ui| {
+            if tab == "overview" {
+                accounts(ui, d);
+            }
+            if tab == "overview" {
+                ui.strong(tr("DayDream 작업 기록", "DayDream activity"));
+            }
+            totals(ui, d);
+            ui.add_space(5.);
             match tab {
                 "overview" => overview(ui, d, &mut action),
-                "resources" => (),
                 "timeline" => timeline(ui, d, &mut action),
-                "matrix" | "heat" => heatmap(ui, d, tab == "heat"),
+                "matrix" | "heat" => {
+                    skin::card(ui, 13)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            heatmap(ui, d, tab == "heat");
+                        })
+                        .inner
+                }
                 "plan" => plan(ui, d),
                 "telemetry" => telemetry(ui, d),
                 _ => empty(ui),
@@ -149,6 +171,195 @@ fn dashboard(ui: &mut Ui, d: &Value) -> Option<String> {
             ));
         });
     action
+}
+fn totals(ui: &mut Ui, d: &Value) {
+    let c = web(ui);
+    let numeric = |name: &str| {
+        d[name]
+            .as_u64()
+            .map_or_else(|| "—".to_owned(), |v| v.to_string())
+    };
+    let a = &d["totals"];
+    let data = [
+        (
+            tr("총 토큰", "Total tokens"),
+            s(&a[0]).to_owned(),
+            format!(
+                "{} {} · {} {}",
+                tr("입력", "In"),
+                s(&a[1]),
+                tr("출력", "Out"),
+                s(&a[2])
+            ),
+        ),
+        (
+            tr("캐시 적중률", "Cache hit"),
+            s(&a[3]).to_owned(),
+            format!("{} {}", tr("캐시 읽기", "Read"), s(&a[6])),
+        ),
+        (
+            tr("호출 기록", "Calls"),
+            s(&a[4]).to_owned(),
+            format!("{} {}", tr("토큰 보고", "Reported"), s(&a[11])),
+        ),
+        (
+            tr("사용한 연결", "Providers"),
+            numeric("providers"),
+            format!("{} {}", tr("모델", "Models"), numeric("models")),
+        ),
+        (
+            tr("비용 합계", "Total cost"),
+            s(&a[5]).to_owned(),
+            format!("{} {}", tr("가격 정보", "Priced"), s(&a[10])),
+        ),
+        (
+            tr("실패", "Failed"),
+            s(&a[8]).to_owned(),
+            format!("{} {}", tr("비용 추산", "Estimates"), s(&a[9])),
+        ),
+    ];
+    let cols = if ui.available_width() < 800. { 3 } else { 6 };
+    skin::card(ui, 8).show(ui, |ui| {
+        let w = ui.available_width() / cols as f32;
+        let (b, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), 70. * (6 / cols) as f32),
+            Sense::hover(),
+        );
+        let p = ui.painter_at(b);
+        for (i, (label, value, detail)) in data.iter().enumerate() {
+            let pos = b.min + vec2((i % cols) as f32 * w, (i / cols) as f32 * 70.);
+            if i % cols != 0 {
+                p.line_segment(
+                    [pos + vec2(0., 3.), pos + vec2(0., 67.)],
+                    Stroke::new(1_f32, c.line),
+                );
+            }
+            for (text, top, size, fg) in [
+                (*label, 0., 12., c.secondary),
+                (
+                    value.as_str(),
+                    23.,
+                    19.,
+                    if i == 0 { c.live } else { c.text },
+                ),
+                (detail.as_str(), 47., 11.7, c.meta),
+            ] {
+                line_text(
+                    &p,
+                    Rect::from_min_size(pos + vec2(10., top), vec2(w - 18., 22.)),
+                    text,
+                    egui::FontId::proportional(size),
+                    fg,
+                );
+            }
+        }
+    });
+}
+fn accounts(ui: &mut Ui, d: &Value) {
+    let c = web(ui);
+    ui.strong(tr(
+        "계정 한도와 로컬 사용량",
+        "Account limits and local usage",
+    ));
+    let cols = if ui.available_width() >= 725. { 3 } else { 1 };
+    for row in 0..3 / cols {
+        ui.columns(cols, |group| {
+            for (col, ui) in group.iter_mut().enumerate() {
+                let i = row * cols + col;
+                let (name, tone) = [
+                    ("Codex", c.live),
+                    (
+                        "Claude Code",
+                        if c.panel.r() < 128 {
+                            skin::rgb(0xf49971)
+                        } else {
+                            skin::rgb(0xb55325)
+                        },
+                    ),
+                    ("Ollama", c.ok),
+                ][i];
+                skin::card(ui, 14).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(117.);
+                    ui.horizontal(|ui| {
+                        ui.colored_label(tone, "●");
+                        ui.strong(name);
+                        let last = (0..2).find_map(|k: usize| d["limits"][i][k]["at"].as_str());
+                        if let Some(time) = last {
+                            ui.add(
+                                egui::Label::new(RichText::new(time).color(c.ok).size(12.))
+                                    .truncate(),
+                            );
+                        }
+                    });
+                    if i == 2 {
+                        let a = &d["local"];
+                        ui.label(
+                            RichText::new(format!("{} {}", s(&a[0]), tr("토큰", "tokens")))
+                                .size(21.)
+                                .strong(),
+                        );
+                        ui.small(format!(
+                            "{} {} · {} {} · {} {}",
+                            s(&a[4]),
+                            tr("회", "calls"),
+                            tr("입력", "In"),
+                            s(&a[1]),
+                            tr("출력", "Out"),
+                            s(&a[2])
+                        ));
+                        ui.small(tr(
+                            "로컬 실행 · 구독 한도 없음",
+                            "Local runs · no plan quota",
+                        ));
+                    } else {
+                        ui.columns(2, |within| {
+                            for (k, ui) in within.iter_mut().enumerate() {
+                                let label = [tr("5시간", "5h"), tr("주간", "7d")][k];
+                                let data = &d["limits"][i][k];
+                                let value = value(&data["used"]);
+                                ui.horizontal(|ui| {
+                                    ui.small(label);
+                                    ui.label(
+                                        RichText::new(
+                                            value
+                                                .map_or_else(|| "—".into(), |v| format!("{v:.0}%")),
+                                        )
+                                        .size(19.)
+                                        .strong(),
+                                    );
+                                });
+                                let (bar, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 5.),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(bar, 3., c.line);
+                                if let Some(v) = value {
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(
+                                            bar.min,
+                                            vec2(bar.width() * (v / 100.).min(1.), 5.),
+                                        ),
+                                        3.,
+                                        tone,
+                                    );
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("↻ {}", s(&data["reset"])))
+                                            .size(11.8)
+                                            .color(c.meta),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                        ui.small(tr("한도 조회 · 제공사 기준", "Limits reported by provider"));
+                    }
+                });
+            }
+        });
+    }
 }
 fn meter(ui: &mut Ui, m: &Value) {
     ui.weak(tr(
@@ -191,7 +402,7 @@ fn meter(ui: &mut Ui, m: &Value) {
         });
 }
 fn card(ui: &mut Ui, title: &str, label: &str, detail: &str, ratio: Option<f32>) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    skin::card(ui, 14).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.weak(title);
         ui.label(RichText::new(label).strong().size(18.));
@@ -208,104 +419,163 @@ fn card(ui: &mut Ui, title: &str, label: &str, detail: &str, ratio: Option<f32>)
     });
 }
 fn overview(ui: &mut Ui, d: &Value, action: &mut Option<String>) {
-    ui.columns(3, |cols| {
-        for (i, title, c) in [
-            (0, "Codex", BLUE),
-            (1, "Claude Code", ORANGE),
-            (2, "Ollama", GREEN),
-        ] {
-            let ui = &mut cols[i];
-            ui.colored_label(c, RichText::new(title).strong());
-            if i == 2 {
-                let a = &d["local"];
-                card(
-                    ui,
-                    tr("로컬 토큰", "Local tokens"),
-                    s(&a[0]),
-                    &format!("{} ↗    {} ↙", s(&a[1]), s(&a[2])),
-                    None,
-                );
-                ui.weak(tr("구독 한도 없음", "Local inference"));
-            } else {
-                for (j, t) in ["5h", "7d"].iter().enumerate() {
-                    let data = &d["limits"][i][j];
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(*t);
-                        if let Some(n) = value(&data["used"]) {
-                            ui.label(format!("{n:.1}%"));
-                            ui.weak(format!("↻ {}", s(&data["reset"])));
-                        } else {
-                            ui.weak("—");
+    let c = web(ui);
+    let count = if ui.available_width() >= 694. { 2 } else { 1 };
+    for row in 0..2 / count {
+        ui.columns(count, |cols| {
+            for (col, ui) in cols.iter_mut().enumerate() {
+                let j = row * count + col;
+                let (id, title) = [("5h", tr("5시간", "5 hours")), ("7d", tr("주간", "7 days"))][j];
+                skin::card(ui, 13).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if skin::tab(ui, title, d["tab"] == id).clicked() {
+                            *action = Some(id.into());
                         }
+                        ui.small(tr("경과율 · 사용률", "Elapsed · usage"));
                     });
-                    if let Some(n) = value(&data["used"]) {
-                        ui.add(
-                            egui::ProgressBar::new((n / 100.).min(1.))
-                                .desired_height(5.)
-                                .fill(c),
+                    let (outer, resp) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 211.), Sense::hover());
+                    let rect =
+                        Rect::from_min_max(outer.min + vec2(28., 8.), outer.max - vec2(24., 24.));
+                    if !rect.is_positive() {
+                        return;
+                    }
+                    let p = ui.painter_at(outer);
+                    let pos = |x: f32, y: f32| {
+                        pos2(
+                            rect.left() + rect.width() * x.clamp(0., 100.) / 100.,
+                            rect.bottom() - rect.height() * y.clamp(0., 100.) / 100.,
+                        )
+                    };
+                    let ref_line = [pos(0., 0.), pos(100., 100.)];
+                    p.add(egui::Shape::convex_polygon(
+                        vec![pos(0., 100.), ref_line[0], ref_line[1]],
+                        c.bad.gamma_multiply(0.05),
+                        Stroke::NONE,
+                    ));
+                    for y in [0., 50., 100.] {
+                        p.line_segment([pos(0., y), pos(100., y)], Stroke::new(1_f32, c.line));
+                        p.text(
+                            pos(0., y) - vec2(5., 0.),
+                            egui::Align2::RIGHT_CENTER,
+                            format!("{y:.0}"),
+                            egui::FontId::proportional(11.),
+                            c.meta,
                         );
                     }
-                }
-            }
-        }
-    });
-    ui.add_space(8.);
-    ui.columns(2, |cols| {
-        for (j, id, title) in [
-            (0, "5h", tr("5시간", "5 hours")),
-            (1, "7d", tr("주간", "7 days")),
-        ] {
-            let ui = &mut cols[j];
-            if ui.selectable_label(d["tab"] == id, title).clicked() {
-                *action = Some(id.into())
-            }
-            let (rect, resp) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 144.), Sense::hover());
-            let p = ui.painter_at(rect);
-            let pos = |x: f32, y: f32| {
-                pos2(
-                    rect.left() + rect.width() * x.clamp(0., 100.) / 100.,
-                    rect.bottom() - rect.height() * y.clamp(0., 100.) / 100.,
-                )
-            };
-            let edge = ui.visuals().widgets.noninteractive.bg_stroke;
-            for y in [0., 50., 100.] {
-                p.line_segment([pos(0., y), pos(100., y)], edge);
-            }
-            p.line_segment([pos(0., 0.), pos(100., 100.)], edge);
-            let mut tip = String::new();
-            let mut nearest = 24.;
-            for (i, name, color) in [(0, "Codex", BLUE), (1, "Claude", ORANGE)] {
-                let mut last = None;
-                for dot in list(&d["limits"][i][j]["dots"]) {
-                    if let (Some(x), Some(y)) = (value(&dot[0]), value(&dot[1])) {
-                        let here = pos(x, y);
-                        if let Some(before) = last {
-                            p.line_segment([before, here], Stroke::new(2_f32, color));
+                    let ticks = if j == 0 { 2 } else { 7 };
+                    for x in 0..=ticks {
+                        let n = x as f32 * 100. / ticks as f32;
+                        p.line_segment([pos(n, 0.), pos(n, 100.)], Stroke::new(1_f32, c.line));
+                        p.text(
+                            pos(n, 0.) + vec2(0., 6.),
+                            egui::Align2::CENTER_TOP,
+                            if j == 0 {
+                                format!("{n:.0}%")
+                            } else {
+                                format!("{x}D")
+                            },
+                            egui::FontId::proportional(11.),
+                            c.meta,
+                        );
+                    }
+                    p.extend(egui::Shape::dashed_line(
+                        &ref_line,
+                        Stroke::new(1_f32, c.outline),
+                        4.,
+                        5.,
+                    ));
+                    let mut tip = None;
+                    let mut nearest = 22.;
+                    let mut last_label = None;
+                    for (i, name, color) in [
+                        (0, "Codex", c.live),
+                        (
+                            1,
+                            "Claude",
+                            if ui.visuals().dark_mode {
+                                skin::rgb(0xf49971)
+                            } else {
+                                skin::rgb(0xb55325)
+                            },
+                        ),
+                    ] {
+                        let mut last = None;
+                        for dot in list(&d["limits"][i][j]["dots"]) {
+                            if let (Some(x), Some(y)) = (value(&dot[0]), value(&dot[1])) {
+                                let here = pos(x, y);
+                                if let Some(before) = last {
+                                    p.line_segment([before, here], Stroke::new(2_f32, color));
+                                }
+                                last = Some(here);
+                                if let Some(dist) = resp
+                                    .hover_pos()
+                                    .map(|m| m.distance(here))
+                                    .filter(|&v| v < nearest)
+                                {
+                                    nearest = dist;
+                                    tip =
+                                        Some((here, format!("{}   {name}   {y:.1}%", s(&dot[2]))));
+                                }
+                            }
                         }
-                        last = Some(here);
-                        if let Some(dist) = resp
-                            .hover_pos()
-                            .map(|m| m.distance(here))
-                            .filter(|&d| d < nearest)
-                        {
-                            nearest = dist;
-                            tip = format!("{}   {name}   {y:.1}%", s(&dot[2]));
+                        if let Some(dot) = last {
+                            p.circle(dot, 3.7, color, Stroke::new(1_f32, c.panel));
+                            let mut center = dot
+                                + vec2(
+                                    if dot.x + 56. > outer.right() {
+                                        -31.
+                                    } else {
+                                        31.
+                                    },
+                                    0.,
+                                );
+                            center.y = center.y.clamp(rect.top() + 9., rect.bottom() - 9.);
+                            if last_label.is_some_and(|v: egui::Pos2| {
+                                (center.y - v.y).abs() < 20. && (center.x - v.x).abs() < 50.
+                            }) {
+                                center.y += if center.y + 30. > rect.bottom() {
+                                    -20.
+                                } else {
+                                    20.
+                                };
+                            }
+                            let b = Rect::from_center_size(center, vec2(47., 18.));
+                            p.rect_filled(b, 4., color);
+                            p.text(
+                                center,
+                                egui::Align2::CENTER_CENTER,
+                                name,
+                                egui::FontId::proportional(11.),
+                                c.base,
+                            );
+                            last_label = Some(center);
                         }
                     }
-                }
-                if let Some(dot) = last {
-                    p.circle_filled(dot, 3.5, color);
-                }
+                    if let Some((point, title)) = tip {
+                        p.line_segment(
+                            [pos2(point.x, rect.bottom()), point],
+                            Stroke::new(1_f32, c.meta),
+                        );
+                        p.circle_stroke(point, 5., Stroke::new(1.5_f32, c.text));
+                        resp.on_hover_text(title);
+                    }
+                    if last_label.is_none() {
+                        empty(ui)
+                    } else {
+                        ui.small(tr(
+                            "점선은 균등 사용선입니다.",
+                            "Dashed line shows even usage.",
+                        ));
+                    }
+                });
             }
-            if !tip.is_empty() {
-                resp.on_hover_text(tip);
-            }
-            ui.weak(tr("경과율 → 사용률 %", "Elapsed → usage %"));
-        }
-    });
+        });
+    }
+    ui.add_space(7.);
+    ui.strong(tr("연결별 작업 기록", "Activity by provider"));
+    telemetry(ui, d);
 }
-
 fn timeline(ui: &mut Ui, d: &Value, action: &mut Option<String>) {
     let rows = list(&d["intervals"]);
     if rows.is_empty() {

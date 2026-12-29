@@ -9,7 +9,7 @@ use ureq::{
 };
 const RELEASE: &str = match option_env!("DAYDREAM_RELEASE") {
     Some(v) => v,
-    None => "1.11.0",
+    None => "1.12.0",
 };
 const REPO: &str = "https://github.com/ChungRyeung/DayDream/releases";
 const ENDPOINT: &str = "https://api.github.com/repos/ChungRyeung/DayDream/releases/latest";

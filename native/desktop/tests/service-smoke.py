@@ -164,6 +164,25 @@ def session_controls(app, cli, parent):
     print('PASS session home -> memory -> read-only context preview -> fresh child', flush=True)
 
 
+def expand_usage(app):
+    # Wide dashboards start with the inspector collapsed. Use the real
+    # header hit target before exercising the accessible detail controls.
+    time.sleep(.55)
+    if combo_boxes(app):
+        return
+    user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+    user.GetDpiForWindow.argtypes = [w.HWND]
+    user.GetClientRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+    h = find(app)
+    rect = w.RECT()
+    assert owned(app, h) and user.GetClientRect(h, c.byref(rect))
+    ratio = user.GetDpiForWindow(h) / 96
+    point = int(rect.right - 82*ratio) + (int(30*ratio) << 16)
+    for msg in (0x201, 0x202):
+        assert owned(app, h) and user.PostMessageW(h, msg, int(msg == 0x201), point)
+    time.sleep(.25)
+
+
 def dashboard_tabs(app):
     # Exercise the actual Direct2D tabs as well as the accessible form controls.
     user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
@@ -187,6 +206,7 @@ def dashboard_tabs(app):
             click(app, '모델 비교 및 배정')
             find(app, '비용 예상')
             click(app, '플랜 사용량')
+            expand_usage(app)
             find(app, '역할 배정')
         if index == 6:
             time.sleep(2.3)
@@ -197,6 +217,7 @@ def dashboard_tabs(app):
 def usage_controls(app):
     click(app, '실행 목록')
     click(app, '사용량')
+    expand_usage(app)
     await_text(app, '제공사 합계')
     assert '선택한 기간과 범위에 기록이 없습니다.' in body(app)
     dashboard_tabs(app)
@@ -229,6 +250,7 @@ def usage_controls(app):
     await_text(app, '계정 한도 · 5시간')
     assert all(name + '  조회 전' in body(app) for name in ('codex', 'claude', 'ollama'))
     click(app, '돌아가기')
+    expand_usage(app)
     find(app, '필터')
     click(app, '현재 실행')
     find(app, '개입 · 관리')
@@ -303,6 +325,76 @@ def advanced_controls(app, cli):
     print('PASS native toolbar -> visual branch -> ports -> save -> start -> answer -> Claude ready, Codex skipped', flush=True)
 
 
+def detail_controls(app, cli):
+    find(app, '실행 검토')
+    click(app, '환경 설정')
+    settings = find(app, dialog='#32770')
+    post(app, settings, 0x111, 111)  # Stage English.
+    post(app, settings, 0x111, 2)    # Cancel, retaining the original language.
+    find(app, '실행 검토')
+    click(app, '캔버스')
+    find(app, '새 캔버스')
+    click(app, '새 캔버스')
+    find(app, '새로 만들기')
+    picker = edits(app, True)[0]
+    assert owned(app, picker) and send(picker, 12, 0, c.create_unicode_buffer('로컬 모델 팀'))
+    click(app, '○    로컬 모델 팀\r\n02  /  25')
+    boxes = combo_boxes(app)
+    assert len(boxes) == 1 and owned(app, boxes[0])
+    result = c.c_size_t()
+    assert user.SendMessageTimeoutW(boxes[0], 0x0147, 0, 0, 2, 1000, c.byref(result))
+    assert result.value == 1, 'List selection must update the canonical combo'
+    click(app, '새로 만들기')
+    dialog = find(app, dialog='#32770')
+    post(app, dialog, 0x111, 7)
+    find(app, '새로 만들기')
+    click(app, '관리 창 닫기')
+    for label, marker in [('실행 목록', '저장된 실행이 없습니다'), ('스킬 관리', '등록 0개'),
+                          ('개인 봇', '일정으로 시작한'), ('휴대폰 연결', '원격 제어 꺼짐'), ('프로젝트', '기억한 폴더')]:
+        click(app, label)
+        find(app, '관리 창 닫기')
+        await_text(app, marker)
+        assert 'OTHER_DAEMON' not in body(app)
+        click(app, '관리 창 닫기')
+        await_text(app, '노드를 더블 클릭')
+    assert not cli('list').strip()
+    print('PASS settings cancel, template filter, card selection, confirmation cancel and management panels', flush=True)
+
+
+def composer_controls(app, project, cli):
+    find(app, '실행 검토')
+    user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+    user.GetDpiForWindow.argtypes = [w.HWND]
+    user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
+    h = find(app)
+    ratio = user.GetDpiForWindow(h) / 96
+    assert owned(app, h) and user.SetWindowPos(h, None, 0, 0, int(1310*ratio), int(800*ratio), 0x16)
+    time.sleep(.35)
+    values = [str(project), 'app.py', '', 'Change answer to 2 in app.py', '']
+    fields = edits(app, True)
+    assert len(fields) == len(values)
+    for control, value in zip(fields, values):
+        assert owned(app, control) and send(control, 12, 0, c.create_unicode_buffer(value))
+    click(app, '명령  Ctrl+K')
+    find(app, '검색')
+    text(app, 'canvas')
+    click(app, '워크플로우 캔버스')
+    find(app, '스킬 관리')
+    click(app, '새 실행')
+    find(app, '실행 검토')
+    assert len(edits(app, True)) == len(values)
+    for control, value in zip(edits(app, True), values):
+        buf = c.create_unicode_buffer(1024)
+        assert owned(app, control)
+        send(control, 13, len(buf), buf)
+        assert buf.value == value, 'Form changed during navigation'
+    click(app, '실행 검토')
+    find(app, '실행 시작')
+    await_text(app, 'app.py')
+    assert not cli('list').strip(), 'Review unexpectedly started a run'
+    print('PASS new run -> command search -> canvas -> retained draft -> review only', flush=True)
+
+
 def main(launcher):
     print('BEGIN isolated native smoke', flush=True)
     renderer = launcher.parent / 'dist' / 'DayDream-Native-windows-x64.exe'
@@ -343,6 +435,14 @@ def main(launcher):
             assert endpoint.exists(), 'Temporary service did not start'
             assert not cli('list').strip()
             print('  Opening packaged renderer', flush=True)
+            if '--compose' in sys.argv or '--details' in sys.argv:
+                app = subprocess.Popen([renderer, '--standalone'], env=env, cwd=work,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if '--details' in sys.argv:
+                    detail_controls(app, cli)
+                else:
+                    composer_controls(app, project, cli)
+                return
             app = subprocess.Popen([renderer, '--standalone', project], env=env, cwd=work,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             await_text(app, '노드를 더블 클릭')
@@ -403,6 +503,7 @@ def main(launcher):
             click(app, '전체 출력')
             await_text(app, 'Fixture plan')
             click(app, '노드로')
+            await_text(app, '노드  d2    시도  #')
             post(app, find(app), 0x100, 0x27)
             await_text(app, '노드  d3    시도  #')
             print('PASS live canvas selection -> matching participant output -> next role', flush=True)

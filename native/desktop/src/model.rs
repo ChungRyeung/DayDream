@@ -203,8 +203,27 @@ impl Preview {
         self.split * self.width
     }
     pub fn layout(&mut self, w: f32, h: f32) {
+        let resize = self.live.is_some() && (w != self.width || h != self.height);
+        let previous = resize.then(|| self.live_graph().inset(10.));
         self.width = w.max(1.);
         self.height = h.max(1.);
+        if let Some(old) = previous {
+            let canvas = self.live_graph().inset(10.);
+            if let Some(l) = &mut self.live
+                && l.zoom > 1.
+                && old.w > 0.
+                && old.h > 0.
+                && canvas.w > 0.
+                && canvas.h > 0.
+            {
+                let ratio = l.wiring.fit(old) / l.wiring.fit(canvas);
+                l.zoom = (l.zoom * ratio).clamp(1., 6.);
+                l.pan.0 *= canvas.w / old.w;
+                l.pan.1 *= canvas.h / old.h;
+                l.bound(canvas);
+                self.reveal_role();
+            }
+        }
         for i in 0..self.count {
             let area = self.pane(i);
             self.panes[i].resize(area, self.zoom);

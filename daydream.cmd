@@ -2,7 +2,7 @@
 setlocal DisableDelayedExpansion
 if defined AC_STUDIO_PREVIEW goto legacy
 if defined DD_COMPATIBILITY goto previous
-set "DD_NATIVE=%~dp0dist\DayDream-1.11.0-native-windows-x64\DayDream.exe"
+set "DD_NATIVE=%~dp0dist\DayDream-1.12.0-native-windows-x64\DayDream.exe"
 if not exist "%DD_NATIVE%" goto previous
 if /i "%~1"=="ui" goto board
 if /i "%~1"=="native" goto board

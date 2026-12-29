@@ -1,5 +1,81 @@
 use super::*;
 
+fn composer_form(s: &State) -> work::Form {
+    let frame = s.compose_page().frame(8);
+    work::Form::parse(frame.strip_prefix("FORM\t").unwrap()).unwrap()
+}
+
+#[test]
+fn composer_review_and_role_use_one_validated_graph() {
+    let temp = Fixture::new();
+    let mut s = State {
+        screen: Screen::Compose,
+        selection: vec![0],
+        ..State::default()
+    };
+    let form = composer_form(&s);
+    let mut fields: Vec<_> = form.fields.iter().map(|f| f.value.clone()).collect();
+    fields[1] = temp.project().dir;
+    fields[2] = "app.mjs".into();
+    fields[3] = "app.test.mjs".into();
+    fields[4] = "구현 후 검토".into();
+    let nav = form.request(true, 24, &fields).unwrap();
+    assert!(s.apply(&s.compose_page(), 9, &nav).is_err());
+    assert!(s.project.dir.is_empty());
+    s.compose_action("compose.review", &fields).unwrap();
+    assert!(matches!(s.screen, Screen::Full));
+    assert_eq!(s.draft.files, ["app.mjs"]);
+    assert_eq!(s.draft.tests, ["app.test.mjs"]);
+    assert!(
+        s.draft
+            .nodes
+            .iter()
+            .any(|n| n.kind == "input" && n.task == fields[4])
+    );
+    assert!(s.runner.snap.run.is_empty());
+    let before = s.draft.clone();
+    s.screen = Screen::Compose;
+    fields[2] = ".env".into();
+    assert!(s.compose_action("compose.canvas", &fields).is_err());
+    assert!(s.draft == before);
+    assert_eq!(composer_form(&s).fields[2].value, ".env");
+    fields[2] = "app.mjs".into();
+    fields[7] = form.fields[7].choices[0].1.clone();
+    s.compose_action("compose.role", &fields).unwrap();
+    assert!(matches!(s.screen, Screen::Edit));
+    assert_eq!(s.selection[0].to_string(), fields[7]);
+    assert!(!s.composer.pending());
+}
+
+#[test]
+fn composer_keeps_notes_but_respects_newer_canvas_scope() {
+    let mut s = State {
+        screen: Screen::Compose,
+        ..State::default()
+    };
+    let mut values: Vec<_> = composer_form(&s)
+        .fields
+        .into_iter()
+        .map(|f| f.value)
+        .collect();
+    values[4] = "메모 유지".into();
+    s.remember_form(&values).unwrap();
+    s.screen = Screen::Home;
+    s.draft.local_only = true;
+    s.changed();
+    let form = composer_form(&s);
+    assert_eq!(form.fields[4].value, values[4]);
+    assert_eq!(form.fields[6].value, "local");
+    s.screen = Screen::Commands;
+    s.command_action("command.filter", &["usage".into()])
+        .unwrap();
+    assert!(s.command_page().frame(12).contains(&work::encode("n18")));
+    assert!(
+        s.command_action("command.open", &["usage".into(), "n7".into()])
+            .is_err()
+    );
+}
+
 #[test]
 fn linked_run_tracks_position_changes_but_never_a_different_task_or_project() {
     let mut s = State::default();

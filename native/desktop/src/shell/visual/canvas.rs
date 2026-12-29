@@ -571,10 +571,12 @@ impl Overlay {
         for y in [53., 98.] {
             p.rect(0., y, w, 1., LINE)
         }
-        p.rounded(15., 11., 31., 31., 8., 0x26282b);
-        p.rounded(22., 17., 18., 19., 9., TEXT);
-        p.rect(22., 17., 9., 19., TEXT);
-        p.text("✦", 23., 14., 19., 24., 14., true, false, PAPER);
+        if !crate::standalone::native_core() || v.width < 540. {
+            p.rounded(15., 11., 31., 31., 8., 0x26282b);
+            p.rounded(22., 17., 18., 19., 9., TEXT);
+            p.rect(22., 17., 9., 19., TEXT);
+            p.text("✦", 23., 14., 19., 24., 14., true, false, PAPER);
+        }
         p.text("DayDream", 55., 0., 90., 53., 15., true, false, TEXT);
         if w > 810. {
             p.text("/", 146., 0., 19., 53., 16., false, false, 0x777a82);

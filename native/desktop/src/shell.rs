@@ -18,7 +18,7 @@ use crate::{
 use std::cell::RefCell;
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::{Com::*, LibraryLoader::GetModuleHandleW},
         UI::{
@@ -119,6 +119,7 @@ impl Window {
                 .as_ref()
                 .map_or(width, |d| d.layout(width, height, px, self.font));
             self.overlay.folded = self.desk.as_ref().is_some_and(|d| d.folded);
+            self.overlay.usage_details = self.desk.as_ref().is_some_and(|d| d.usage_details);
             self.view.layout(avail, height);
             let b = self.view.edit();
             let g = self.view.graph();
@@ -150,10 +151,19 @@ impl Window {
         if self.painter.is_none() {
             self.painter = Some(Painter::new(hwnd, self.width, self.height, self.dpi)?);
         }
+        if let Some(d) = self.desk.as_ref()
+            && d.composing()
+        {
+            return d.compose_paint(
+                self.painter.as_ref().expect("initialized"),
+                self.view.width,
+                self.view.height,
+            );
+        }
         if let Some(p) = self.painter.as_ref()
             && self.overlay.active()
         {
-            return self.overlay.paint(p, &self.view);
+            return self.overlay.paint(p, &self.view, self.desk.as_ref());
         }
         scene::paint(
             self.painter.as_ref().expect("target initialized"),
@@ -260,8 +270,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
+            WM_MEASUREITEM if l.0 != 0 => {
+                if desk::fields::measure(hwnd, &mut *(l.0 as *mut _)) {
+                    return LRESULT(1);
+                }
+            }
             WM_DRAWITEM if l.0 != 0 => {
-                if desk::draw_button(&*(l.0 as *const _)) {
+                let item = &*(l.0 as *const _);
+                if desk::fields::draw_choice(item) || desk::draw_button(item) {
                     return LRESULT(1);
                 }
             }
@@ -270,8 +286,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 // for high contrast, non-workbench controls and popup menus.
                 if with_window(|app| app.desk.is_some() && !app.view.contrast) == Some(true) {
                     let dc = HDC(w.0 as _);
+                    let info = with_window(|app| {
+                        app.desk.as_ref().is_some_and(|d| {
+                            d.detail_body(HWND(l.0 as _), app.view.width, app.view.height)
+                        })
+                    })
+                    .unwrap_or_default();
                     let bg = COLORREF(
-                        color(if msg != WM_CTLCOLORSTATIC {
+                        color(if info {
+                            0x17181a
+                        } else if msg != WM_CTLCOLORSTATIC {
                             0x1a1b1e
                         } else {
                             0x1e1f22
@@ -332,6 +356,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 with_window(|app| {
                     if app.outline.open && app.outline.control.0 as isize == l.0 {
                         app.outline.selection_changed();
+                    } else if l.0 != 0 {
+                        // CBN_SELCHANGE and LBN_SELCHANGE share a numeric code.
+                        app.raw_changed(HWND(l.0 as _));
                     }
                 });
                 return LRESULT(0);
@@ -350,7 +377,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             }
             WM_CLOSE => {
                 if crate::standalone::active()
-                    && crate::standalone::DIRTY.load(std::sync::atomic::Ordering::Acquire)
+                    && (crate::standalone::DIRTY.load(std::sync::atomic::Ordering::Acquire)
+                        || with_window(|app| {
+                            app.desk.as_ref().is_some_and(desk::Desk::edited_form)
+                        }) == Some(true))
                     && MessageBoxW(
                         Some(hwnd),
                         w!("저장하지 않은 캔버스 변경을 버리고 닫을까요?"),
@@ -478,6 +508,7 @@ fn create() -> Result<(HWND, HWND)> {
             dragging: false,
         };
         app.view.english = crate::prefs::english();
+        app.view.contrast = crate::prefs::load("theme").as_deref() == Some("contrast");
         palette::select(crate::prefs::light());
         app.layout(hwnd)?;
         crate::access::label_editor(edit, &app.view);

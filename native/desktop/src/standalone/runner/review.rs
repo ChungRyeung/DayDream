@@ -120,9 +120,17 @@ impl Runner {
             "작업 폴더",
             format!(
                 "현재 캔버스  {}\n저장 버전  {}\n현재 실행  {}\n\n기억한 폴더  {} / 24\n기본 팀은 저장한 캔버스 버전을 엽니다. 실행 이어보기는 선택한 노드로 돌아가며 종료한 CLI를 다시 실행하지 않습니다.",
-                self.path,
-                self.ticket,
-                here,
+                if self.path.is_empty() {
+                    "—"
+                } else {
+                    &self.path
+                },
+                if self.ticket.is_empty() {
+                    "—"
+                } else {
+                    &self.ticket
+                },
+                if here.is_empty() { "—" } else { &here },
                 self.choices.len()
             ),
         );

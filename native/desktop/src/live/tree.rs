@@ -275,7 +275,7 @@ impl Preview {
     }
     pub(super) fn swarm_index(&self) -> Option<(&Tree, usize, usize)> {
         let live = self.live.as_ref()?;
-        let cols = ((self.boundary() - 88.) / 47.).floor() as usize;
+        let cols = ((self.boundary() - 76.) / 49.).floor() as usize;
         if self.height < 570. || cols < 2 || live.mirror.graph().saved || live.tree.swarm.is_empty()
         {
             return None;

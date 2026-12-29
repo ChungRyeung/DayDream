@@ -10,11 +10,15 @@ use windows::Win32::UI::Shell::{
     FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
     SIGDN_FILESYSPATH,
 };
+mod compose;
+mod confirm;
 mod controls;
+mod dialog;
 mod editor;
-mod fields;
+pub(super) mod fields;
 mod icons;
 mod settings;
+mod shelf;
 mod typing;
 use controls::{create, edit, place, read, set};
 pub(super) use typing::COMMIT;
@@ -60,6 +64,13 @@ pub(super) struct Desk {
     monitor: HWND,
     theme: HWND,
     settings: HWND,
+    home: HWND,
+    links: Vec<(HWND, usize, usize)>,
+    pub(super) usage_details: bool,
+    shelf: Option<shelf::Shelf>,
+    info: std::cell::Cell<[f32; 4]>,
+    dismiss: HWND,
+    back_home: bool,
     jump: HWND,
     focus: HWND,
     pub(super) folded: bool,
@@ -89,6 +100,7 @@ enum Intent {
     Capture(HWND),
     Palette,
     Settings,
+    Shelf(HWND),
     CardPage(bool),
     Focus,
 }
@@ -129,6 +141,13 @@ impl Desk {
                 },
             )?,
             settings: create(parent, 'b', "환경 설정")?,
+            home: create(parent, 'b', "새 실행")?,
+            links: Vec::new(),
+            usage_details: false,
+            shelf: None,
+            info: std::cell::Cell::new([0.; 4]),
+            dismiss: create(parent, 'b', "관리 창 닫기")?,
+            back_home: false,
             jump: create(parent, 'b', "참여 CLI")?,
             focus: create(parent, 'b', "집중 화면")?,
             folded: false,
@@ -175,6 +194,8 @@ impl Desk {
                 .nav
                 .iter()
                 .chain(&self.actions)
+                .chain(self.links.iter().map(|(h, _, _)| h))
+                .chain([&self.home, &self.dismiss])
                 .chain(&self.paging)
                 .chain(self.cards.iter().map(|(h, _)| h))
                 .chain(std::iter::once(&self.monitor))
@@ -199,8 +220,9 @@ impl Desk {
         if self.waiting {
             return true;
         }
-        let Some(frame) = self.form.request(true, index, &[]) else {
-            return false;
+        let Some(frame) = self.nav_frame(index) else {
+            set(self.status, "입력 길이와 선택 항목을 확인하세요.");
+            return true;
         };
         self.lock(true);
         pipe::emit(&frame)
@@ -224,8 +246,20 @@ impl Desk {
         if form.revision <= self.form.revision {
             return Err(Error::new(E_FAIL, "Stale form"));
         }
+        if self.composing() {
+            self.back_home = true
+        } else if !crate::work::manager(&self.form.title) {
+            self.back_home = false
+        }
+        if let Some(shelf) = self.shelf.take() {
+            shelf.destroy()?;
+        }
+        let collection = form.collection();
         // SAFETY: children of this live parent are created on its UI thread.
         unsafe {
+            for (h, _, _) in self.links.drain(..) {
+                DestroyWindow(h)?
+            }
             for row in self.rows.drain(..) {
                 for h in [Some(row.input), Some(row.label), row.browse]
                     .into_iter()
@@ -251,12 +285,20 @@ impl Desk {
         if read(self.body).as_deref() != Some(form.text.replace("\r\n", "\n").as_str()) {
             return Err(Error::new(E_FAIL, "Incomplete workbench page"));
         }
+        if let Some(items) = collection {
+            self.shelf = Some(shelf::Shelf::new(self.parent, items)?);
+        }
         for f in &form.fields {
             let label = create(self.parent, 's', crate::prefs::label(&f.label))?;
             let input = if f.kind == 'c' {
                 controls::combo(self.parent, f)?
             } else {
-                edit(self.parent, f.kind, &f.value)?
+                let kind = if f.kind == 'm' && form.title == "새 실행" {
+                    'u'
+                } else {
+                    f.kind
+                };
+                edit(self.parent, kind, &f.value)?
             };
             let browse = match f.kind {
                 'f' => Some(create(self.parent, 'b', "찾기")?),
@@ -274,7 +316,21 @@ impl Desk {
         for (label, _) in &form.actions {
             self.actions.push(create(self.parent, 'b', label)?)
         }
+        if form.title != "사용량 대시보드" && !form.title.starts_with("사용량") {
+            self.usage_details = false;
+        }
+        self.canvas = false;
         self.form = form;
+        if self.composing() {
+            self.compose_controls()?;
+        } else if self.form.title == "명령 팔레트"
+            && self.form.fields.len() == 2
+            && self.form.actions.len() == 3
+        {
+            for (index, (name, _)) in self.form.fields[1].choices.iter().take(18).enumerate() {
+                self.links.push((create(self.parent, 'b', name)?, 1, index));
+            }
+        }
         self.keyboard = Keyboard::default();
         self.lock(false);
         Ok(())
@@ -308,9 +364,40 @@ impl Desk {
         Ok(())
     }
     pub(super) fn layout(&self, width: f32, height: f32, scale: f32, font: HFONT) -> f32 {
+        palette::select(self.bright);
+        if !self.dialog(width, height) {
+            compose::hide(self.dismiss);
+            if let Some(s) = &self.shelf {
+                s.hide()
+            }
+        }
+        if self.composing() {
+            self.compose_layout(width, height, scale, font);
+            return width;
+        }
+        if self.dialog(width, height) {
+            self.dialog_layout(width, height, scale, font);
+            return width;
+        }
+        for &(b, _, _) in &self.links {
+            compose::hide(b)
+        }
+        if self.form.title == "사용량 대시보드"
+            && width >= 940.
+            && height >= 550.
+            && !self.usage_details
+            && !self.wide
+        {
+            self.hide_controls();
+            return width;
+        }
+        if self.nav.len() == 18 && !self.wide && width >= 940. && height >= 550. && self.canvas {
+            place(self.home, font, scale, [7., 11., 31., 31.]);
+        } else {
+            compose::hide(self.home)
+        }
         let modern =
             self.canvas && self.nav.len() == 18 && !self.wide && width >= 940. && height >= 550.;
-        palette::select(self.bright);
         let board = modern && self.form.title == "로컬 작업실" && self.rows.len() == 3;
         let usage = self.form.title.starts_with("사용량")
             && self.nav.len() == 18
@@ -567,6 +654,55 @@ impl Desk {
             return None;
         }
         let rev = self.form.revision;
+        if src == self.dismiss {
+            let nav = if self.form.title == "명령 팔레트" {
+                24
+            } else if self.back_home {
+                23
+            } else {
+                7
+            };
+            let confirm = if self.form.title != "명령 팔레트"
+                && self.rows.iter().zip(&self.form.fields).any(|(row, f)| {
+                    matches!(f.kind, 'e' | 'm' | 'f')
+                        && read(row.input).is_none_or(|s| s != f.value.replace("\r\n", "\n"))
+                }) {
+                if crate::prefs::english() {
+                    "Discard unsaved changes in this panel?"
+                } else {
+                    "이 창에서 입력한 내용을 저장하지 않고 닫을까요?"
+                }
+            } else {
+                ""
+            };
+            return Some(Intent::Action(rev, confirm.into(), self.nav_frame(nav)?));
+        }
+        if self.shelf.as_ref().is_some_and(|s| s.contains(src)) {
+            return Some(Intent::Shelf(src));
+        }
+        if src == self.home {
+            return Some(Intent::Action(rev, String::new(), self.nav_frame(23)?));
+        }
+        if let Some((_, field, pick)) = self.links.iter().find(|(h, _, _)| *h == src) {
+            let i = match field {
+                1 if self.form.title == "명령 팔레트" => 0,
+                10 => return Some(Intent::Action(rev, String::new(), self.nav_frame(24)?)),
+                7 => 3,
+                8 => 4,
+                0 => 7,
+                _ => return None,
+            };
+            // SAFETY: indices are taken from the current revision's combo choices.
+            unsafe {
+                SendMessageW(
+                    self.rows[*field].input,
+                    CB_SETCURSEL,
+                    Some(WPARAM(*pick)),
+                    None,
+                );
+            }
+            return self.intent(self.actions[i]);
+        }
         if let Some((_, index)) = self.cards.iter().find(|(h, _)| *h == src) {
             return Some(Intent::Action(
                 rev,
@@ -597,11 +733,7 @@ impl Desk {
             ));
         }
         if src == self.monitor {
-            return Some(Intent::Action(
-                rev,
-                String::new(),
-                self.form.request(true, 14, &[])?,
-            ));
+            return Some(Intent::Action(rev, String::new(), self.nav_frame(14)?));
         }
         if let Some(i) = self.nav.iter().position(|&b| b == src) {
             if i == 8 && self.canvas && self.form.title == "로컬 작업실" && self.rows.len() == 3
@@ -616,8 +748,7 @@ impl Desk {
             return Some(Intent::Action(
                 rev,
                 String::new(),
-                self.form
-                    .request(true, if i >= 12 { i + 3 } else { i }, &[])?,
+                self.nav_frame(if i >= 12 { i + 3 } else { i })?,
             ));
         }
         if let Some(i) = self.rows.iter().position(|r| r.browse == Some(src)) {
@@ -629,8 +760,18 @@ impl Desk {
             });
         }
         let i = self.actions.iter().position(|&b| b == src)?;
-        let values = self
-            .rows
+        let values = self.values();
+        let Some(frame) = values.and_then(|values| self.form.request(false, i, &values)) else {
+            set(
+                self.status,
+                "선택 항목과 입력 길이(칸당 64 KiB)를 확인하세요.",
+            );
+            return None;
+        };
+        Some(Intent::Action(rev, self.form.actions[i].1.clone(), frame))
+    }
+    fn values(&self) -> Option<Vec<String>> {
+        self.rows
             .iter()
             .zip(&self.form.fields)
             .map(|(r, f)| {
@@ -640,15 +781,14 @@ impl Desk {
                     read(r.input)
                 }
             })
-            .collect::<Option<Vec<_>>>();
-        let Some(frame) = values.and_then(|values| self.form.request(false, i, &values)) else {
-            set(
-                self.status,
-                "선택 항목과 입력 길이(칸당 64 KiB)를 확인하세요.",
-            );
-            return None;
-        };
-        Some(Intent::Action(rev, self.form.actions[i].1.clone(), frame))
+            .collect()
+    }
+    fn nav_frame(&self, index: usize) -> Option<String> {
+        if self.composing() {
+            self.form.request(true, index, &self.values()?)
+        } else {
+            self.form.request(true, index, &[])
+        }
     }
 }
 fn folder(hwnd: HWND) -> Result<String> {
@@ -680,6 +820,17 @@ pub(super) fn press(hwnd: HWND, src: HWND) {
     };
     match intent {
         Intent::Settings => {}
+        Intent::Shelf(button) => {
+            with_window(|app| {
+                if let Some(d) = &app.desk
+                    && let Some(s) = &d.shelf
+                {
+                    s.pick(d, button);
+                    d.refresh_shelf(app.view.width, app.view.height, app.scale(), app.font);
+                    app.redraw(hwnd);
+                }
+            });
+        }
         Intent::CardPage(next) => {
             with_window(|app| {
                 if let Some(d) = &app.desk {
@@ -754,20 +905,8 @@ pub(super) fn press(hwnd: HWND, src: HWND) {
             });
         }
         Intent::Action(rev, confirm, frame) => {
-            if !confirm.is_empty() {
-                let msg = windows::core::HSTRING::from(crate::prefs::label(&confirm));
-                // SAFETY: no window state is borrowed across the nested modal loop.
-                if unsafe {
-                    MessageBoxW(
-                        Some(hwnd),
-                        &msg,
-                        w!("DayDream · 작업 확인"),
-                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-                    )
-                } != IDYES
-                {
-                    return;
-                }
+            if !confirm.is_empty() && !confirm::ask(hwnd, crate::prefs::label(&confirm)) {
+                return;
             }
             with_window(|app| {
                 if let Some(d) = &mut app.desk
@@ -823,8 +962,19 @@ impl Window {
         } else if let Some(raw) = line.strip_prefix("VIS\t") {
             self.overlay.install(raw, d.form.revision)?;
             d.sync_cards(&self.overlay).ok()?;
+            let search = if d.form.title == "명령 팔레트" {
+                d.rows.first().map(|r| r.input)
+            } else {
+                None
+            };
             self.layout(hwnd).ok()?;
             self.outline.close(&self.view);
+            if let Some(input) = search {
+                // SAFETY: focus the search box belonging to the new form, never a terminal.
+                unsafe {
+                    let _ = SetFocus(Some(input));
+                }
+            }
             self.redraw(hwnd)
         } else if let Some(raw) = line.strip_prefix("FORM\t") {
             let f = Form::parse(raw)?;

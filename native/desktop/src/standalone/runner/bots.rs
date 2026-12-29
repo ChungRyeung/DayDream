@@ -149,6 +149,20 @@ impl Runner {
         self.bot("rt.bots", &[])?;
         Ok(msg)
     }
+    fn bot_summary(&self) -> &str {
+        if self.data.trim().is_empty()
+            || (self.data.starts_with("이전 개인 봇 설정\n")
+                && self.data.trim_end().ends_with("저장된 기록이 없습니다."))
+        {
+            if crate::prefs::english() {
+                "No saved bots yet. Save a workflow from the run review."
+            } else {
+                "내 봇 0개  ·  실행 준비에서 ‘봇으로 저장’을 선택하세요."
+            }
+        } else {
+            &self.data
+        }
+    }
     pub(super) fn bot_page(&self) -> Page {
         match &self.settings_panel {
             Panel::Legacy => {
@@ -195,7 +209,7 @@ impl Runner {
                     "봇 · 자동화 설정",
                     format!(
                         "{}\n\n예약과 웹훅은 한 번에 하나만 사용합니다. 웹훅은 HTTPS 프록시와 PC 환경 변수 설정이 필요합니다. 로컬 자동 진행은 PC 전용 로컬 워크플로우에서만 사용할 수 있습니다.",
-                        self.data
+                        self.bot_summary()
                     ),
                 );
                 q.entry("봇 이름", 'e', &self.bot_name);
@@ -267,8 +281,8 @@ impl Runner {
         let mut q = Page::new(
             "개인 봇 · 일정",
             format!(
-                "{}\n\n실행 준비에서 현재 캔버스를 봇으로 저장할 수 있습니다. 일정이 시작한 실행도 CLI 호출과 적용은 직접 확인하세요. 기억에는 비밀값을 넣지 마세요.",
-                self.data
+                "{}\n\n일정으로 시작한 작업도 CLI 호출과 코드 적용은 직접 확인하세요. 기억에는 비밀값을 넣지 마세요.",
+                self.bot_summary()
             ),
         );
         q.entry("봇 이름", 'e', &self.bot_name);

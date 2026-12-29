@@ -205,6 +205,7 @@ pub(super) struct Overlay {
     pinned: Option<Point>,
     offset: usize,
     pub(super) folded: bool,
+    pub(super) usage_details: bool,
 }
 fn event(kind: &str, index: usize, x: f32, y: f32, other: usize) -> String {
     let limited = |f: f32| f.round().clamp(-999999., 999999.) as i32;
@@ -254,8 +255,18 @@ impl Overlay {
     pub(super) fn install(&mut self, raw: &str, rev: u64) -> Option<()> {
         let data = parse(raw, rev)?;
         if let (Some(Data::Usage(old)), Data::Usage(new)) = (&self.data, &data)
-            && old["tab"] == new["tab"]
-            && old["page"] == new["page"]
+            && [
+                "tab",
+                "page",
+                "periodKey",
+                "metricKey",
+                "scope",
+                "model",
+                "role",
+                "provider",
+            ]
+            .iter()
+            .all(|&key| old[key] == new[key])
         {
             self.data = Some(data);
             return Some(());
@@ -312,7 +323,7 @@ impl Overlay {
     }
     fn press(&mut self, v: &Preview, p: Point, ctrl: bool, double: bool) -> Option<String> {
         if let Some(Data::Usage(data)) = &self.data {
-            if let Some(tab) = dashboard::action(data, v.width, p) {
+            if let Some(tab) = dashboard::action(data, v.width, v.height, p) {
                 return Some(format!("usage\t{tab}"));
             }
             if (double || ctrl)
@@ -472,6 +483,33 @@ impl Overlay {
 }
 impl Window {
     fn graph_event(&mut self, hwnd: HWND, action: Option<String>) {
+        match action.as_deref() {
+            Some("usage\tdetails") => {
+                // When the standard sidebar must remain on screen, let the
+                // same control open its full-width F10 view instead.
+                if self.width as f32 / self.scale() < 940.
+                    || self.height as f32 / self.scale() < 550.
+                {
+                    self.expand(hwnd);
+                    return;
+                }
+                if let Some(d) = &mut self.desk {
+                    d.usage_details = !d.usage_details;
+                    self.overlay.pinned = None;
+                    let _ = self.layout(hwnd);
+                }
+                self.redraw(hwnd);
+                return;
+            }
+            Some("usage\tclose") => {
+                if self.desk.as_mut().is_some_and(|d| !d.nav(7)) {
+                    self.end_stream(hwnd, true)
+                }
+                self.redraw(hwnd);
+                return;
+            }
+            _ => {}
+        }
         if let Some(e) = action
             && let Some(d) = &mut self.desk
             && !d.edit_graph(e)
@@ -512,7 +550,7 @@ impl Window {
                         o.offset = o
                             .offset
                             .saturating_add_signed(if l.0 > 0 { -3 } else { 3 })
-                            .min(dashboard::max_offset(data, v.height));
+                            .min(dashboard::max_offset(data, v.width, v.height));
                         o.pinned = None;
                         self.redraw(hwnd);
                         return;
@@ -572,12 +610,20 @@ impl Window {
                 return;
             }
             match key {
-                VK_ESCAPE => o.pinned = None,
+                VK_ESCAPE => {
+                    if o.pinned.take().is_none() {
+                        return self.graph_event(hwnd, Some("usage\tclose".into()));
+                    }
+                }
                 VK_UP | VK_DOWN => {
                     o.offset = o
                         .offset
                         .saturating_add_signed(if key == VK_UP { -1 } else { 1 })
-                        .min(dashboard::max_offset(data, self.view.height));
+                        .min(dashboard::max_offset(
+                            data,
+                            self.view.width,
+                            self.view.height,
+                        ));
                     o.pinned = None;
                 }
                 VK_LEFT | VK_RIGHT => {

@@ -6,7 +6,12 @@ const BG: u32 = 0x17181a;
 const TEAL: u32 = 0xa5e4cf;
 const COLORS: [u32; 6] = [0x83acff, TEAL, 0xf7b37e, 0xc8afff, 0xfb89ae, 0xedd575];
 impl Overlay {
-    pub(in crate::shell) fn paint(&mut self, p: &Painter, v: &Preview) -> Result<()> {
+    pub(in crate::shell) fn paint(
+        &mut self,
+        p: &Painter,
+        v: &Preview,
+        desk: Option<&desk::Desk>,
+    ) -> Result<()> {
         if self.camera.k == 0. || self.fitted.is_some_and(|size| size != (v.width, v.height)) {
             self.fit(v)
         }
@@ -51,6 +56,11 @@ impl Overlay {
             Some(Data::Usage(d)) => dashboard::draw(self, p, v, d),
             Some(Data::Chart(c)) => self.chart(p, v, c),
             None => {}
+        }
+        if let Some(d) = desk
+            && d.dialog(w, h)
+        {
+            d.dialog_paint(p, w, h);
         }
         p.end()
     }

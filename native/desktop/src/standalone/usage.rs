@@ -137,6 +137,11 @@ impl Runner {
         if self.meter_visible() {
             return self.meter_frame(rev);
         }
+        if self.usage.panel != Panel::Main && self.usage.chart.starts_with('{') {
+            let mut data = serde_json::from_str::<serde_json::Value>(&self.usage.chart).ok()?;
+            data["subPanel"] = true.into();
+            return frame(&data.to_string(), rev);
+        }
         frame(&self.usage.chart, rev)
     }
     pub(in crate::standalone) fn meter_visible(&self) -> bool {
@@ -201,7 +206,15 @@ impl Runner {
             .ok()
             .and_then(|v| v["page"].as_u64())
             .unwrap_or(0) as usize;
-        candidate.chart = chart.into();
+        candidate.chart = if chart.starts_with('{') {
+            let mut data = serde_json::from_str::<serde_json::Value>(chart).map_err(|_| INVALID)?;
+            // Send the selected keys rather than guessing them from translated labels.
+            data["periodKey"] = candidate.period.as_str().into();
+            data["metricKey"] = candidate.metric.as_str().into();
+            data.to_string()
+        } else {
+            chart.into()
+        };
         candidate.providers = series(parts.next().ok_or(INVALID)?);
         candidate.models = series(parts.next().ok_or(INVALID)?);
         candidate.roles = series(parts.next().ok_or(INVALID)?);
@@ -246,6 +259,44 @@ impl Runner {
                 let [tab] = args else {
                     return Err(INVALID.into());
                 };
+                // Header shortcuts only read the local report. Selecting an account
+                // opens the existing confirmation form. It never performs a sync.
+                match tab.as_str() {
+                    "filters" | "period:custom" => {
+                        state.panel = Panel::Filters;
+                        if tab == "period:custom" {
+                            state.period = "custom".into();
+                        }
+                        self.usage = state;
+                        return Ok(String::new());
+                    }
+                    "account:codex" | "account:claude" | "account:ollama" => {
+                        state.target = tab["account:".len()..].to_owned();
+                        state.panel = Panel::Limits;
+                        if state.tab != "5h" {
+                            state.tab = "7d".into();
+                        }
+                        self.usage = state;
+                        return Ok(String::new());
+                    }
+                    "refresh" | "reset" | "period:3h" | "period:24h" | "period:7d"
+                    | "period:35d" | "metric:tokens" | "metric:output" | "metric:cache"
+                    | "metric:cost" | "metric:calls" => {
+                        if tab == "reset" {
+                            state = Dashboard::default();
+                        } else if let Some(k) = tab.strip_prefix("period:") {
+                            state.period = k.into();
+                            state.page = 0;
+                        } else if let Some(k) = tab.strip_prefix("metric:") {
+                            state.metric = k.into();
+                            state.page = 0;
+                        }
+                        state.panel = Panel::Main;
+                        self.load_usage(state)?;
+                        return Ok(String::new());
+                    }
+                    _ => {}
+                }
                 // Resolve only a row in the already displayed, revision-bound PC report.
                 // Provider text and imported records cannot nominate an arbitrary run.
                 if let Some(index) = tab
@@ -593,6 +644,22 @@ mod tests {
         ] {
             assert!(frame(bad, 1).is_none());
         }
+    }
+    #[test]
+    fn toolbar_shortcuts_cannot_invoke_an_external_provider() {
+        let mut r = Runner::default();
+        r.view(Tab::Reports);
+        r.report = "usage".into();
+        let choose = |r: &mut Runner, key: &str| r.usage_action("rt.usage_tab", &[key.into()]);
+        assert!(choose(&mut r, "account:claude").is_ok());
+        assert!(r.usage.panel == Panel::Limits);
+        assert_eq!(r.usage.target, "claude");
+        assert!(choose(&mut r, "account:other").is_err());
+        assert!(choose(&mut r, "sync").is_err());
+        assert!(choose(&mut r, "metric:custom").is_err());
+        assert!(choose(&mut r, "period:custom").is_ok());
+        assert!(r.usage.panel == Panel::Filters);
+        assert_eq!(r.usage.period, "custom");
     }
     #[test]
     fn dashboard_forms_fit() {

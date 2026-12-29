@@ -8,12 +8,18 @@ pub(super) fn create(parent: HWND, kind: char, text: &str) -> Result<HWND> {
         's' => (w!("STATIC"), WINDOW_STYLE(0x200 | 0x80)), // SS_CENTERIMAGE | SS_NOPREFIX
         'c' => (
             w!("COMBOBOX"),
-            WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-        ),
-        'r' | 'm' => (
-            w!("EDIT"),
             WS_TABSTOP
                 | WS_VSCROLL
+                | WINDOW_STYLE((CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32),
+        ),
+        'r' | 'm' | 'u' => (
+            w!("EDIT"),
+            WS_TABSTOP
+                | if kind == 'u' {
+                    WINDOW_STYLE(0)
+                } else {
+                    WS_VSCROLL
+                }
                 | WINDOW_STYLE(
                     (ES_MULTILINE
                         | ES_AUTOVSCROLL
@@ -21,10 +27,7 @@ pub(super) fn create(parent: HWND, kind: char, text: &str) -> Result<HWND> {
                         | if kind == 'r' { ES_READONLY } else { 0 }) as u32,
                 ),
         ),
-        _ => (
-            w!("EDIT"),
-            WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-        ),
+        _ => (w!("EDIT"), WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32)),
     };
     // SAFETY: built-in classes and live same-thread parent own these handles.
     let h = unsafe {
@@ -43,7 +46,7 @@ pub(super) fn create(parent: HWND, kind: char, text: &str) -> Result<HWND> {
             None,
         )?
     };
-    if matches!(kind, 'r' | 'e' | 'f' | 'm' | 't' | 'c') {
+    if !matches!(kind, 's' | 'b') {
         // SAFETY: static theme name on an owned child. Classic Windows can
         // simply retain its system theme if this class isn't available.
         unsafe {
@@ -58,11 +61,13 @@ pub(super) fn create(parent: HWND, kind: char, text: &str) -> Result<HWND> {
             );
         }
     }
-    if kind == 'b' {
+    if !matches!(kind, 's' | 'r') {
         fields::track(h)?;
     }
     if kind == 'c' {
         fields::style(h)?;
+    } else if !matches!(kind, 's' | 'b' | 'r') {
+        fields::style_edit(h, kind)?;
     }
     if !text.is_empty() {
         set(h, text)

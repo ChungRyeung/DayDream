@@ -6,8 +6,87 @@ mod controls;
 mod tree;
 pub(crate) use controls::Tool;
 
+/// Live graph coordinates and port anchors use the canvas' 216/70/28 DIP
+/// node geometry. The observer transmits one edge per predecessor and joins
+/// parallel port labels. Keep a display index without changing execution order.
+const NODE_WIDTH: f32 = 216.;
+#[derive(Default)]
+pub(crate) struct Wiring {
+    pub rows: Vec<[Vec<String>; 2]>,
+    pub links: Vec<(usize, usize, usize, usize)>,
+    pub extents: (f32, f32, f32, f32),
+    overlap: bool,
+}
+impl Wiring {
+    fn build(graph: &dd_observer::stream::Graph) -> Self {
+        let mut rows = vec![[Vec::<String>::new(), Vec::<String>::new()]; graph.nodes.len()];
+        let mut links = Vec::with_capacity(graph.edges.len());
+        let mut index = std::collections::HashMap::new();
+        let mut port = |node: usize, side: usize, label: &str| {
+            let list = &mut rows[node][side];
+            *index
+                .entry((node, side, label.to_owned()))
+                .or_insert_with(|| {
+                    list.push(label.to_owned());
+                    list.len() - 1
+                })
+        };
+        for edge in &graph.edges {
+            for label in edge.label.split(" · ").take(16) {
+                let (src, dst) = label.split_once(" → ").unwrap_or((label, label));
+                links.push((
+                    edge.from,
+                    port(edge.from, 1, src),
+                    edge.to,
+                    port(edge.to, 0, dst),
+                ));
+            }
+        }
+        let mut result = Self {
+            rows,
+            links,
+            ..Self::default()
+        };
+        let mut left = f32::MAX;
+        let mut top = f32::MAX;
+        let mut right = f32::MIN;
+        let mut bottom = f32::MIN;
+        for (i, n) in graph.nodes.iter().enumerate() {
+            // Check static collisions once per snapshot instead of per frame.
+            result.overlap |= graph.nodes[..i].iter().enumerate().any(|(j, b)| {
+                (n.x - b.x).abs() < NODE_WIDTH as i32
+                    && n.y < b.y + result.height(j) as i32
+                    && b.y < n.y + result.height(i) as i32
+            });
+            left = left.min(n.x as f32);
+            top = top.min(n.y as f32);
+            right = right.max(n.x as f32 + NODE_WIDTH);
+            bottom = bottom.max(n.y as f32 + result.height(i));
+        }
+        result.extents = (left, top, right - left, bottom - top);
+        result
+    }
+    fn height(&self, i: usize) -> f32 {
+        let [ins, outs] = &self.rows[i];
+        84. + 28. * ins.len().max(outs.len()).clamp(1, 8) as f32
+    }
+    pub fn anchor(rect: Area, side: usize, row: usize) -> (f32, f32) {
+        let k = rect.w / NODE_WIDTH;
+        (
+            rect.x + side as f32 * rect.w,
+            rect.y + ((83. + 28. * row.min(7) as f32) * k).min(rect.h * 0.9),
+        )
+    }
+    pub fn fit(&self, g: Area) -> f32 {
+        (g.w / self.extents.2.max(1.))
+            .min(g.h / self.extents.3.max(1.))
+            .clamp(0.00001, 1.)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Live {
+    pub wiring: Wiring,
     pub(crate) tree: tree::Tree,
     tiles: controls::Tiles,
     pub control: bool,
@@ -24,6 +103,10 @@ pub(crate) struct Live {
     pub vertical: [u16; 8],
 }
 impl Live {
+    #[cfg(windows)]
+    pub(crate) fn set_tile_layout(&mut self, layout: u8) {
+        self.tiles.layout = layout.min(2);
+    }
     pub fn slot_for(&self, index: usize) -> Option<usize> {
         self.mirror
             .slots()
@@ -79,40 +162,6 @@ impl Live {
         }
         label
     }
-    /// A wide saved graph becomes a readable top-down diagram in the
-    /// narrow live column. Columns remain in canvas order. No mutation of
-    /// the workflow coordinates or selected IDs is involved.
-    fn portrait(&self, g: Area) -> Option<Vec<Area>> {
-        if self.compact || !self.control {
-            return None;
-        }
-        let nodes = &self.mirror.graph().nodes;
-        let mut levels = std::collections::BTreeMap::<i32, Vec<usize>>::new();
-        for (i, n) in nodes.iter().enumerate() {
-            levels.entry(n.x).or_default().push(i)
-        }
-        let row = g.h / levels.len().max(1) as f32;
-        let max = levels.values().map(Vec::len).max()?;
-        if row < 38. || g.w / (max as f32) < 76. {
-            return None;
-        }
-        let mut boxes = vec![Area::new(0., 0., 0., 0.); nodes.len()];
-        for (r, mut group) in levels.into_values().enumerate() {
-            group.sort_by_key(|&i| nodes[i].y);
-            let col = g.w / group.len() as f32;
-            let width = (col - 12.).min(178.);
-            let height = (row - 18.).min(65.);
-            for (c, i) in group.into_iter().enumerate() {
-                boxes[i] = Area::new(
-                    g.x + col * (c as f32 + 0.5) - width / 2.,
-                    g.y + row * (r as f32 + 0.5) - height / 2.,
-                    width,
-                    height,
-                )
-            }
-        }
-        Some(boxes)
-    }
     pub fn zoom_at(&mut self, g: Area, forward: bool) {
         let old = self.zoom.max(1.);
         self.zoom = (if forward { old * 1.22 } else { old / 1.22 }).clamp(1., 6.);
@@ -123,76 +172,89 @@ impl Live {
         );
         self.bound(g);
     }
-    pub fn bound(&mut self, g: Area) {
-        let k = 1. - self.zoom.max(1.);
-        self.pan = (
-            self.pan.0.clamp(k * g.w.max(0.), 0.),
-            self.pan.1.clamp(k * g.h.max(0.), 0.),
+    /// The execution view usually has a narrow horizontal viewport. Don't
+    /// let the unused letterbox above and below a wide run pan into view.
+    fn bounded(&self, g: Area) -> (f32, f32) {
+        let z = self.zoom.max(1.);
+        let k = self.wiring.fit(g);
+        let regular = !self.compact && !self.wiring.overlap && k * NODE_WIDTH >= 12.;
+        let limit = |size: f32, span: f32, pan: f32| {
+            let center = (1. - z) * size * 0.5;
+            let travel = if regular {
+                (span * k * z - size).max(0.) * 0.5
+            } else {
+                -center
+            };
+            pan.clamp(center - travel, center + travel)
+        };
+        (
+            limit(g.w, self.wiring.extents.2, self.pan.0),
+            limit(g.h, self.wiring.extents.3, self.pan.1),
         )
+    }
+    pub fn bound(&mut self, g: Area) {
+        self.pan = self.bounded(g);
     }
     pub fn nodes(&self, g: Area) -> Vec<Area> {
         let mut rects = self.original(g);
         let k = self.zoom.max(1.);
+        let pan = self.bounded(g);
         for a in &mut rects {
-            a.x = g.x + (a.x - g.x) * k + self.pan.0.clamp((1. - k) * g.w.max(0.), 0.);
-            a.y = g.y + (a.y - g.y) * k + self.pan.1.clamp((1. - k) * g.h.max(0.), 0.);
+            a.x = g.x + (a.x - g.x) * k + pan.0;
+            a.y = g.y + (a.y - g.y) * k + pan.1;
             a.w *= k;
             a.h *= k;
         }
         rects
     }
+    /// Preserve the editor's left-to-right wiring. A zoomed viewport can pan
+    /// through a wide graph without silently replacing it by a different DAG.
     fn original(&self, g: Area) -> Vec<Area> {
         let nodes = &self.mirror.graph().nodes;
         if nodes.is_empty() {
             return vec![];
         }
-        let minx = nodes.iter().map(|n| n.x).min().unwrap_or_default();
-        let miny = nodes.iter().map(|n| n.y).min().unwrap_or_default();
-        let dx = (nodes.iter().map(|n| n.x).max().unwrap_or(0) - minx) as f32;
-        let dy = (nodes.iter().map(|n| n.y).max().unwrap_or(0) - miny) as f32;
-        let size = (g.w / (dx + 204.)).min(g.h / (dy + 95.)).min(1.);
-        let w = (size * 192.).max(22.).min(g.w);
-        let h = (size * 79.).max(16.).min(g.h);
-        if (w < 92. || h < 39.)
-            && let Some(vertical) = self.portrait(g)
-        {
-            return vertical;
+        let (x, y, w, h) = self.wiring.extents;
+        let k = self.wiring.fit(g);
+        let origin = (g.x + (g.w - w * k) * 0.5, g.y + (g.h - h * k) * 0.5);
+        if self.compact || self.wiring.overlap || k * NODE_WIDTH < 12. {
+            let cols = ((nodes.len() as f32 * g.w / g.h.max(1.) * 0.5).sqrt().ceil() as usize)
+                .clamp(1, nodes.len());
+            let cw = g.w / cols as f32;
+            let ch = g.h / nodes.len().div_ceil(cols) as f32;
+            return (0..nodes.len())
+                .map(|i| {
+                    let x = g.x + cw * ((i % cols) as f32 + 0.5);
+                    let y = g.y + ch * ((i / cols) as f32 + 0.5);
+                    let k = ((cw - 12.) / NODE_WIDTH)
+                        .min((ch - 12.) / self.wiring.height(i))
+                        .clamp(0.015, 1.);
+                    let w = NODE_WIDTH * k;
+                    let h = self.wiring.height(i) * k;
+                    Area::new(x - w * 0.5, y - h * 0.5, w, h)
+                })
+                .collect();
         }
-        let mut result = Vec::<Area>::new();
-        for n in nodes {
-            let x = if dx > 0. {
-                (n.x - minx) as f32 / dx
-            } else {
-                0.5
-            };
-            let y = if dy > 0. {
-                (n.y - miny) as f32 / dy
-            } else {
-                0.5
-            };
-            let a = Area::new(g.x + x * (g.w - w), g.y + y * (g.h - h), w, h);
-            if self.compact
-                || result
-                    .iter()
-                    .any(|p| (p.x - a.x).abs() < w + 2. && (p.y - a.y).abs() < h + 2.)
-            {
-                let cols = ((nodes.len() as f32 * g.w / g.h.max(1.) * 0.5).sqrt().ceil() as usize)
-                    .clamp(1, nodes.len());
-                let cw = g.w / cols as f32;
-                let ch = g.h / nodes.len().div_ceil(cols) as f32;
-                return (0..nodes.len())
-                    .map(|i| {
-                        let x = g.x + cw * ((i % cols) as f32 + 0.5);
-                        let y = g.y + ch * ((i / cols) as f32 + 0.5);
-                        let w = (cw - 8.).clamp(4., 190.);
-                        let h = (ch - 8.).clamp(4., 70.);
-                        Area::new(x - w * 0.5, y - h * 0.5, w, h)
-                    })
-                    .collect();
-            }
-            result.push(a);
+        nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                Area::new(
+                    origin.0 + (n.x as f32 - x) * k,
+                    origin.1 + (n.y as f32 - y) * k,
+                    NODE_WIDTH * k,
+                    self.wiring.height(i) * k,
+                )
+            })
+            .collect()
+    }
+    pub fn center(&mut self, g: Area, index: usize) {
+        self.bound(g);
+        if let Some(node) = self.nodes(g).get(index) {
+            self.pan.0 += g.x + g.w * 0.5 - (node.x + node.w * 0.5);
+            self.pan.1 += g.y + g.h * 0.5 - (node.y + node.h * 0.5);
+            self.bound(g);
         }
-        result
     }
     pub fn scroll(&mut self, slot: usize, delta: isize, visible: u16) {
         // Display the rest of a full-sized remote grid before requesting local history.
@@ -227,7 +289,8 @@ impl Preview {
             .live
             .as_ref()
             .map_or(self.zoom, |l| l.role_scale(self.selected, self.zoom));
-        let visible = (((area.h - pane_heading(area) - 6.) / (18. * zoom)) as u16).max(1);
+        let visible =
+            (((area.h - pane_heading(area) - pane_footer(area) - 6.) / (18. * zoom)) as u16).max(1);
         if let Some(l) = &mut self.live {
             l.scroll(slot, delta, visible)
         }
@@ -239,6 +302,7 @@ impl Preview {
         self.stress = false;
         self.selected = 0;
         self.live = Some(Live::default());
+        self.split = 0.48;
     }
     pub fn ingest(&mut self, line: &str) -> Result<Change, dd_observer::Error> {
         let live = self.live.as_mut().ok_or(dd_observer::Error::UnknownPane)?;
@@ -246,6 +310,7 @@ impl Preview {
         let change = live.mirror.apply(line)?;
         if change == Change::Graph {
             live.tree.refresh(live.mirror.graph());
+            live.wiring = Wiring::build(live.mirror.graph());
         }
         if first && change == Change::Graph {
             if let Some(split) = live.load_tiles() {
@@ -255,6 +320,8 @@ impl Preview {
             live.pan = (0., 0.);
             live.dragging = false;
         }
+        let initial_layout =
+            first && change == Change::Graph && live.control && !live.mirror.graph().saved;
         match change {
             Change::Select(node) if node != self.selected => {
                 self.selected = node;
@@ -273,15 +340,27 @@ impl Preview {
             }
             _ => {}
         }
+        if initial_layout {
+            let g = self.live_graph().inset(10.);
+            if let Some(l) = &mut self.live
+                && g.w >= 240.
+                && g.h >= 220.
+                && !l.wiring.overlap
+                && l.wiring.extents.2 > 660.
+            {
+                l.zoom = (0.73 / l.wiring.fit(g)).clamp(1., 6.);
+                l.center(g, self.selected)
+            }
+        }
         Ok(change)
     }
     pub fn live_graph(&self) -> Area {
-        let top = if self.swarm_index().is_none() {
-            97.
-        } else {
-            197.
+        let top = match self.swarm_index() {
+            None => 97.,
+            Some((tree, ..)) if tree.swarm.iter().any(|&(_, _, row)| row != 0) => 199.,
+            Some(_) => 151.,
         };
-        Area::new(14., top, self.boundary() - 28., self.height - top - 105.)
+        Area::new(0., top, self.boundary() - 5., self.height - top - 89.)
     }
     /// A compact provider tree. The large graph retains every dependency,
     /// including many-to-one edges that would be ambiguous here.
@@ -297,14 +376,79 @@ impl Preview {
                 (
                     i,
                     Area::new(
-                        70. + (x - start) as f32 * 47.,
-                        105. + y as f32 * 46.,
-                        32.,
-                        30.,
+                        60. + (x - start) as f32 * 49.,
+                        104. + y as f32 * 46.,
+                        34.,
+                        34.,
                     ),
                 )
             })
             .collect()
+    }
+    pub fn zoom_controls(&self) -> Vec<(Tool, Area)> {
+        let g = self.live_graph();
+        if g.w < 177. || g.h < 125. {
+            return vec![];
+        }
+        let mut x = g.x + g.w - 164.;
+        [
+            (Tool::GraphZoom(-1), 32.),
+            (Tool::GraphZoom(0), 58.),
+            (Tool::GraphZoom(1), 32.),
+            (Tool::GraphFit, 33.),
+        ]
+        .into_iter()
+        .map(|(tool, w)| {
+            let r = Area::new(x, g.y + g.h - 41., w, 32.);
+            x += w;
+            (tool, r)
+        })
+        .collect()
+    }
+    pub fn minimap(&self) -> Option<Area> {
+        let g = self.live_graph();
+        let l = self.live.as_ref()?;
+        (g.w >= 324. && g.h >= 240. && l.zoom > 1.).then(|| {
+            Area::new(
+                g.x + 9.,
+                g.y + g.h - 85.,
+                (g.w * 0.26).clamp(105., 154.),
+                76.,
+            )
+        })
+    }
+    pub fn graph_tool(&self, x: f32, y: f32) -> Option<Tool> {
+        if self.live.as_ref()?.mirror.graph().nodes.is_empty() {
+            return None;
+        }
+        if let Some(map) = self.minimap().filter(|map| map.contains(x, y)) {
+            let r = map.inset(5.);
+            let axis = |pos: f32, size: f32| ((pos / size).clamp(0., 1.) * 1000.) as u16;
+            return Some(Tool::Map(axis(x - r.x, r.w), axis(y - r.y, r.h)));
+        }
+        self.zoom_controls()
+            .into_iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(tool, _)| tool)
+    }
+    pub fn pane_solo(area: Area) -> Option<Area> {
+        (area.w >= 190. && area.h >= 108.).then(|| {
+            Area::new(
+                area.x + area.w - 32.,
+                area.y + 5.,
+                26.,
+                pane_heading(area) - 10.,
+            )
+        })
+    }
+    pub fn pane_float(&self, index: usize, area: Area) -> Option<Area> {
+        let l = self.live.as_ref()?;
+        (index == self.selected
+            && l.control
+            && l.slot_for(index).is_some()
+            && pane_footer(area) > 0.
+            && area.w > 205.)
+            .then(|| Area::new(area.x + area.w - 81., area.y + area.h - 32., 73., 25.))
     }
     pub fn roster_button(&self) -> Area {
         Area::new(self.width - 128., 61., 112., 27.)
@@ -331,9 +475,9 @@ impl Preview {
         {
             return vec![];
         }
-        let w = self.width - self.boundary() - 28.;
+        let w = self.width - self.boundary() - 10.;
         l.pin_order(&mut agents, false);
-        let auto = if w >= 494. && agents.len() > 1 { 2 } else { 1 };
+        let auto = if w >= 476. && agents.len() > 1 { 2 } else { 1 };
         let cols = l.columns(agents.len(), w, self.height - 176., auto);
         let rows = agents.len().div_ceil(cols);
         if rows == 0 || rows > 4 || self.height - 176. < rows as f32 * 108. {
@@ -348,10 +492,10 @@ impl Preview {
                 (
                     i,
                     Area::new(
-                        self.boundary() + 14. + (slot % cols) as f32 * width,
+                        self.boundary() + 12. + (slot % cols) as f32 * width,
                         110. + (slot / cols) as f32 * h,
-                        width - 7.,
-                        h - 8.,
+                        width - 10.,
+                        h - 10.,
                     ),
                 )
             })
@@ -441,15 +585,22 @@ impl Preview {
                 return Some(Action::Node(i));
             }
         }
+        if let Some(tool) = self.graph_tool(x, y) {
+            return Some(Action::Live(tool));
+        }
         let panes = self.live_panes();
         {
             let cards = self.role_cards();
+            let show_zoom = !cards.is_empty();
             for (node, a) in if cards.is_empty() && panes.is_empty() {
                 self.members()
             } else {
                 cards
             } {
                 if a.contains(x, y) {
+                    if show_zoom && Self::pane_solo(a).is_some_and(|b| b.contains(x, y)) {
+                        return Some(Action::Live(Tool::Solo(node)));
+                    }
                     if live.roster
                         && live.tree.descendants[node] > 0
                         && Self::fold_area(a).contains(x, y)
@@ -462,6 +613,16 @@ impl Preview {
         }
         for (slot, area) in panes {
             if area.contains(x, y) {
+                let node = live.mirror.node(slot)?;
+                if Self::pane_solo(area).is_some_and(|r| r.contains(x, y)) {
+                    return Some(Action::Live(Tool::Solo(node)));
+                }
+                if self
+                    .pane_float(node, area)
+                    .is_some_and(|r| r.contains(x, y))
+                {
+                    return Some(Action::Live(Tool::Float));
+                }
                 return Some(Action::Pane(slot));
             }
         }
@@ -501,6 +662,8 @@ impl Preview {
             }
             Action::Density => {
                 live.compact = !live.compact;
+                live.pan = (0., 0.);
+                live.zoom = 1.;
                 return None;
             }
             Action::Language => {
@@ -524,7 +687,7 @@ impl Preview {
         self.reveal_role();
         Some(index)
     }
-    fn reveal_role(&mut self) {
+    pub(crate) fn reveal_role(&mut self) {
         let g = self.live_graph().inset(10.);
         let Some(l) = &mut self.live else { return };
         if l.zoom <= 1. {
@@ -535,10 +698,11 @@ impl Preview {
         };
         let dx = a.x + a.w * 0.5;
         let dy = a.y + a.h * 0.5;
-        if !g.inset(10.).contains(dx, dy) {
-            l.pan.0 += g.x + g.w * 0.5 - dx;
-            l.pan.1 += g.y + g.h * 0.5 - dy;
-            l.bound(g);
+        if !g.inset(10.).contains(dx, dy)
+            || (a.w <= g.w && (a.x < g.x || a.x + a.w > g.x + g.w))
+            || (a.h <= g.h && (a.y < g.y || a.y + a.h > g.y + g.h))
+        {
+            l.center(g, self.selected);
         }
     }
     pub fn live_cycle(&self, delta: isize) -> Option<Action> {
@@ -574,7 +738,16 @@ impl Preview {
 }
 
 pub fn pane_heading(area: Area) -> f32 {
-    if area.h < 85. { 21. } else { 32. }
+    if area.h < 85. {
+        21.
+    } else if area.h < 160. {
+        32.
+    } else {
+        40.
+    }
+}
+pub fn pane_footer(area: Area) -> f32 {
+    if area.h >= 202. { 39. } else { 0. }
 }
 
 #[cfg(test)]
@@ -589,6 +762,71 @@ mod tests {
         m.layout(1360., 892.);
         m
     }
+    #[test]
+    fn live_canvas_preserves_parallel_ports_and_horizontal_coordinates() {
+        let mut m = Preview::new();
+        m.observe();
+        m.live.as_mut().unwrap().control = true;
+        m.layout(1260., 860.);
+        let ports = "patch → patches · plan · workspace";
+        let encoded = ports
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let graph = GRAPH
+            .replace("\t240\t0\t-\t-\t-", "\t870\t0\t-\t-\t-")
+            .replace("\t1\t4c", &format!("\t1\t{encoded}"));
+        m.ingest(&graph).unwrap();
+        let bounds = m.live_graph().inset(10.);
+        let live = m.live.as_ref().unwrap();
+        let nodes = live.nodes(bounds);
+        assert_eq!(live.wiring.rows[0][1], ["patch", "plan", "workspace"]);
+        assert_eq!(live.wiring.rows[1][0], ["patches", "plan", "workspace"]);
+        assert_eq!(live.wiring.links.len(), 3);
+        assert!(nodes[0].x < nodes[1].x && nodes[1].x < nodes[2].x);
+        assert!((nodes[0].w - 216. * 0.73).abs() < 0.1);
+        assert!(Wiring::anchor(nodes[1], 0, 2).1 > Wiring::anchor(nodes[1], 0, 0).1);
+        assert!(m.minimap().is_some());
+        let map = m.minimap().unwrap();
+        let action = m.live_hit(map.x + map.w - 5., map.y + 5.).unwrap();
+        assert!(matches!(action, Action::Live(Tool::Map(..))));
+        assert_eq!(m.local_pick(action), None);
+        assert_eq!(m.selected, 0);
+        assert!(m.live.as_ref().unwrap().pan.0 < 0.);
+        for (tool, b) in m.zoom_controls() {
+            let hit = m.live_hit(b.x + 8., b.y + 8.).unwrap();
+            assert_eq!(hit, Action::Live(tool));
+            assert_eq!(m.local_pick(hit), None);
+        }
+        assert_eq!(m.live.as_ref().unwrap().zoom, 1.);
+        assert!(m.minimap().is_none());
+        assert_eq!(m.live.as_ref().unwrap().mirror.graph().edges.len(), 1);
+    }
+
+    #[test]
+    fn solo_buttons_keep_live_and_pending_roles_bound_to_node_ids() {
+        let mut m = app();
+        m.ingest("B\t5\t1\t1\t73\t63\t70\t17\t0").unwrap();
+        let hit = |m: &Preview, b: Area| m.live_hit(b.x + 6., b.y + 6.).unwrap();
+        let zoom = |m: &Preview, r: Area| hit(m, Preview::pane_solo(r).unwrap());
+        assert_eq!(m.local_pick(zoom(&m, m.live_panes()[0].1)), Some(1));
+        assert!(m.role_cards().is_empty());
+        let (slot, pane) = m.live_panes()[0];
+        assert_eq!(slot, 5);
+        assert_eq!(
+            hit(&m, m.pane_float(1, pane).unwrap()),
+            Action::Live(Tool::Float)
+        );
+        assert_eq!(m.local_pick(zoom(&m, pane)), Some(1));
+        let (n, b) = m.role_cards()[1];
+        assert_eq!(m.local_pick(zoom(&m, b)), Some(n));
+        assert_eq!(m.role_cards().len(), 1);
+        assert!(m.live_panes().is_empty());
+        assert_eq!(m.live.as_ref().unwrap().mirror.node(5), Some(1));
+        assert!(!m.live.as_ref().unwrap().typing);
+    }
+
     #[test]
     fn layouts_preserve_terminal_bindings_and_size_per_role() {
         let mut m = app();

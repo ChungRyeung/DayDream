@@ -1,6 +1,6 @@
 //! Filesystem browser for local workspaces. Values are not committed to the
 //! controller until the user submits the existing project form.
-use super::{egui, tr};
+use super::{controls, egui, skin, tr};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -73,56 +73,71 @@ impl Browser {
     pub fn show(&mut self, ctx: &egui::Context, values: &mut [String]) -> bool {
         let mut done = false;
         let mut next = None;
-        egui::Window::new(tr("작업 폴더 찾기", "Choose workspace"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(510.)
-            .show(ctx, |ui| {
-                ui.strong(self.path.display().to_string());
-                ui.horizontal(|ui| {
-                    if ui.button(tr("위로", "Up")).clicked() {
-                        next = self.path.parent().map(Path::to_owned)
-                    }
-                    if ui.button(tr("홈", "Home")).clicked() {
-                        next = std::env::var_os("HOME").map(PathBuf::from)
-                    }
-                });
-                if !self.notice.is_empty() {
-                    ui.label(self.notice);
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(&self.path)
-                    .max_height(320.)
-                    .show(ui, |ui| {
-                        for p in &self.entries {
-                            if let Some(name) = p.file_name().and_then(|s| s.to_str())
-                                && ui.selectable_label(false, format!("▸  {name}")).clicked()
-                            {
-                                next = Some(p.clone());
-                            }
-                        }
-                    });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(tr("취소", "Cancel")).clicked() {
-                        done = true;
-                    }
-                    if ui
-                        .add_enabled(
-                            self.path.parent().is_some(),
-                            egui::Button::new(tr("이 폴더 선택", "Use this folder")),
-                        )
-                        .clicked()
-                        && let Some(v) = values.get_mut(self.index)
-                        && let Some(d) = self.path.to_str()
-                    {
-                        *v = d.into();
-                        done = true
-                    }
-                });
+        let dialog = controls::modal(ctx, "folder-browser").show(ctx, |ui| {
+            ui.set_width(580.);
+            ui.heading(tr("작업 폴더 찾기", "Choose workspace"));
+            ui.separator();
+            skin::card(ui, 10).fill(skin::web(ui).field).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(self.path.display().to_string()).monospace(),
+                    )
+                    .wrap(),
+                );
             });
+            ui.horizontal(|ui| {
+                if ui.button(tr("위로", "Up")).clicked() {
+                    next = self.path.parent().map(Path::to_owned)
+                }
+                if ui.button(tr("홈", "Home")).clicked() {
+                    next = std::env::var_os("HOME").map(PathBuf::from)
+                }
+            });
+            if !self.notice.is_empty() {
+                ui.label(self.notice);
+            }
+            egui::ScrollArea::vertical()
+                .id_salt(&self.path)
+                .max_height((ctx.screen_rect().height() * 0.44).clamp(110., 360.))
+                .show(ui, |ui| {
+                    for p in &self.entries {
+                        if let Some(name) = p.file_name().and_then(|s| s.to_str())
+                            && ui
+                                .add(
+                                    egui::Button::new(format!("▸  {name}"))
+                                        .truncate()
+                                        .min_size(egui::vec2(ui.available_width(), 34.)),
+                                )
+                                .on_hover_text(name)
+                                .clicked()
+                        {
+                            next = Some(p.clone());
+                        }
+                    }
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button(tr("취소", "Cancel")).clicked() {
+                    done = true;
+                }
+                if ui
+                    .add_enabled(
+                        self.path.parent().is_some(),
+                        egui::Button::new(tr("이 폴더 선택", "Use this folder")),
+                    )
+                    .clicked()
+                    && let Some(v) = values.get_mut(self.index)
+                    && let Some(d) = self.path.to_str()
+                {
+                    *v = d.into();
+                    done = true
+                }
+            });
+        });
         if let Some(p) = next {
             self.visit(&p)
         }
-        done || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        done || dialog.should_close()
     }
 }

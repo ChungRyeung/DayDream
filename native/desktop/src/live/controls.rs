@@ -4,6 +4,10 @@ use super::{Action, Area, Live, Preview};
 use std::hash::{DefaultHasher, Hash, Hasher};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Tool {
+    GraphZoom(i8),
+    GraphFit,
+    Map(u16, u16),
+    Solo(usize),
     Layout,
     Pin,
     Font(i8),
@@ -249,15 +253,43 @@ impl Preview {
     }
     pub(super) fn live_tool(&mut self, tool: Tool) -> Option<usize> {
         use Tool::*;
+        let canvas = self.live_graph().inset(10.);
         let span = self.span();
         let i = self.selected;
         let l = self.live.as_mut()?;
         let graph = l.mirror.graph();
         let n = graph.nodes.get(i)?;
-        if graph.saved {
-            return None;
-        }
         match tool {
+            GraphZoom(0) => {
+                l.zoom = (1. / l.wiring.fit(canvas)).clamp(1., 6.);
+                l.center(canvas, i);
+                return None;
+            }
+            GraphZoom(direction) => {
+                l.cursor = (canvas.x + canvas.w * 0.5, canvas.y + canvas.h * 0.5);
+                l.zoom_at(canvas, direction > 0);
+                return None;
+            }
+            GraphFit => {
+                l.zoom = 1.;
+                l.pan = (0., 0.);
+                return None;
+            }
+            Map(x, y) => {
+                l.pan = (
+                    canvas.w * (0.5 - l.zoom * f32::from(x) / 1000.),
+                    canvas.h * (0.5 - l.zoom * f32::from(y) / 1000.),
+                );
+                l.bound(canvas);
+                return None;
+            }
+            Solo(node) if node < graph.nodes.len() && !graph.saved => {
+                l.single = !l.single || node != i;
+                let pick = l.slot_for(node).map_or(Action::Node(node), Action::Pane);
+                return self.local_pick(pick);
+            }
+            Solo(_) => return None,
+            _ if graph.saved => return None,
             Layout => l.tiles.layout = (l.tiles.layout + 1) % 3,
             Pin => {
                 let k = *l.tiles.keys.get(i)?;
@@ -271,7 +303,7 @@ impl Preview {
                 );
             }
             Reset => {
-                self.split = 0.41;
+                self.split = 0.48;
                 self.zoom = 1.;
                 l.tiles.pin = None;
                 l.tiles.fonts.clear();

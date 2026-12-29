@@ -1,7 +1,7 @@
 use super::{Runner, State, Tab};
 use crate::standalone::{live::Step, ui::Page};
 
-pub(super) fn phase(s: &str) -> &str {
+pub(in crate::standalone) fn phase(s: &str) -> &str {
     if crate::prefs::english() {
         return match s {
             "waiting_selection" => "choose candidate",

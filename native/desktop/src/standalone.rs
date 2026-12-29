@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 mod advanced;
 mod catalog;
+mod compose;
+pub(crate) use compose::command_matches;
 mod graph;
 mod live;
 mod materials;
@@ -55,6 +57,8 @@ pub(crate) fn check() -> Result<String> {
 enum Screen {
     #[default]
     Open,
+    Compose,
+    Commands,
     Home,
     Files,
     Edit,
@@ -74,6 +78,9 @@ enum Screen {
 }
 #[derive(Default)]
 struct State {
+    composer: compose::Composer,
+    command_query: String,
+    before_commands: Screen,
     updates: updates::Releases,
     planner: planner::Planner,
     editor: advanced::Editor,
@@ -150,6 +157,7 @@ impl State {
     fn open(&mut self, path: &str) -> Result<()> {
         let project = Project::open(path)?;
         if self.project.dir != path {
+            self.composer.reset_fields();
             // An existing graph moved to a different folder must be saved
             // again before handoff. Never retain a previous file selection.
             self.dirty |= !self.saved.is_empty();
@@ -178,6 +186,7 @@ impl State {
         Ok(())
     }
     fn changed(&mut self) {
+        self.sync_composer();
         self.saved.clear();
         self.dirty = true;
         self.selection.retain(|&n| n < self.draft.nodes.len())
@@ -201,6 +210,33 @@ impl State {
         self.change(next)
     }
     fn press(&mut self, cmd: &str, args: &[String]) -> Result<bool> {
+        if native_core() {
+            if cmd == "n24" {
+                if !matches!(self.screen, Screen::Commands) {
+                    self.command_query.clear();
+                    self.before_commands = self.screen;
+                    self.screen = Screen::Commands;
+                } else {
+                    self.screen = self.before_commands
+                }
+                return Ok(false);
+            }
+            if matches!(self.screen, Screen::Commands) && cmd.starts_with("command.") {
+                return self.command_action(cmd, args);
+            }
+            if cmd == "n23" {
+                self.show_composer();
+                return Ok(false);
+            }
+            if cmd.starts_with("compose.") && matches!(self.screen, Screen::Compose) {
+                self.compose_action(cmd, args)?;
+                return Ok(false);
+            }
+            if cmd == "n7" && self.project.dir.is_empty() {
+                self.screen = Screen::Home;
+                return Ok(false);
+            }
+        }
         if cmd == "n22" && native_core() {
             self.screen = Screen::Updates;
             return Ok(false);
@@ -442,6 +478,7 @@ impl State {
                 };
                 next.nodes[0].task = field(1)?.into();
                 next.validate()?;
+                self.composer.reset_fields();
                 self.draft = next;
                 self.selection = vec![0];
                 self.undo.clear();
@@ -660,7 +697,10 @@ impl State {
             return Err("화면이 바뀌었습니다. 다시 선택하세요.");
         }
         self.notice.clear();
-        if cmd == "EDIT" && !self.live() {
+        if cmd == "EDIT"
+            && !self.live()
+            && !matches!(self.screen, Screen::Compose | Screen::Commands)
+        {
             if matches!(self.screen, Screen::Run) && values.clone().next() == Some("usage") {
                 let _ = values.next();
                 let tab = values.next().ok_or(BAD)?;
@@ -677,6 +717,18 @@ impl State {
         }
         let id = values.next().ok_or(BAD)?;
         if id.starts_with('n') && values.clone().next().is_none() {
+            return self.press(id, &[]);
+        }
+        if matches!(self.screen, Screen::Compose)
+            && id
+                .strip_prefix('n')
+                .and_then(|v| v.parse::<usize>().ok())
+                .is_some_and(|i| i < 25)
+        {
+            let fields = values
+                .map(|s| work::decode_string(s).ok_or(BAD))
+                .collect::<Result<Vec<_>>>()?;
+            self.remember_form(&fields)?;
             return self.press(id, &[]);
         }
         let action = page
@@ -708,6 +760,9 @@ pub(crate) fn run(rx: Receiver<String>, send: &impl Fn(String) -> bool) {
     }
     if native_core() {
         state.initial_run();
+        if matches!(state.screen, Screen::Open) && std::env::args_os().nth(2).is_none() {
+            state.show_composer();
+        }
     }
     let mut feed = live::Feed::default();
     let mut monitoring = false;
@@ -750,7 +805,7 @@ pub(crate) fn run(rx: Receiver<String>, send: &impl Fn(String) -> bool) {
                 " · 미저장"
             }
         );
-        DIRTY.store(state.dirty, Ordering::Release);
+        DIRTY.store(state.dirty || state.composer.pending(), Ordering::Release);
         if !send(format!("STATE\t{}", work::encode(&label)))
             || !send(page.frame(rev))
             || if active {
@@ -759,6 +814,8 @@ pub(crate) fn run(rx: Receiver<String>, send: &impl Fn(String) -> bool) {
                 && let Some(qr) = state.runner.chart(rev).or_else(|| state.runner.qr(rev))
             {
                 !send(qr)
+            } else if matches!(state.screen, Screen::Compose) {
+                false
             } else {
                 !send(state.linked_board(rev))
             }

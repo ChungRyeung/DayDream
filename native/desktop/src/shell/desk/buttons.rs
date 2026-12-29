@@ -9,25 +9,36 @@ pub(in crate::shell) fn draw_button(item: &DRAWITEMSTRUCT) -> bool {
     let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
     let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
     let focus = item.itemState.0 & ODS_FOCUS.0 != 0;
-    let (contrast, primary, approval, board, home, nav) = with_window(|app| {
-        let d = app.desk.as_ref()?;
-        let index = d.actions.iter().position(|h| *h == item.hwndItem);
-        let confirm = index
-            .and_then(|i| d.form.actions.get(i))
-            .is_some_and(|a| !a.1.is_empty());
-        let nav = d.nav.iter().position(|h| *h == item.hwndItem);
-        let home = d.canvas && d.form.title == "로컬 작업실";
-        Some((
-            app.view.contrast,
-            index == Some(0) && !home || nav == Some(10) && d.canvas,
-            confirm,
-            d.canvas,
-            home,
-            nav,
-        ))
-    })
-    .flatten()
-    .unwrap_or_default();
+    let (contrast, primary, approval, board, home, nav, rail, composing, linked) =
+        with_window(|app| {
+            let d = app.desk.as_ref()?;
+            let index = d.actions.iter().position(|h| *h == item.hwndItem);
+            let confirm = index
+                .and_then(|i| d.form.actions.get(i))
+                .is_some_and(|a| !a.1.is_empty());
+            let nav = d.nav.iter().position(|h| *h == item.hwndItem);
+            let home = d.canvas && d.form.title == "로컬 작업실";
+            Some((
+                app.view.contrast,
+                if d.composing() {
+                    index == Some(1)
+                } else {
+                    index == Some(0) && !home || nav == Some(10) && d.canvas
+                },
+                confirm,
+                d.canvas,
+                home,
+                nav,
+                d.rail_icon(item.hwndItem),
+                d.composing(),
+                d.links
+                    .iter()
+                    .find(|(h, _, _)| *h == item.hwndItem)
+                    .map(|(_, f, _)| *f),
+            ))
+        })
+        .flatten()
+        .unwrap_or_default();
     let rgb = |n: u32| COLORREF(color(n).swap_bytes() >> 8);
     let dc = item.hDC;
     let mut rect = item.rcItem;
@@ -42,6 +53,85 @@ pub(in crate::shell) fn draw_button(item: &DRAWITEMSTRUCT) -> bool {
         }
         let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
         let mut caption = String::from_utf16_lossy(&label[..n.max(0) as usize]);
+        if let Some(id) = rail {
+            let px = GetDpiForWindow(item.hwndItem).max(96) as f32 / 96.;
+            let bg = if contrast {
+                0
+            } else if composing {
+                0x151618
+            } else {
+                0x17181a
+            };
+            let hot = super::fields::hovered(item.hwndItem) || pressed || focus;
+            SetDCBrushColor(dc, rgb(bg));
+            FillRect(dc, &rect, brush);
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            SelectObject(dc, brush.into());
+            if hot || id == 23 {
+                SetDCBrushColor(
+                    dc,
+                    rgb(if contrast {
+                        0xffffff
+                    } else if hot {
+                        0x34363b
+                    } else {
+                        0x26282b
+                    }),
+                );
+                let r = (14. * px) as i32;
+                let _ = RoundRect(dc, 0, 0, rect.right, rect.bottom, r, r);
+            }
+            let ink = if contrast {
+                if hot { 0 } else { 0xffffff }
+            } else if disabled {
+                0x85878d
+            } else if hot {
+                0xa5e4cf
+            } else {
+                0xecedef
+            };
+            let cx = rect.right / 2;
+            let cy = rect.bottom / 2;
+            if id == 23 {
+                let r = (9. * px) as i32;
+                SetDCBrushColor(dc, rgb(ink));
+                let _ = Ellipse(dc, cx - r, cy - r, cx + r, cy + r);
+                let _ = Rectangle(dc, cx - r, cy - r, cx + 1, cy + r);
+                let d = (3. * px) as i32;
+                let s = (7. * px) as i32;
+                SetDCBrushColor(dc, rgb(if contrast && hot { 0xffffff } else { 0x17181a }));
+                let _ = Polygon(
+                    dc,
+                    &[
+                        POINT { x: cx, y: cy - s },
+                        POINT {
+                            x: cx + d,
+                            y: cy - d,
+                        },
+                        POINT { x: cx + s, y: cy },
+                        POINT {
+                            x: cx + d,
+                            y: cy + d,
+                        },
+                        POINT { x: cx, y: cy + s },
+                        POINT {
+                            x: cx - d,
+                            y: cy + d,
+                        },
+                        POINT { x: cx - s, y: cy },
+                        POINT {
+                            x: cx - d,
+                            y: cy - d,
+                        },
+                    ],
+                );
+            } else {
+                let scale = px * 1.24;
+                super::icons::draw(dc, id, cx - (8. * scale) as i32, cy, scale, rgb(ink));
+            }
+            let _ = RestoreDC(dc, state);
+            return true;
+        }
         if caption == "밝은 배경" {
             caption = "☀".into()
         } else if caption == "어두운 배경" {
@@ -78,6 +168,9 @@ pub(in crate::shell) fn draw_button(item: &DRAWITEMSTRUCT) -> bool {
         if !board && nav == Some(8) {
             caption = "실행 상세".into();
         }
+        if caption == "관리 창 닫기" {
+            caption = "×".into()
+        }
         if caption == "환경 설정" {
             caption = "•••".into()
         }
@@ -94,9 +187,17 @@ pub(in crate::shell) fn draw_button(item: &DRAWITEMSTRUCT) -> bool {
         }
         let card = caption.contains('\n');
         let selected = caption.starts_with('●');
-        let danger = ["삭제", "중지", "취소 요청", "폐기"]
-            .iter()
-            .any(|x| caption.contains(x));
+        let danger = [
+            "삭제",
+            "중지",
+            "취소 요청",
+            "폐기",
+            "권한 해제",
+            "연결 끄기",
+            "회수",
+        ]
+        .iter()
+        .any(|x| caption.contains(x));
         if !card {
             caption = crate::prefs::label(&caption).to_string();
         }
@@ -120,6 +221,12 @@ pub(in crate::shell) fn draw_button(item: &DRAWITEMSTRUCT) -> bool {
             (0xa5e4cf, 0x112720)
         } else if selected {
             (0x273932, 0xb9eeda)
+        } else if composing && caption == crate::prefs::label("현재 캔버스") {
+            (0x273932, 0xa5e4cf)
+        } else if linked == Some(8) {
+            (0x1e1f22, 0xecedef)
+        } else if linked == Some(7) {
+            (0x232427, 0xecedef)
         } else if card {
             (0x1c1d20, 0xecedef)
         } else {
@@ -148,7 +255,21 @@ pub(in crate::shell) fn draw_button(item: &DRAWITEMSTRUCT) -> bool {
             dc,
             rgb(if contrast {
                 0
-            } else if first_row {
+            } else if first_row
+                || (composing
+                    && linked.is_none_or(|f| f == 0)
+                    && !matches!(
+                        caption.as_str(),
+                        "실행 열기"
+                            | "새로고침"
+                            | "역할 편집"
+                            | "현재 캔버스"
+                            | "Refresh"
+                            | "Open run"
+                            | "Edit role"
+                            | "Current canvas"
+                    ))
+            {
                 0x17181a
             } else {
                 0x1e1f22
