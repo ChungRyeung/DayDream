@@ -2,11 +2,19 @@
   <img src="web/daydream.svg" width="96" height="96" alt="DayDream" />
 </p>
 
-<h1 align="center">DayDream</h1>
+<h1 align="center">DayDream Web · v1.0.0</h1>
 
 <p align="center"><strong>한국어</strong> · <a href="README.en.md">English</a> · <a href="CHANGELOG.md">변경 기록</a></p>
 <p align="center">여러 AI에게 코딩과 테스트, 리뷰를 나눠 맡기고 실제 터미널에서 함께 작업하는 Windows 앱</p>
-<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/latest">Windows x64 다운로드</a> · <a href="#설치">설치</a> · <a href="#처음-실행하기">첫 워크플로우</a> · <a href="docs/guide.md">사용 설명서</a> · <a href="LICENSE">이용 조건</a></p>
+<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0">Windows x64 다운로드</a> · <a href="#설치">설치</a> · <a href="#처음-실행하기">첫 워크플로우</a> · <a href="docs/guide.md">사용 설명서</a> · <a href="LICENSE">이용 조건</a></p>
+
+**웹 버전**은 Windows PC에서 로컬 서버와 브라우저를 사용합니다. [웹 ZIP과 SHA-256](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0) 또는 아래 명령으로 이 브랜치를 받으세요. 웹 브랜치의 버전 확인은 웹판 v1.0.0에 고정되어 있습니다. 기존 ZIP에서 수동 확인 시 네이티브 릴리스도 보일 수 있습니다. [네이티브 Windows 버전](https://github.com/ChungRyeung/DayDream/tree/main)은 별도 폴더에 설치하세요. 같은 프로필의 서비스를 두 개 동시에 실행하지 마세요.
+
+```powershell
+git clone --single-branch --branch web https://github.com/ChungRyeung/DayDream.git DayDream-Web
+cd DayDream-Web
+.\install-daydream.cmd --check
+```
 
 **상품을 세 개 주문했는데 배송비도 세 번 붙었습니다.** DayDream에서는 Ollama에 수정 계획을, Codex에 코드 수정을, Claude Code에 테스트 작성을 맡길 수 있습니다. PC에서 테스트를 실행하고 리뷰를 받은 뒤, 실제 파일에 반영할지는 직접 결정합니다.
 
@@ -14,7 +22,7 @@
 
 왼쪽에서 **구현** 노드를 선택하면 가운데에서 같은 역할의 **참여 CLI**가 강조됩니다. 오른쪽 **결정·업무**에는 “주문 한 건당 배송비를 한 번 적용”이라는 합의가 남아 있습니다. [분할 화면 크게 보기](docs/screenshots/live-split.png)
 
-> 소스 v1.0.0 · Windows x64 · 개인 비상업적 이용 전용. 재배포와 업무·상업 이용에는 사전 서면 허가가 필요합니다. 아래 예제 화면은 v0.16.0에서 촬영했습니다. 터미널 응답과 계정·사용량 수치는 설명용 예시입니다. 다운로드 링크는 GitHub에 게시된 최신 버전을 엽니다.
+> 소스 v1.0.0 · Windows x64 · 개인 비상업적 이용 전용. 재배포와 업무·상업 이용에는 사전 서면 허가가 필요합니다. 아래 예제 화면은 v0.16.0에서 촬영했습니다. 터미널 응답과 계정·사용량 수치는 설명용 예시입니다. 다운로드 링크는 웹판 v1.0.0을 엽니다.
 
 ### v1.0.0에서 시작하기
 
@@ -39,7 +47,7 @@
 
 ## 설치
 
-[Windows용 ZIP](https://github.com/ChungRyeung/DayDream/releases/latest)을 내려받아 일반 NTFS 폴더에 풀거나 저장소를 복제하세요. 소스 배포본이라 처음 한 번은 설치 과정이 필요합니다.
+[Windows용 ZIP](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0)을 내려받아 일반 NTFS 폴더에 풀거나 저장소의 **web** 브랜치를 복제하세요. 소스 배포본이라 처음 한 번은 설치 과정이 필요합니다.
 
 | 항목 | 필요한 환경 |
 |---|---|

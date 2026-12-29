@@ -2,11 +2,19 @@
   <img src="web/daydream.svg" width="96" height="96" alt="DayDream" />
 </p>
 
-<h1 align="center">DayDream</h1>
+<h1 align="center">DayDream Web · v1.0.0</h1>
 
 <p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="docs/release-candidate.md#english">What's new in v1.0.0</a></p>
 <p align="center">A Windows workspace for coding with multiple AI agents, from the first plan to the final review.</p>
-<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/latest">Windows x64 download</a> · <a href="#installation">Installation</a> · <a href="#your-first-workflow">First workflow</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0">Windows x64 download</a> · <a href="#installation">Installation</a> · <a href="#your-first-workflow">First workflow</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">License</a></p>
+
+**DayDream Web** runs a local server on your Windows PC and opens in your browser. Download the [web ZIP and checksum](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0) or clone this branch with the command below. This branch checks the pinned web release v1.0.0. The original ZIP may show native releases when checking for updates. Use a separate folder for the [native Windows edition](https://github.com/ChungRyeung/DayDream/tree/main). Stop the service using the same profile before switching.
+
+```powershell
+git clone --single-branch --branch web https://github.com/ChungRyeung/DayDream.git DayDream-Web
+cd DayDream-Web
+.\install-daydream.cmd --check
+```
 
 **Suppose your checkout charges shipping once per item.** Ask a local model to plan the fix, have Codex change the calculation, and let Claude Code write the regression tests. Your PC runs the tests, Codex reviews the changes, and you decide whether to apply them to the project.
 
@@ -14,7 +22,7 @@
 
 Select a node to find its terminal, or select a terminal to jump back to the node. The project panel keeps the team’s decision in view — charge shipping once per order. [Open the full-size screenshot](docs/screenshots/live-split.png)
 
-> **Windows x64 · Personal, non-commercial use only.** Redistribution, hosting for others, organizational use, and commercial use require prior written permission. The screenshots show v0.16.0 with simulated responses and usage. The download link opens the latest published release, which may differ from this source version.
+> **Windows x64 · Personal, non-commercial use only.** Redistribution, hosting for others, organizational use, and commercial use require prior written permission. The screenshots show v0.16.0 with simulated responses and usage. The download link opens Web v1.0.0.
 
 ### Getting started with v1.0.0
 
@@ -43,7 +51,7 @@ The [v1.0.0 release notes](docs/release-candidate.md#english) covers live CLI se
 
 ## Installation
 
-Clone the repository or extract the [Windows x64 source ZIP](https://github.com/ChungRyeung/DayDream/releases/latest) to a regular NTFS folder on a trusted PC. The source package requires a one-time setup.
+Clone the **web** branch or extract the [Windows x64 source ZIP](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0) to a regular NTFS folder on a trusted PC. The source package requires a one-time setup.
 
 | Requirement | Supported setup |
 | --- | --- |

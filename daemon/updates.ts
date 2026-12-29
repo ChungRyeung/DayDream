@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { version } from '../shared/contracts.ts'
 import { requiresLocalInference } from './provider-policy.ts'
 
-const source = 'https://api.github.com/repos/ChungRyeung/DayDream/releases/latest'
+const source = 'https://api.github.com/repos/ChungRyeung/DayDream/releases/tags/v1.0.0'
 const pattern = /^(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/
 
 // A stable version number is the only value returned from the remote JSON.
