@@ -1,6 +1,8 @@
 import { StringDecoder } from 'node:string_decoder'
 import { createInterface } from 'node:readline/promises'
 import { active, version, type Event } from '../shared/contracts.ts'
+import {execution,m8} from '../daemon/rust-host.ts'
+import {bindings,current,type TerminalRules} from './rust-cli.ts'
 import { roleAttempts } from '../web/attempts.js'
 import { openLease, readLease } from './manual.ts'
 import type { Live } from './team-control.ts'
@@ -52,6 +54,11 @@ export async function summary(client: Client) {
     client.api<RunView[]>('/runs'),
     health.features.includes('personal_bots') ? listBots(client) : [],
   ])
+  if(m8){
+    const stats=await execution<{runs:number;needsResponse:number;bots:number;botQuestions:number}>(
+      'commands.summary',{runs:runs.map(r=>({state:r.state,question:!!r.questionId})),bots:bots.map(b=>b.pending)},0)
+    return {version:health.version,ready:health.ready,active:health.active,...stats}
+  }
   return {
     version: health.version,
     ready: health.ready,
@@ -73,6 +80,13 @@ async function listBots({ api }: Client) {
   }
 }
 export class Dashboard {
+  // Resolve once. Key handling must remain synchronous until busy is set,
+  // otherwise a second key could confirm a preview that has not been painted.
+  private readonly bindings:TerminalRules=m8?bindings():{
+    keys:arrows,prefixMs:5000,refreshMs:1100,
+    actions:['a','b','l','x','u','z','c','f','p','r','e','h','o','enter','t','g','d','n','s','v',']','i','m','4','5','6']
+  }
+  get refreshMs(){return this.bindings.refreshMs}
   client: Client
   external: External
   s: State = initial()
@@ -97,6 +111,9 @@ export class Dashboard {
         rules:{id:string;version:number;enabled:boolean}[]
         items:{id:string;version:number;decisionId?:string;deadline?:string}[]
       }>('/bots/'+w.botId+'/decision-state')
+      if(m8)return current(w,{id:bot.id,generation:bot.generation,paused:bot.paused,
+        rules:bot.rules.map(({id,version,enabled})=>({id,version,enabled})),
+        items:bot.items.map(({id,version,decisionId,deadline})=>({id,version,decisionId,deadline}))})
       if(bot.id!==w.botId||bot.generation!==w.generation)return false
       if(w.ruleId)return bot.rules.some(r=>r.id===w.ruleId&&r.version===w.version&&
         r.enabled===w.enabled&&(!bot.paused||r.enabled))
@@ -105,6 +122,12 @@ export class Dashboard {
     }
     const base='/runs/'+w.runId
     const state=await api<{stateVersion:number;allowedActions:string[];receiptId?:string;receiptVersion?:number}>(base+'/decision-state')
+    if(m8){
+      const live=w.revision===undefined?undefined:await api<Live>(base+'/live')
+      return current(w,{stateVersion:state.stateVersion,allowedActions:state.allowedActions,
+        receiptId:state.receiptId,receiptVersion:state.receiptVersion,revision:live?.revision,
+        controllable:live?.controllable})
+    }
     if(w.version!==state.stateVersion||w.action&&!state.allowedActions.includes(w.action))return false
     if(w.receiptId&&(w.receiptId!==state.receiptId||w.receiptVersion!==state.receiptVersion))return false
     if(w.revision!==undefined){
@@ -254,10 +277,11 @@ export class Dashboard {
     // Confirmation always requires a separate input after the preview.
     if (!s.draft && !s.choice && !s.busy && raw.startsWith('\x02') && raw.length > 1) {
       s.prefix = true
-      this.keyUntil = Date.now() + 5000
+      this.keyUntil = Date.now() + this.bindings.prefixMs
       raw = raw.slice(1)
     }
-    const key = Object.hasOwn(arrows, raw) ? arrows[raw] : raw
+    const keys=this.bindings.keys
+    const key = Object.hasOwn(keys, raw) ? keys[raw] : raw
     if (key === 'interrupt' || (key === 'q' && !s.draft)) return 'quit'
     if (s.busy) return
     if (key === 'escape' || (key === 'n' && s.choice)) {
@@ -304,7 +328,7 @@ export class Dashboard {
       if (s.help) return
       if (key === 'prefix') {
         s.prefix = true
-        this.keyUntil = Date.now() + 5000
+        this.keyUntil = Date.now() + this.bindings.prefixMs
         return
       }
       const armed = s.prefix && Date.now() < this.keyUntil
@@ -360,9 +384,7 @@ export class Dashboard {
       } else if (
         !armed ||
         s.offline ||
-        !['a', 'b', 'l', 'x', 'u', 'z', 'c', 'f', 'p', 'r', 'e', 'h', 'o', 'enter', 't', 'g', 'd', 'n','s','v',']','i','m','4','5','6'].includes(
-          key,
-        )
+        !this.bindings.actions.includes(key)
       )
         return
     }
@@ -501,7 +523,7 @@ export async function tui(client: Client, input: Tty = process.stdin, output: Sc
   }
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const
   const tick = () => void board.refresh().then(paint).catch(fail)
-  const timer = setInterval(tick, 1100)
+  const timer = setInterval(tick, board.refreshMs)
   try {
     for (const signal of signals) process.on(signal, close)
     process.on('exit', leave)

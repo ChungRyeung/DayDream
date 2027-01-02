@@ -1,7 +1,8 @@
 // No application data, device tokens or pending actions live in the service worker.
 const prefix = 'daydream-mobile-'
 const legacyPrefix = 'agent-canvas-mobile-'
-const cacheName = prefix + '1.0.0-mobile-6'
+const mobileVersion = '1.19.0-mobile-9'
+const cacheName = prefix + mobileVersion
 const shell = [
   '/',
   '/boot.js',
@@ -44,6 +45,9 @@ self.addEventListener('activate', (event) => {
           .map((k) => caches.delete(k)),
       )
       await self.clients.claim()
+      for(const page of await self.clients.matchAll({type:'window'})){
+        page.postMessage({type:'shell-version',version:mobileVersion})
+      }
     })(),
   )
 })

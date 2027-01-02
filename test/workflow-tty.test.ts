@@ -54,7 +54,10 @@ const current = (tty: WorkflowTTY, runId: string): Binding => {
   const { role, attempt, call } = tty.snapshot(true).turns[0]
   return { runId, role, attempt, call }
 }
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, provider: 'claude' | 'codex' = 'codex') {
+  const selected: Profile = provider === 'claude'
+    ? { ...profile, provider, auth: 'claude.ai', profileId: 'claude.fixture' }
+    : profile
   const home = await mkdtemp(join(import.meta.dirname, 'workflow-console-'))
   const tty = new WorkflowTTY()
   const r = role(),
@@ -62,6 +65,7 @@ async function fixture(t: TestContext) {
     runId = randomUUID(),
     app = Fastify()
   const access = { control: true, profile: true, editable: true }
+  r.provider = provider
   const writes: Buffer[] = [],
     procs: PtyOptions[] = []
   const live = {
@@ -96,7 +100,7 @@ async function fixture(t: TestContext) {
     {
       spec: async (slot, connection) => {
         if (!access.profile) throw new Problem(409, 'PROFILE_CHANGED')
-        if (connection) assert.equal(connection.profile, profile)
+        if (connection) assert.equal(connection.profile, selected)
         return { executable: 'fixture', args: [slot], env: {} }
       },
       open: async (o) => ({
@@ -123,7 +127,7 @@ async function fixture(t: TestContext) {
   const consoleRoute = 'runs/' + runId + '/console'
   function begin(req = request()) {
     tty.rearm(r, true)
-    const answer = tty.invoke(r, req, never, true, true, profile)
+    const answer = tty.invoke(r, req, never, true, true, selected)
     void answer.catch(() => {})
     const target = current(tty, runId)
     return { answer, target, attach: { target, cols: 80, rows: 24 } }
@@ -135,6 +139,18 @@ async function fixture(t: TestContext) {
   }
   return { begin, connect, tty, r, runId, access, writes, procs, api, post, consoleRoute }
 }
+
+test('Claude launch permission is checked against the bound provider before a custom role is claimed', async t => {
+  const { api, begin, connect, tty, procs } = await fixture(t, 'claude')
+  const { attach } = begin()
+  assert.equal((await api('attach', attach, 403)).error, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
+  assert.equal(tty.snapshot(true).turns[0].attached, false)
+  assert.equal(procs.length, 0)
+  const { id } = await connect({ ...attach, claudePermission:true })
+  assert.equal(procs.length, 1)
+  assert.equal((await api('attach', attach, 403)).error, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
+  await api('close', { id })
+})
 
 test('interactive launch selection is same-origin, explicit, supported and scoped to a single PC request', async (t) => {
   const { post, api, procs } = await fixture(t)

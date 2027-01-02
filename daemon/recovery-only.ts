@@ -8,9 +8,11 @@ import {Ownership,registryPath} from './ownership.ts'
 import {Writer} from './journal.ts'
 import {recoverFileOffline} from './file-operations.ts'
 import {databaseReport} from './transition.ts'
+import {requireM7Profile} from './rust-host.ts'
 
 // No Engine, HTTP listeners, jobs, GC, webhook, or model adapters here.
 export async function recoveryOnly(receipt?:string, keep=false, confirm?:string) {
+  requireM7Profile(home)
   if(!existsSync(home))throw new Problem(503,'DATABASE_MISSING')
   secureHome(home)
   if (!receipt) return databaseReport(home,confirm)

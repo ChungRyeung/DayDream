@@ -1,0 +1,36 @@
+{
+  "protocol": 2,
+  "helperMs": 74.37,
+  "samples": [
+    {
+      "sessions": 1,
+      "pages": 2,
+      "selectionReplies": 2,
+      "captureMs": 292.15,
+      "handshakeMs": 21.2,
+      "replayMs": 151.29,
+      "selectionMs": 15.9,
+      "totalMs": 580.74
+    },
+    {
+      "sessions": 4,
+      "pages": 8,
+      "selectionReplies": 8,
+      "captureMs": 288.04,
+      "handshakeMs": 17.66,
+      "replayMs": 145.2,
+      "selectionMs": 115.41,
+      "totalMs": 667.71
+    },
+    {
+      "sessions": 8,
+      "pages": 16,
+      "selectionReplies": 16,
+      "captureMs": 348.29,
+      "handshakeMs": 20.71,
+      "replayMs": 165.52,
+      "selectionMs": 249.19,
+      "totalMs": 890.51
+    }
+  ]
+}

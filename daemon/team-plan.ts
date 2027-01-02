@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { costDecision } from './rust-domain.ts'
+import { compareBoundRole } from './rust-contract.ts'
 import { hostPlan } from './host-plan.ts'
 import { sharedPlan, checkRuleRecipients } from './rule-replay.ts'
 import { requireDependencies } from './change-dependencies.ts'
@@ -51,7 +53,10 @@ export async function binding(
   simulate: boolean,
   store?: Store,
 ) {
-  const { profile, route } = await resolveRoute({ ...input, ...role }, simulate)
+  const [{ profile, route }] = await Promise.all([
+    resolveRoute({ ...input, ...role }, simulate),
+    compareBoundRole(role,input.recipe==='canvas'),
+  ])
   if (role.localSteps && !simulate) requireVerifiedLocal(profile,role.model)
   if (role.effort)
     ensure(
@@ -152,9 +157,9 @@ export async function teamPlan(
   const sharedInstructions=parent&&store?sharedPlan(store,parent,input):undefined
   const canReuse=(id:string)=>!sharedInstructions?.invalidate.includes(id)&&reuseRole(parent,retry,id)
   if(input.costPlan){
-    ensure(input.costPlan.rates.length===Object.keys(users).length &&
-      Object.entries(users).every(([id,r])=>input.costPlan!.rates.some(row=>
-        row.id===id && r.provider===row.provider && r.model===row.model)), 'COST_PLAN_CHANGED',409)
+    const agents=Object.entries(users).map(([id,r])=>({id,kind:'Agent' as const,x:0,y:0,label:id,
+      config:{provider:r.provider,model:r.model}}))
+    ensure((await costDecision(input.costPlan,agents)).matches,'COST_PLAN_CHANGED',409)
   }
   if (parent && retry) {
     ensure(store, 'MISSING_EVIDENCE_STORE')

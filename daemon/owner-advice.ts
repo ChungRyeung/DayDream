@@ -7,7 +7,7 @@ import { directProfile,adviceInstruction,requestAdvice } from './direct-api.ts'
 import { guardClaudeWorkspace,requiresLocalInference } from './provider-policy.ts'
 import { getOperator } from './workflow-tty.ts'
 import { assertProjectAttempt } from './project-policy.ts'
-import {registerConsultation} from './pc-consultation.ts'
+import {adviceLease,registerConsultation} from './pc-consultation.ts'
 import type { Engine } from './engine.ts'
 
 const nodeId=z.string().regex(/^(?:role:)?[a-zA-Z0-9_-]{1,64}$/)
@@ -64,22 +64,54 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
       advisor,options,history,revision,canRequest:engine.slots.get(run.id)?.team?.canRequestAdvice()??false,
       scope:hashBody([run.id,run.attemptId,run.graphHash,run.team?.instructionHash,node,q.questionId,revision])}
   })
+  // Native consultation dispatch happens in the connected PC CLI. A successful
+  // gate must retain its place until that turn returns, including on failure.
+  const nativeTurns=new Map<string,{run:string;done:()=>void}>()
+  app.addHook('onClose',async()=>{for(const turn of nativeTurns.values())turn.done()})
+  app.post(route+'/native/release',async req=>{
+    if(req.headers.origin||req.headers['sec-fetch-site'])throw new Problem(403,'ADVISOR_PC_REQUIRED')
+    const {lease}=z.strictObject({lease:id}).parse(req.body)
+    const turn=nativeTurns.get(lease)
+    if(turn&&turn.run===param(req))turn.done()
+    return {ok:true}
+  })
   app.post(route+'/native',async req=>{
     const b=z.strictObject({node:nodeId,questionId:id,advisor:z.enum(['gemini','antigravity']),agree:z.literal(true)}).parse(req.body)
     const {run,q,advisor}=waiting(req,b.node)
     if(q.questionId!==b.questionId||advisor!==b.advisor)throw new Problem(409,'STALE_QUESTION')
-    const team=engine.slots.get(run.id)!.team!
-    const {fresh}=store.claim(key(req),'owner-native-advice',run.id,b,()=>({id:run.id}))
-    if(!fresh)throw new Problem(409,'STALE_DECISION')
-    // The native CLI calls this gate at dispatch. It does not send token counts back.
-    const settle=team.ownerAdvice(b.advisor,undefined,b.node)
-    settle.sent()
-    settle(undefined)
-    return {ok:true}
+    const slot=engine.slots.get(run.id)
+    if(!slot?.team?.canRequestAdvice())throw new Problem(409,'BUDGET_EXHAUSTED')
+    const signal=slot.controller.signal
+    const release=await adviceLease(engine,run.id,b.node,b.advisor,undefined,signal,Date.parse(q.expiresAt))
+    try{
+      const current=waiting(req,b.node)
+      if(signal.aborted||engine.slots.get(run.id)!==slot||current.q.questionId!==b.questionId||current.advisor!==advisor||
+        current.run.attemptId!==run.attemptId||current.run.graphHash!==run.graphHash||
+        current.run.team?.instructionHash!==run.team?.instructionHash)throw new Problem(409,'STALE_QUESTION')
+      if(!slot.team.canRequestAdvice())throw new Problem(409,'BUDGET_EXHAUSTED')
+      const {fresh}=store.claim(key(req),'owner-native-advice',run.id,b,()=>({id:run.id}))
+      if(!fresh)throw new Problem(409,'STALE_DECISION')
+      const settle=slot.team.ownerAdvice(b.advisor,undefined,b.node)
+      try{settle.sent()}finally{settle(undefined)}
+      const lease=randomUUID()
+      const done=()=>{
+        clearTimeout(timer)
+        signal.removeEventListener('abort',done)
+        nativeTurns.delete(lease)
+        release()
+      }
+      // Both CLIs have a bounded provider timeout (at most 150s). Reap the
+      // slot even if the PC CLI exits before its release request.
+      const timer=setTimeout(done,160000)
+      timer.unref()
+      nativeTurns.set(lease,{run:run.id,done})
+      signal.addEventListener('abort',done,{once:true})
+      return {ok:true,lease}
+    }catch(e){release();throw e}
   })
   const tickets=new Map<string,{pin:string;expires:number}>()
   function prepare(req:FastifyRequest,b:z.infer<typeof intent>){
-    const {run,q,advisor,history}=waiting(req,b.node)
+    const {run,q,advisor,history,revision}=waiting(req,b.node)
     if(advisor!=='panel'||q.questionId!==b.questionId||process.env.DAYDREAM_CANVAS_API!=='1'||
         !isPaid(b.provider)||!valid(b.input)||history.length>=4||
         (b.provider==='gemini-api'&&process.env.DAYDREAM_GEMINI_PROFESSIONAL!=='1'))
@@ -88,7 +120,7 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
     const p=directProfile(b.provider)
     if(!p.available||!p.fingerprint||!p.models.includes(b.model))throw new Problem(409,'PROFILE_CHANGED')
     if(!engine.slots.get(run.id)?.team?.canRequestAdvice())throw new Problem(409,'BUDGET_EXHAUSTED')
-    const pin=hashBody([run.id,run.attemptId,run.graphHash,run.team?.instructionHash,history,b,adviceInstruction,p.fingerprint])
+    const pin=hashBody([run.id,run.attemptId,run.graphHash,run.team?.instructionHash,revision,history,b,adviceInstruction,p.fingerprint])
     return {pin,run,history,profile:p.fingerprint,expires:Date.parse(q.expiresAt)}
   }
   app.post(route+'/preview',async req=>{
@@ -106,14 +138,19 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
     const t=tickets.get(token)
     tickets.delete(token)
     if(!agree||!t||t.pin!==pin||t.expires<=Date.now()||busy.has(run.id))throw new Problem(409,'STALE_DECISION')
-    const stop=engine.slots.get(run.id)!.controller.signal
-    const record:Entry={provider:b.provider,model:b.model,hash:hashBody(b.input),at:new Date().toISOString(),status:'unknown'}
-    const save=()=>store.save('canvas-advice',run.id,[...history,record])
-    const {fresh}=store.claim(key(req),'advice-send',run.id,{pin,token},()=>{save();return {id:run.id}})
-    if(!fresh)throw new Problem(409,'DIRECT_RESULT_UNKNOWN')
-    const settle=engine.slots.get(run.id)!.team!.ownerAdvice(b.provider,b.model,b.node)
+    const slot=engine.slots.get(run.id)!,stop=slot.controller.signal
     busy.add(run.id)
+    let release:(()=>void)|undefined,finish:((usage:undefined)=>void)|undefined
     try{
+      release=await adviceLease(engine,run.id,b.node,b.provider,b.model,stop,t.expires)
+      if(stop.aborted||engine.slots.get(run.id)!==slot||t.expires<=Date.now()||prepare(req,b).pin!==pin)
+        throw new Problem(409,'STALE_DECISION')
+      const record:Entry={provider:b.provider,model:b.model,hash:hashBody(b.input),at:new Date().toISOString(),status:'unknown'}
+      const save=()=>store.save('canvas-advice',run.id,[...history,record])
+      const {fresh}=store.claim(key(req),'advice-send',run.id,{pin,token},()=>{save();return {id:run.id}})
+      if(!fresh)throw new Problem(409,'DIRECT_RESULT_UNKNOWN')
+      const settle=slot.team!.ownerAdvice(b.provider,b.model,b.node)
+      finish=settle
       const signal=AbortSignal.any([stop,AbortSignal.timeout(Math.max(1,expires-Date.now()))])
       const result=await requestAdvice(b.provider,b.model,profile,b.input,signal,settle.sent)
       settle(result)
@@ -127,6 +164,9 @@ export function registerAdvice(app:FastifyInstance,engine:Engine,key:Reader,para
       const answer=result.answer.replace(/[\r\n\t]+/g,' ')
       if(!valid(answer))throw new Problem(409,'DIRECT_UNEXPECTED_OUTPUT')
       return {...result,answer}
-    }finally{busy.delete(run.id);settle(undefined)}
+    }finally{
+      busy.delete(run.id)
+      try{finish?.(undefined)}finally{release?.()}
+    }
   })
 }

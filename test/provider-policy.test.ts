@@ -102,6 +102,11 @@ test('Shared flow checks every flattened role, including optional reviewers and 
   assert.throws(() => requireLocalGraph(g), /LOCAL_INFERENCE_REQUIRED/)
 })
 test('Claude subscription does not process the running application source, including a nested work directory', async () => {
+  for (const file of ['native/host/src/lib.rs', 'migration/native/package.py', 'DayDream-Web.cmd'])
+    await assert.rejects(
+      resolveRoute({ ...base, provider:'claude', dir:fileURLToPath(new URL('../',import.meta.url)), files:[file] }, true),
+      /CLAUDE_PRODUCT_SCOPE/,
+    )
   await assert.rejects(
     resolveRoute(
       {

@@ -198,6 +198,7 @@ test('3B partial rerun only replays selected nodes and previews reuse, checks an
   s.run = {
     id: 'prior',
     state: 'report_ready',
+    stateVersion: 7,
     input: { graph: g },
     trace: [],
     team: { roles: { review: { sourceAttempt: 'old', state: 'completed' } } },
@@ -223,7 +224,9 @@ test('3B partial rerun only replays selected nodes and previews reuse, checks an
   app.modal.values[0].onchange()
   assert.match(root.querySelector('[data-replay-count]').textContent,/시작점 1개/)
   app.submit()
-  assert.deepEqual(replay, { parentId: 'prior', from: ['review'] })
+  const expected = { parentId: 'prior', from: ['review'], intent: 'compare', stateVersion: 7 }
+  assert.deepEqual(replay, expected)
+  assert.deepEqual(JSON.parse(JSON.stringify({ graph: g, rerun: replay })).rerun, expected)
   s.run = null
   s.rerun = replay
   assert.match(banner(s), /대상 변경/)

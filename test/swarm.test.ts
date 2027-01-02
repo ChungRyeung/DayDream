@@ -145,10 +145,10 @@ test('Gemini to Claude delegation fans out into scoped concurrent author calls b
   assert.deepEqual(code.readOnly, ['sum.test.mjs'])
   assert.deepEqual(spec.readOnly, ['sum.mjs'])
   assert.equal(await readFile(join(dir, 'sum.mjs'), 'utf8'), source)
-  const rerun = { parentId: r.id, from: ['review'] }
+  const rerun = { parentId: r.id, from: ['review'], intent: 'compare', stateVersion: r.stateVersion }
   const same = await api('flows/plan', { graph, rerun })
   assert.ok(same.reuse.includes('plan'))
-  const replay = await run({ rerun: { parentId: r.id, from: ['fix'] } })
+  const replay = await run({ rerun: { ...rerun, from: ['fix'] } })
   assert.equal(replay.state, 'waiting_approval', replay.reason)
   assert.equal(replay.team!.roles.plan.sourceAttempt, r.team!.roles.plan.attemptId)
   assert.equal(replay.team!.roles.spec.sourceAttempt, r.team!.roles.spec.attemptId)

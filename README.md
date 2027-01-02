@@ -2,31 +2,29 @@
   <img src="web/daydream.svg" width="96" height="96" alt="DayDream" />
 </p>
 
-<h1 align="center">DayDream Web · v1.0.0</h1>
+<h1 align="center">DayDream Web · v1.19.0</h1>
 
 <p align="center"><strong>한국어</strong> · <a href="README.en.md">English</a> · <a href="CHANGELOG.md">변경 기록</a></p>
 <p align="center">여러 AI에게 코딩과 테스트, 리뷰를 나눠 맡기고 실제 터미널에서 함께 작업하는 Windows 앱</p>
-<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0">Windows x64 다운로드</a> · <a href="#설치">설치</a> · <a href="#처음-실행하기">첫 워크플로우</a> · <a href="docs/guide.md">사용 설명서</a> · <a href="LICENSE">이용 조건</a></p>
+<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0">웹판 다운로드</a> · <a href="#설치">설치</a> · <a href="#처음-실행하기">첫 워크플로우</a> · <a href="docs/guide.md">사용 설명서</a> · <a href="LICENSE">이용 조건</a></p>
 
-**웹 버전**은 Windows PC에서 로컬 서버와 브라우저를 사용합니다. [웹 ZIP과 SHA-256](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0) 또는 아래 명령으로 이 브랜치를 받으세요. 웹 브랜치의 버전 확인은 웹판 v1.0.0에 고정되어 있습니다. 기존 ZIP에서 수동 확인 시 네이티브 릴리스도 보일 수 있습니다. [네이티브 Windows 버전](https://github.com/ChungRyeung/DayDream/tree/main)은 별도 폴더에 설치하세요. 같은 프로필의 서비스를 두 개 동시에 실행하지 마세요.
+[웹 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-web-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-web-windows-x64.zip.sha256) · [Windows 네이티브와 Linux판](https://github.com/ChungRyeung/DayDream/tree/main) · [한영 변경 기록](CHANGELOG.md)
+
+**DayDream 웹판**은 Windows PC에서 로컬 서버와 브라우저로 사용합니다. 웹, Linux와 Windows 네이티브판은 v1.19.0으로 배포하며 기본 워크플로우 15종을 공유합니다. 이 브랜치는 웹판을 기본으로 엽니다. 판마다 설치 폴더와 프로필을 분리하고 그래프를 옮긴 뒤 경로와 역할 권한을 확인하세요.
+
+![웹판 v1.19.0의 작업 폴더, 워크플로우 종류와 역할별 모델 배정](docs/screenshots/v119-web-home.png)
+
+### v1.19.0에서 시작하기
+
+**Alt+3**으로 라이브 스튜디오를, **Alt+5**로 집중 화면을 엽니다. 라이브 분할 화면에서 **F7**은 참여자 확대, **F9**는 팀 구조, **F10**은 상세 패널, **F11**은 브라우저 안의 CLI 분리 창을 제어합니다. 브라우저가 기능 키를 먼저 처리하면 화면 버튼을 사용하세요. 제공사가 허용한 연결만 사용하고 Claude Code 대화형 세션을 시작할 때마다 사용 권한을 확인하세요.
+
+위 화면은 별도 프로필에서 실행한 웹판입니다. 아래 단계별 설명의 이전 화면은 v0.16.0에서 촬영했으며 응답과 사용량은 예시입니다.
 
 ```powershell
 git clone --single-branch --branch web https://github.com/ChungRyeung/DayDream.git DayDream-Web
 cd DayDream-Web
 .\install-daydream.cmd --check
 ```
-
-**상품을 세 개 주문했는데 배송비도 세 번 붙었습니다.** DayDream에서는 Ollama에 수정 계획을, Codex에 코드 수정을, Claude Code에 테스트 작성을 맡길 수 있습니다. PC에서 테스트를 실행하고 리뷰를 받은 뒤, 실제 파일에 반영할지는 직접 결정합니다.
-
-![왼쪽 캔버스의 구현 노드와 가운데 Codex 역할이 함께 선택되고 오른쪽에 배송비 정책 카드가 열린 DayDream 분할 화면](docs/screenshots/live-split.png)
-
-왼쪽에서 **구현** 노드를 선택하면 가운데에서 같은 역할의 **참여 CLI**가 강조됩니다. 오른쪽 **결정·업무**에는 “주문 한 건당 배송비를 한 번 적용”이라는 합의가 남아 있습니다. [분할 화면 크게 보기](docs/screenshots/live-split.png)
-
-> 소스 v1.0.0 · Windows x64 · 개인 비상업적 이용 전용. 재배포와 업무·상업 이용에는 사전 서면 허가가 필요합니다. 아래 예제 화면은 v0.16.0에서 촬영했습니다. 터미널 응답과 계정·사용량 수치는 설명용 예시입니다. 다운로드 링크는 웹판 v1.0.0을 엽니다.
-
-### v1.0.0에서 시작하기
-
-[한영 릴리스 노트](docs/release-candidate.md)에서 이전 버전과 달라진 점을 확인하세요. 캔버스에서 여러 노드를 선택해 설정을 비교하고, 사용량 기록에서 해당 역할의 CLI 회차로 돌아갈 수 있습니다. 승인 대기 중 재실행할 때는 기존 검토를 유지할지 먼저 결정하세요.
 
 `Ctrl+K`를 누르면 작업 공간부터 한·영 전환까지 명령을 검색할 수 있습니다. [단축키와 작업 순서](docs/desktop-24.md)를 참고하세요.
 
@@ -47,7 +45,7 @@ cd DayDream-Web
 
 ## 설치
 
-[Windows용 ZIP](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0)을 내려받아 일반 NTFS 폴더에 풀거나 저장소의 **web** 브랜치를 복제하세요. 소스 배포본이라 처음 한 번은 설치 과정이 필요합니다.
+[웹판 소스 ZIP](https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0)을 내려받아 일반 NTFS 폴더에 풀거나 저장소의 **web** 브랜치를 복제하세요. 소스 배포본이라 처음 한 번은 설치 과정이 필요합니다.
 
 | 항목 | 필요한 환경 |
 |---|---|

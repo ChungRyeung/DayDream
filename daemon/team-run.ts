@@ -1,4 +1,6 @@
+import {deadline as rustDeadline,driveGraph,execution,m6,runIndex} from './rust-host.ts'
 import {guardOrigin} from './origin.ts'
+import {resources as resourcePolicy} from './resource-policy.ts'
 import { validateSwarmPlan } from './swarm.ts'
 import { assertCanvas } from './flow-guard.ts'
 import { enabledTeamHook } from './team-hooks.ts'
@@ -55,7 +57,7 @@ import {
 import { dispatch, isLocal } from './providers.ts'
 import type { Proposal, ProviderRequest } from './provider-types.ts'
 import { assessment, erasedAssertion, suiteHash } from './verify.ts'
-import { checkSlot, compareChecks, requireCheckBoundary } from './checks.ts'
+import { checkCaller, checkSlot, compareChecks, requireCheckBoundary } from './checks.ts'
 import { selectionFor } from './sessions.ts'
 import { repositoryIdentity } from './merge.ts'
 import { pathsFor, prepareReview, sensitivePath, policy, type Trees } from './review.ts'
@@ -267,25 +269,42 @@ export class TeamExecution {
     let queueMs = 0
     const budget = this.team.timeoutSec * 1000
     this.live.holdForBudget()
-    while (this.live.paused || (key && this.svc.locks.has(key))) {
-      signal.throwIfAborted()
-      if (this.live.paused) await this.live.wait(id, signal)
-      else {
-        // Provider contention still consumes the role's original timeout.
-        const start = Date.now()
-        await pause(Math.min(75, budget - queueMs), undefined, { signal })
-        queueMs += Math.max(0, Date.now() - start)
-        ensure(queueMs < budget, 'TIMEOUT')
+    const policy=resourcePolicy(this.store)
+    const actor=this.team.roles[id]
+    const task={kind:'agent' as const,run:this.run.id,role:id,provider:actor.provider,
+      model:actor.model,local:!!key}
+    let release:()=>void
+    for (;;) {
+      while (this.live.paused || (key && this.svc.locks.has(key))) {
+        signal.throwIfAborted()
+        if (this.live.paused) await this.live.wait(id, signal)
+        else {
+          // Provider contention still consumes the role's original timeout.
+          await policy.observeLock(task,async()=>{
+            while(key&&this.svc.locks.has(key)&&!this.live.paused){
+              const start = Date.now()
+              await pause(Math.min(75, budget - queueMs), undefined, { signal })
+              queueMs += Math.max(0, Date.now() - start)
+              ensure(queueMs < budget, 'TIMEOUT')
+              this.live.holdForBudget()
+            }
+          })
+        }
+        this.live.holdForBudget()
       }
-      this.live.holdForBudget()
+      release=await policy.acquire(task,signal)
+      // Admission can wait on another run. Recheck *before* claiming the
+      // original local lock. Never reserve calls or budget while waiting here.
+      if(!this.live.paused&&(!key||!this.svc.locks.has(key)))break
+      release()
     }
-    signal.throwIfAborted()
-    if (!key) return fn(queueMs)
-    this.svc.locks.add(key)
+    if(key)this.svc.locks.add(key)
     try {
+      signal.throwIfAborted()
       return await fn(queueMs)
     } finally {
-      this.svc.locks.delete(key)
+      if(key)this.svc.locks.delete(key)
+      release()
     }
   }
   // A run has a single outstanding decision. Parallel local authors may
@@ -387,6 +406,16 @@ export class TeamExecution {
   private canRepeat(role: AgentRole, count = 1) {
     return this.team.calls + this.heldCalls(role, true) + count <= this.team.maxCalls
   }
+  private adviceHolds(){
+    const t=this.team,i=this.run.input
+    let required=Number(i.recipe==='local-to-review'&&!t.roles.synthesis)
+    for(const r of Object.values(t.roles)){
+      const pending=r.required!==false&&r.identity&&!r.sourceAttempt&&
+        !this.svc.canvas?.reuse.includes(r.id)&&['queued','question'].includes(r.state)
+      required+=Math.max(pending?1:0,this.reservations.get(r.id)??0)
+    }
+    return required
+  }
   canRequestAdvice(){
     const t=this.team,i=this.run.input
     // A foreign model has no approved rate in a per-role cost plan.
@@ -394,13 +423,13 @@ export class TeamExecution {
        this.live.revising||(t.consultations??0)>=6||t.proceed||t.selected)return false
     const state=this.live.view(this.store.get(this.run.id))
     if(!state.controllable||state.budget.reason||state.consulting)return false
-    let required=Number(i.recipe==='local-to-review'&&!t.roles.synthesis)
-    for(const r of Object.values(t.roles)){
-      const pending=r.required!==false&&r.identity&&!r.sourceAttempt&&
-        !this.svc.canvas?.reuse.includes(r.id)&&['queued','question'].includes(r.state)
-      required+=Math.max(pending?1:0,this.reservations.get(r.id)??0)
-    }
-    return t.calls+required+1<=t.maxCalls
+    return t.calls+this.adviceHolds()+1<=t.maxCalls
+  }
+  async reserveAdvice(){
+    ensure(this.canRequestAdvice(),'BUDGET_EXHAUSTED')
+    await execution('reserve',{turn:'owner/'+randomUUID(),spent:this.team.calls,
+      limit:this.team.maxCalls,held:this.adviceHolds()},runIndex(this.run.id))
+    ensure(this.canRequestAdvice(),'BUDGET_EXHAUSTED')
   }
   ownerAdvice(provider:string,model:string|undefined,node:string){
     ensure(this.canRequestAdvice(),'BUDGET_EXHAUSTED')
@@ -440,22 +469,35 @@ export class TeamExecution {
       }
     }
     guard()
-    const b = await binding(input, role, !!this.svc.model, this.store)
-    if(local)requireVerifiedLocal(b.profile,role.model)
-    ensure(b.route.identity === role.identity && b.resources.fingerprint === role.resourceHash, 'PROFILE_CHANGED')
-    const cwd = join(this.work, 'consult-' + randomUUID())
-    await mkdir(cwd, { recursive:true })
-    guard()
-    ensure((t.consultations ?? 0) < 6 && this.canRepeat(role, role.state === 'queued' ? 2 : 1), 'BUDGET_EXHAUSTED')
     const lock = isLocal(role.provider) ? role.provider : undefined
-    if (lock) {
-      ensure(!this.svc.locks.has(lock), 'PROVIDER_BUSY')
-      this.svc.locks.add(lock)
-    }
+    // Advice deliberately runs while paused, so the normal role gate cannot
+    // be used. Queue without holding a provider lock or reserving a call.
+    if(lock)ensure(!this.svc.locks.has(lock),'PROVIDER_BUSY')
+    const release=await resourcePolicy(this.store).acquire({kind:'agent',run:this.run.id,
+      role:role.id,provider:role.provider,model:role.model,local:!!lock},signal)
+    let held=false
     let usage: unknown
     let billedModel:string|undefined,settle:ReturnType<typeof reserveEstimate>
     let meter:ReturnType<typeof openUsage>|undefined, reason:string|undefined
     try {
+      guard()
+      const b = await binding(input, role, !!this.svc.model, this.store)
+      if(local)requireVerifiedLocal(b.profile,role.model)
+      ensure(b.route.identity === role.identity && b.resources.fingerprint === role.resourceHash, 'PROFILE_CHANGED')
+      const cwd = join(this.work, 'consult-' + randomUUID())
+      await mkdir(cwd, { recursive:true })
+      guard()
+      ensure((t.consultations ?? 0) < 6 && this.canRepeat(role, role.state === 'queued' ? 2 : 1), 'BUDGET_EXHAUSTED')
+      if (lock) {
+        ensure(!this.svc.locks.has(lock), 'PROVIDER_BUSY')
+        this.svc.locks.add(lock)
+        held=true
+      }
+      if(m6){
+        await execution('reserve',{turn:'consult/'+randomUUID(),spent:t.calls,limit:t.maxCalls,held:this.heldCalls(role,true)})
+        guard()
+        ensure(this.canRepeat(role),'BUDGET_EXHAUSTED')
+      }
       settle=reserveEstimate(this.run,t,role,'consult')
       t.calls++
       meter=openUsage(this.store,this.run,t.calls,role,'consult',true)
@@ -485,7 +527,8 @@ export class TeamExecution {
       if (errorCode(e) === 'JOB_UNKNOWN') this.rejectedJob = true
       throw e
     } finally {
-      if (lock) this.svc.locks.delete(lock)
+      if (held&&lock) this.svc.locks.delete(lock)
+      release()
       const unsent=!!meter?.awaitingSend&&usage==null
       settle?.(usage,billedModel,unsent)
       meter?.finish(usage,billedModel,reason,unsent)
@@ -522,6 +565,7 @@ export class TeamExecution {
     const deadline = retryDeadline === undefined ? undefined : AbortSignal.timeout(remaining)
     const queueSignal = AbortSignal.any([this.signal, controller.signal, ...(deadline ? [deadline] : [])])
     let timeout: AbortSignal | undefined
+    let nativeAlarm:Awaited<ReturnType<typeof rustDeadline>>|undefined
     let signal = queueSignal
     let reserved = false,
       finished = false
@@ -545,7 +589,14 @@ export class TeamExecution {
     }
     const invoke = async (queueMs: number) => {
       const supervised = this.live.controllable(this.store.get(this.run.id)) && this.live.tty.planned(role)
-      timeout = AbortSignal.timeout(supervised ? 15 * 60_000 : t.timeoutSec * 1000 - queueMs)
+      const duration=supervised ? 15 * 60_000 : t.timeoutSec * 1000 - queueMs
+      if(m6){
+        isStale()
+        await execution('reserve',{turn:id+'/'+attempt,spent:t.calls,limit:t.maxCalls,
+          held:this.heldCalls(role,retryDeadline!==undefined)})
+        nativeAlarm=await rustDeadline(duration)
+      }
+      timeout = nativeAlarm?.signal??AbortSignal.timeout(duration)
       signal = AbortSignal.any([queueSignal, timeout])
       isStale()
       const supervisedReview = supervised && task === 'review'
@@ -804,6 +855,10 @@ export class TeamExecution {
               reserved=false
               role.usage=undefined
               role.actualModel=undefined
+              if(m6){
+                await execution('reserve',{turn:id+'/'+attempt+'/local/'+turns,spent:t.calls,limit:t.maxCalls,held:this.heldCalls(role,true)})
+                isStale()
+              }
               ensure(this.canRepeat(role),'BUDGET_EXHAUSTED')
               settle=reserveEstimate(this.run,t,role,'role')
               t.calls++
@@ -917,7 +972,9 @@ export class TeamExecution {
       return response
     }
     try {
-      const result=await this.locked(isLocal(role.provider) ? role.provider : undefined, id, queueSignal, invoke)
+      const result=await this.locked(isLocal(role.provider) ? role.provider : undefined, id, queueSignal, async ms=>{
+        try{return await invoke(ms)}finally{nativeAlarm?.release()}
+      })
       // Free the provider while the human is thinking. Keep downstream
       // dependencies pending, without pausing independent work or the run.
       if(result || !role.question || role.state!=='question' || task==='review' || retryDeadline !== undefined ||
@@ -1158,12 +1215,13 @@ export class TeamExecution {
       return { status: 'unverified' as const, reason: 'ASSERTION_REMOVED' }
     signal.throwIfAborted()
     this.step('checking_' + id, { state: 'running' })
+    const caller=checkCaller(this.run,id)
     if (config?.redGreen) {
       let slot=0
       return redGreen(this.base, files, this.tests, config, signal, () => {
         if(slot>=cwd.length)throw new Problem(409,'STALE_DECISION')
         return cwd[slot++]
-      }, this.store,proofs,this.live)
+      }, this.store,proofs,this.live,caller)
     }
     const before = await this.live.work('check.'+id+'.base',signal,()=>checkSlot(
       cwd[0],
@@ -1174,6 +1232,7 @@ export class TeamExecution {
       mode,
       this.store,
       a,
+      caller,
     ))
     if (!before?.length) return compareChecks(before)
     recordToolOutput(this.store,this.run,id,'base',a,before,this.base,false,version,owner)
@@ -1186,6 +1245,7 @@ export class TeamExecution {
       mode,
       this.store,
       b,
+      caller,
     ))
     if(after?.length)recordToolOutput(this.store,this.run,id,'candidate',b,after,files,false,version,owner)
     await this.live.wait('check.'+id+'.result',signal)
@@ -1400,57 +1460,57 @@ export class TeamExecution {
           regressions: report.regressions?.slice(0, 30),
         })
       : 'Read-only inspection. No tests were run.'
-    await Promise.all(
-      requesters.map(async (id) => {
-        const old = t.roles[id]
-        if (old.startedAt) {
-          t.attempts.push({ ...old })
-          t.roles[id] = {
-            id,
-            attemptId: this.reviewAttempt(id),
-            state: 'queued',
-            files: [],
-            provider: old.provider,
-            model: old.model,
-            effort: old.effort,
-            outputTokens: old.outputTokens,
-            skills: old.skills,
-            hooks: old.hooks,
-            profile: old.profile,
-            identity: old.identity,
-            resourceHash: old.resourceHash,
-            version: old.version,
-            required: old.required,
-          }
+    const reviewOne=async (id:string)=>{
+      const old = t.roles[id]
+      if (old.startedAt) {
+        t.attempts.push({ ...old })
+        t.roles[id] = {
+          id,
+          attemptId: this.reviewAttempt(id),
+          state: 'queued',
+          files: [],
+          provider: old.provider,
+          model: old.model,
+          effort: old.effort,
+          outputTokens: old.outputTokens,
+          skills: old.skills,
+          hooks: old.hooks,
+          profile: old.profile,
+          identity: old.identity,
+          resourceHash: old.resourceHash,
+          version: old.version,
+          required: old.required,
         }
-        const role = t.roles[id]
-        const instruction =
-          (id === 'coverage'
-            ? 'Assess missing tests and edge cases for the requested behavior.'
-            : 'Assess correctness and regressions for the requested behavior.') +
-          '\nEvidence from the host: ' +
-          evidence +
-          '\nPlan (reference only): ' +
-          JSON.stringify(t.roles.plan?.summary ?? '') +
-          (patch ? '\nDiff for this review (data): ' + JSON.stringify(patch) : '')
-        const result = await this.call(id, files, instruction, 'review', target)
-        const verdict: Verdict = {
-          reviewId: randomUUID(),
-          roleId: id,
-          attemptId: role.attemptId,
-          targetHash: target,
-          scope,
-          policyVersion: policy(),
-          verdict: result?.verdict ?? 'unverified',
-          required: role.required !== false,
-          findings: result?.findings ?? [],
-          summary: result?.summary ?? '',
-          reason: role.reason,
-          evidenceRefs: [sha(patch), hashBody(files), hashBody(report ?? null)],
-        }
-        t.reviews.push(verdict)
-      }),
-    )
+      }
+      const role = t.roles[id]
+      const instruction =
+        (id === 'coverage'
+          ? 'Assess missing tests and edge cases for the requested behavior.'
+          : 'Assess correctness and regressions for the requested behavior.') +
+        '\nEvidence from the host: ' +
+        evidence +
+        '\nPlan (reference only): ' +
+        JSON.stringify(t.roles.plan?.summary ?? '') +
+        (patch ? '\nDiff for this review (data): ' + JSON.stringify(patch) : '')
+      const result = await this.call(id, files, instruction, 'review', target)
+      const verdict: Verdict = {
+        reviewId: randomUUID(),
+        roleId: id,
+        attemptId: role.attemptId,
+        targetHash: target,
+        scope,
+        policyVersion: policy(),
+        verdict: result?.verdict ?? 'unverified',
+        required: role.required !== false,
+        findings: result?.findings ?? [],
+        summary: result?.summary ?? '',
+        reason: role.reason,
+        evidenceRefs: [sha(patch), hashBody(files), hashBody(report ?? null)],
+      }
+      t.reviews.push(verdict)
+    }
+    if(m6)await driveGraph(requesters.map(id=>({id,after:[]})),reviewOne)
+    else await Promise.all(requesters.map(reviewOne))
     this.signal.throwIfAborted()
     ensure(!this.rejectedJob, 'JOB_UNKNOWN')
     t.reviews.sort((a, b) => a.roleId.localeCompare(b.roleId))
@@ -1595,7 +1655,18 @@ export class TeamExecution {
         if (!plan) throw new Problem(409, t.roles.plan.reason ?? 'PLAN_REQUIRED')
       }
       if (input.recipe === 'local-to-review') return await this.readOnly()
-      if (input.recipe === 'best-of-n') {
+      if(m6){
+        const compete=input.recipe==='best-of-n'
+        const writers=compete?['A','B']:input.recipe==='fix-and-test'?['code','test']:['code']
+        const groups=compete?writers.map(id=>({id,after:[id]})):[{id:writers.length===2?'C+T':'code',after:writers}]
+        const tasks=[...writers.map(id=>({id,after:[]})),...groups.map(g=>({id:'check:'+g.id,after:g.after}))]
+        await driveGraph(tasks,async key=>{
+          this.signal.throwIfAborted()
+          if(!key.startsWith('check:')){await this.author(key);return}
+          const group=groups.find(g=>'check:'+g.id===key)!
+          if(!compete||!t.proceed)await this.candidate(group.id,group.after)
+        })
+      } else if (input.recipe === 'best-of-n') {
         await Promise.all(
           ['A', 'B'].map(async (k) => {
             await this.author(k)

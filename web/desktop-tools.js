@@ -1,4 +1,5 @@
 import { e, icon, errorText } from './ui.js'
+import { maybeSecret } from './graph.js'
 
 const key = 'daydream.layouts.1'
 const panels = ['', 'workspace', 'guide', 'board', 'history', 'usage', 'review']
@@ -18,6 +19,14 @@ export function cleanLayout(data = {}) {
     detail: clamp(data?.detail, 275, 760, 440),
   }
 }
+// New names follow the desktop rules. Keep harmless older labels readable.
+export function layoutName(value, legacy = false) {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (!name || maybeSecret.test(name) || /[\\/\x00-\x1f]|sk-|gh[pousr]_|github_pat_|bearer |glpat-/i.test(name))
+    return ''
+  if (legacy) return [...name].slice(0, 36).join('')
+  return /^[\p{L}\p{N} _-]{1,32}$/u.test(name) ? name : ''
+}
 export function presets(raw) {
   let data
   try {
@@ -27,9 +36,9 @@ export function presets(raw) {
   }
   return Array.isArray(data)
     ? data
-        .filter((p) => typeof p?.name === 'string' && p.name.trim())
+        .filter((p) => layoutName(p?.name, true))
         .slice(0, 9)
-        .map((p) => ({ ...cleanLayout(p), name: p.name.trim().slice(0, 36) }))
+        .map((p) => ({ ...cleanLayout(p), name: layoutName(p.name, true) }))
     : []
 }
 export function filterTools(items, input) {
@@ -37,6 +46,50 @@ export function filterTools(items, input) {
   return items.filter((item) =>
     words.every((w) => [item.name, item.text, item.shortcut].join(' ').toLowerCase().includes(w)),
   )
+}
+export function commandKey(ev, menuOpen) {
+  if (
+    ev.isComposing || ev.defaultPrevented || ev.shiftKey ||
+    ev.target.isContentEditable || ev.target.closest?.('.xterm,.xterm-helper-textarea,[contenteditable]')
+  ) return
+  if (!menuOpen && ev.target.closest?.('input,select,textarea')) return
+  if (ev.ctrlKey || ev.metaKey) return !ev.altKey && ev.code === 'KeyK' ? 'menu' : undefined
+  if (menuOpen) return
+  if (ev.altKey) return /^[1-7]$/.test(ev.key) ? 'Alt+' + ev.key : undefined
+  if (['F7', 'F9', 'F10', 'F11'].includes(ev.key)) return ev.key
+}
+export function moveCommand(key, pos, count, pageSize) {
+  if (!count) return
+  switch (key) {
+    case 'ArrowDown': return (pos + 1) % count
+    case 'ArrowUp': return (pos + count - 1) % count
+    case 'PageDown': return Math.min(count - 1, pos + pageSize)
+    case 'PageUp': return Math.max(0, pos - pageSize)
+  }
+}
+// Re-resolve controls on invocation. A role or live surface can disappear
+// while the command palette is open. Only invoke visible view controls.
+const surfaces = [
+  ['solo', 'fit', '선택한 참여 CLI 확대 · 복원', 'Zoom or restore selected CLI', 'F7',
+    '#studio [data-part-action="zoom"][aria-keyshortcuts="F7"]'],
+  ['swarm', 'flow', '스웜 구조 접기 · 펼치기', 'Toggle swarm tree', 'F9',
+    '[data-swarm-toggle]'],
+  ['panel', 'panel', '상세 패널 열기 · 닫기', 'Toggle inspector', 'F10',
+    '#studio [data-studio="side"]', '#cv-head [data-cv="panel"]'],
+  ['float', 'terminal', '참여 CLI 분리 · 복귀', 'Float or dock participating CLI', 'F11',
+    '#studio [data-live-tile="float"]'],
+  ['attention', 'inbox', '다음 확인 대기 역할 · 질문', 'Next role requiring attention or a reply', '',
+    '#studio [data-live-tile="attention"]'],
+  ['library', 'folder', '워크플로우 보관함', 'Workflow library', '', '#cv-head [data-cv="library"]'],
+  ['subflows', 'branch', '하위 흐름', 'Subflows', '', '#canvas [data-cv="subflows"]'],
+  ['checkpoints', 'history', '실행 체크포인트', 'Run checkpoints', '', '#cv-head [data-cv="checkpoints"]'],
+]
+export function surfaceControl(doc, selectors) {
+  for (const selector of selectors) {
+    for (const el of doc.querySelectorAll(selector)) {
+      if (!el.disabled && !el.closest('[hidden],[inert]') && el.getClientRects().length) return el
+    }
+  }
 }
 export function desktopTools(menu, api) {
   const { toast, desk, editor, studio, visibleRun, visibleRole } = api
@@ -82,11 +135,14 @@ export function desktopTools(menu, api) {
     })
   }
   function save() {
-    const name = window
-      .prompt(t('화면 배치 이름', 'Name this layout'), t('내 작업 화면', 'My layout'))
-      ?.trim()
-      .slice(0, 36)
-    if (!name) return
+    const input = window.prompt(t('화면 배치 이름', 'Name this layout'), t('내 작업 화면', 'My layout'))
+    if (!input?.trim()) return
+    const name = layoutName(input)
+    if (!name)
+      return toast(t(
+        '문자, 숫자, 공백, - 또는 _로 32자 이내의 이름을 입력하세요. 경로나 인증 정보는 제외하세요.',
+        'Use up to 32 letters, numbers, spaces, - or _. Exclude paths and credentials.',
+      ))
     const old = presets(localStorage.getItem(key))
     if (
       old.some((v) => v.name === name) &&
@@ -138,7 +194,10 @@ export function desktopTools(menu, api) {
       'terminal',
       '라이브 스튜디오 · CLI 분할',
       'Live studio · Split view',
-      () => api.go('studio'),
+      () => {
+        if (!studio.isOpen()) return api.go('studio')
+        if (visibleRun()) studio.showRole(visibleRole())
+      },
       'Alt+3',
     )
     put(
@@ -158,11 +217,25 @@ export function desktopTools(menu, api) {
       api.planning,
       'Alt+6',
     )
+    put('resources', 'monitor', 'PC 자원 · 작업 대기열', 'PC resources and queue', api.resources, 'Alt+7')
+    if (api.features.has('web_outbox'))
+      put('outbox', 'history', '미확인 요청 · 응답 복구', 'Pending requests and recovery', () => api.go('outbox'))
+    put('independent', 'terminal', '독립 CLI · 세션 보관', 'Independent CLI and parked sessions', () =>
+      studio.showIndependent(),
+    )
+    for (const [id, glyph, ko, en, hotkey, ...selectors] of surfaces) {
+      if (surfaceControl(document, selectors))
+        put(id, glyph, ko, en, () => surfaceControl(document, selectors)?.click(), hotkey)
+    }
     if (visibleRun()) {
       put('changes', 'code', '현재 역할의 변경 보기', 'Changes for this role', () => api.showDetails(0))
       put('checks', 'check', '기록·검사', 'History and checks', () => api.showDetails(1))
-      if (visibleRun().team)
+      if (visibleRun().team) {
+        put('participant', 'terminal', '참여 CLI · 현재 역할', 'Participating CLI for current role', () =>
+          studio.showRole(visibleRole()),
+        )
         put('consult', 'chat', '협업 흐름과 동료에게 질문', 'Team and advice', () => studio.showExchange())
+      }
     }
     for (const [tab, kr, en] of [
       ['board', '결정·업무', 'Decisions and tasks'],
@@ -277,26 +350,26 @@ export function desktopTools(menu, api) {
   window.addEventListener(
     'keydown',
     (ev) => {
-      if (
-        ev.isComposing ||
-        ev.defaultPrevented ||
-        ev.target.closest?.('.xterm,.xterm-helper-textarea,[contenteditable=true]')
-      )
-        return
-      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === 'KeyK') {
+      if (ev.isComposing || ev.defaultPrevented) return
+      const shortcut = commandKey(ev, menu.open)
+      if (shortcut === 'menu') {
         if (api.available()) {
           ev.preventDefault()
           ev.stopPropagation()
-          show()
+          if (!ev.repeat) show()
         }
         return
       }
       if (menu.open) {
         ev.stopPropagation()
         if (ev.target !== $('input')) return
-        if (['ArrowDown', 'ArrowUp'].includes(ev.key) && results.length) {
+        const pageSize = ['PageUp', 'PageDown'].includes(ev.key)
+          ? Math.max(1, Math.floor($('#dd-choices').clientHeight / ($('[data-option]')?.offsetHeight || 40)))
+          : 1
+        const next = moveCommand(ev.key, position, results.length, pageSize)
+        if (next !== undefined) {
           ev.preventDefault()
-          position = (position + results.length + (ev.key === 'ArrowDown' ? 1 : -1)) % results.length
+          position = next
           highlight()
         }
         if (ev.key === 'Enter') {
@@ -305,20 +378,12 @@ export function desktopTools(menu, api) {
         }
         return
       }
-      if (
-        !ev.altKey ||
-        ev.ctrlKey ||
-        ev.metaKey ||
-        ev.shiftKey ||
-        !api.available() ||
-        ev.target.closest?.('input,select,textarea')
-      )
-        return
-      const item = actions().find((x) => x.shortcut === 'Alt+' + ev.key)
+      if (!shortcut || !api.available()) return
+      const item = actions().find((x) => x.shortcut === shortcut)
       if (item) {
         ev.preventDefault()
         ev.stopPropagation()
-        void invoke(item.run)
+        if (!ev.repeat) void invoke(item.run)
       }
     },
     true,

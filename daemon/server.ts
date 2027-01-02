@@ -13,9 +13,6 @@ import {
   paidProviders,
   probeInput,
   prepareInput,
-  approveInput,
-  undoInput,
-  recoverInput,
   cleanupInput,
   active,
   decision,
@@ -27,7 +24,7 @@ import {
   version,
   view,
 } from '../shared/contracts.ts'
-import { readPrepared, checkDisk, policy } from './review.ts'
+import { reviewActions } from './review-actions.ts'
 import { prepareEffects } from './effects.ts'
 import { registryPath } from './ownership.ts'
 import { cleanAttempts, previewCleanup } from './gc.ts'
@@ -40,6 +37,9 @@ import { z as leaseSchema } from 'zod'
 import { registerPc, publicPcRequest } from './pc-controls.ts'
 import { registerLiveControl } from './live-control.ts'
 import { registerStudio } from './studio.ts'
+import { nativeApi } from './native-api.ts'
+import {resources as resourcePolicy} from './resource-policy.ts'
+import { registerWorkbench } from './native-launch.ts'
 import { registerProjectBoard } from './project-board.ts'
 import { registerProjectWorkspace } from './project-workspace.ts'
 import { registerUsageReport,projectUsageTotals } from './usage-report.ts'
@@ -48,8 +48,7 @@ import { registerUpdates } from './updates.ts'
 import { registerReviewSeries } from './review-series.ts'
 import { registerWorkflowTTY } from './workflow-tty.ts'
 import { steerNative } from './native-session.ts'
-import { choice, ensure } from './team-plan.ts'
-import { previewSelection } from './candidate-selection.ts'
+import { ensure } from './team-plan.ts'
 import { challenge } from '../shared/local.ts'
 import { diagnostics } from './providers.ts'
 import { scanResources } from './resources.ts'
@@ -57,10 +56,11 @@ import { projectFor } from './project-policy.ts'
 import { memoryRoutes } from './flow-memory.ts'
 import { registerSubflows } from './subflows.ts'
 import { registerAutomations } from './automations.ts'
+import {automationEnabled,m9} from './native-cutover.ts'
+import {m8,milestone} from './rust-host.ts'
 import { registerFlowLibrary } from './flow-library.ts'
-import { canvasRoutes, verifyResources } from './flow-plan.ts'
+import { canvasRoutes } from './flow-plan.ts'
 import { paymentPreview, confirmPayment } from './canvas-consent.ts'
-import { assertCanvas } from './flow-guard.ts'
 import { conversation } from './conversation.ts'
 import { prepareRunner } from './runner.ts'
 import { exportFile } from './export.ts'
@@ -248,6 +248,7 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
   })
   app.get('/api/health', async () => ({
     version,
+    ...(m8?{engine:milestone}:{}),...(m9?{schedulerActive:automationEnabled}:{}),
     pid: process.pid,
     ready: !engine.stopped,
     scopes: ['proposal_only', 'applicable', 'read_only'],
@@ -303,13 +304,22 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
   })
   registerPc(app, engine, token, key, param)
   if (features.pc && features.teams) registerWorkflowTTY(app, engine)
-  if (features.pc) registerStudio(app, tmpdir(), undefined, features.teams ? engine : undefined)
+  if (features.pc) {
+    const terminal=registerStudio(app, tmpdir(), undefined, features.teams ? engine : undefined)
+    if(features.canvas&&features.teams)registerWorkbench(app,engine,terminal,undefined,nativeApi(app,token))
+  }
   if (features.pc && features.teams) registerLiveControl(app, engine, key)
   if (features.pc && features.teams) {
     registerProjectBoard(app,engine)
     registerProjectWorkspace(app,engine)
     registerUsageReport(app,engine)
     registerUsageConnections(app)
+    app.get('/api/ui/resources',async req=>{
+      if(req.headers['sec-fetch-site']!=='same-origin')throw new Problem(403,'PC_UI_ONLY')
+      const policy=resourcePolicy(store)
+      await policy.measure(true)
+      return policy.snapshot()
+    })
     registerReviewSeries(app,engine)
   }
   if (features.bots) {
@@ -477,124 +487,13 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
     if (fresh) engine.signalDecision(receipt.runId, body.decision)
     return view(store.get(receipt.runId))
   })
-  app.get('/api/runs/:id/final', async (req) => {
-    const run = store.get(param(req))
-    const p = readPrepared(store, run)
-    let staleReason: string | undefined
-    if (Date.now() >= Date.parse(p.review.expiresAt)) staleReason = 'APPROVAL_EXPIRED'
-    else if (p.review.policyHash !== policy()) staleReason = 'POLICY_CHANGED'
-    else if (run.state === 'waiting_approval') {
-      try {
-        await checkDisk(p.root, p.ours, p.repository)
-      } catch (e) {
-        staleReason = codeOf(e)
-      }
-    }
-    return {
-      ...p.review,
-      patch: p.patch,
-      state: run.state,
-      stateVersion: run.stateVersion,
-      root: p.root,
-      staleReason,
-    }
-  })
-  // Final selection can be visible while the origin check is still closing
-  // the previous slot. Wait only for that exact version, outside the claim
-  // transaction. Re-read the run and enforce all normal checks afterwards.
-  const settleBeforePrepare = async (runId: string, version: number) => {
-    const slot = engine.slots.get(runId)
-    if (!slot || slot.decide || engine.stopped) return
-    const run = store.get(runId)
-    if (run.stateVersion === version && !run.receiptId &&
-        ['waiting_selection', 'waiting_approval', 'review_blocked'].includes(run.state))
-      await slot.done
-  }
-  const prepareTarget = (runId: string, body: ReturnType<typeof prepareInput.parse>) => {
-    const r = store.get(runId)
-    if (r.team) {
-      ensure(
-        !r.collected && !engine.stopped && !engine.slots.has(runId) && engine.slots.size < 4,
-        'PREPARE_NOT_AVAILABLE',
-      )
-      assertCanvas(store, r, policy())
-    } else {
-      ensure(!body.candidate && !body.groupIds && !body.allGroups, 'TEAM_REQUIRED', 400)
-      if (r.input.scope !== 'applicable') throw new Problem(403, 'PROPOSAL_ONLY')
-      if (
-        r.stateVersion !== body.stateVersion ||
-        !['waiting_approval', 'review_blocked'].includes(r.state) ||
-        engine.stopped ||
-        engine.slots.has(runId) ||
-        r.question ||
-        !r.patchHash ||
-        r.collected
-      )
-        throw new Problem(409, 'PREPARE_NOT_AVAILABLE')
-    }
-    return r
-  }
-  app.post('/api/runs/:id/prepare/preview', async (req) => {
-    const body = prepareInput.parse(req.body)
-    const runId = param(req)
-    await settleBeforePrepare(runId, body.stateVersion)
-    const run = prepareTarget(runId, body)
-    if (run.team) return previewSelection(store, run, body)
-    return {
-      ...body, selectionAllowed: true, candidatePatchHash: run.patchHash,
-      includedPaths: run.changed ?? [], excludedPaths: [], requiredPaths: run.changed ?? [],
-      missingGroupIds: [], missingPaths: [], groups: [],
-    }
-  })
-  app.post('/api/runs/:id/prepare', async (req) => {
-    const body = prepareInput.parse(req.body)
-    const runId = param(req)
-    await settleBeforePrepare(runId, body.stateVersion)
-    let selectionForTeam: ReturnType<typeof choice> | undefined
-    const { fresh } = store.claim(key(req), 'prepare', runId, body, () => {
-      const r = prepareTarget(runId, body)
-      if (r.team) {
-        selectionForTeam = choice(r, body)
-        if (r.input.scope === 'applicable') engine.writer.registry.check(r.input.dir)
-        return store.updateTeam(runId, {
-          team: r.team,
-          manualSelection:{
-            candidate:selectionForTeam.candidate.id,attempt:selectionForTeam.candidate.attemptId,
-            canDraft:!!features.canvas,
-          },
-          state: 'preparing',
-          phase: 'prepare_requested',
-          review: undefined,
-          decisionHash: undefined,
-          reason: undefined,
-        })
-      }
-      engine.writer.registry.check(r.input.dir)
-      return store.revise(runId, {
-        state: 'preparing',
-        phase: 'prepare_requested',
-        review: undefined,
-        decisionHash: undefined,
-        reason: undefined,
-      })
-    })
-    const run = store.get(runId)
-    if (fresh && selectionForTeam)
-      engine.start(run, undefined, undefined, { selection: { ...selectionForTeam, full: body.full } })
-    else if (fresh) engine.start(run, { full: body.full })
-    return view(run)
-  })
-  app.post('/api/runs/:id/apply', async (req) => {
-    const runId = param(req)
-    if (store.get(runId).input.scope !== 'applicable') throw new Problem(403, 'PROPOSAL_ONLY')
-    if (engine.stopped) throw new Problem(409, 'STOPPING')
-    const r = store.get(runId)
-    if (r.team && r.state === 'waiting_approval') {
-      assertCanvas(store, r, policy())
-      await verifyResources(r, store)
-    }
-    return engine.writer.apply(key(req), runId, approveInput.parse(req.body))
-  })
+  const reviews = reviewActions(engine)
+  app.get('/api/runs/:id/final', async req => reviews.final(param(req)))
+  app.post('/api/runs/:id/prepare/preview', async req =>
+    reviews.preview(param(req), prepareInput.parse(req.body)))
+  app.post('/api/runs/:id/prepare', async req =>
+    reviews.prepare(param(req), prepareInput.parse(req.body), key(req)))
+  app.post('/api/runs/:id/apply', async req => reviews.apply(param(req), req.body, key(req)))
   app.get('/api/writes', async () => engine.writer.writes.list())
   app.post('/api/writes/:id/stop', async (req) => {
     leaseSchema.strictObject({}).parse(req.body)
@@ -603,11 +502,7 @@ export function createServer(engine: Engine, token: string, shutdown: () => void
   app.get('/api/receipts/:id', async (req) => engine.writer.receipt(param(req)))
   app.get('/api/receipts/:id/inspect', async (req) => engine.writer.observe(param(req)))
   for (const action of ['undo', 'recover', 'confirm-kept'] as const) {
-    app.post('/api/receipts/:id/' + action, async (req) => {
-      if (engine.stopped) throw new Problem(409, 'STOPPING')
-      const body = (action === 'undo' ? undoInput : recoverInput).parse(req.body)
-      return engine.writer.restore(key(req), param(req), action, body)
-    })
+    app.post('/api/receipts/:id/' + action, async req => reviews.restore(param(req), action, req.body, key(req)))
   }
   app.post('/api/runs/:id/exports', async (req) => {
     const body = exportInput.parse(req.body)

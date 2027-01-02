@@ -6,6 +6,7 @@ import { z } from '../shared/flow.ts'
 import { ensure, errorCode } from './team-plan.ts'
 import { botMemory, botRole, botSkill } from './bot-files.ts'
 import { BotQueue, queue, suspend } from './bot-queue.ts'
+import { decide,m8,tzdb,wakeAt } from './rust-automation.ts'
 import {botRoadmap,reviseRoadmap} from './bot-roadmap.ts'
 import { configSchema, inspect, nextAt, day } from './bot-plan.ts'
 import { space } from './flow-memory.ts'
@@ -107,6 +108,7 @@ const publicRule = (r: Rule, b: Bot) => ({
   nextAt: r.enabled && !b.paused && r.config.eventType!=='bitbucket_pr' ? iso(r.nextAt) : undefined,
 })
 function reset(r: Rule, at: number) {
+  if(m8)r.tzdb=tzdb
   r.start = at
   r.nextAt = nextAt(r.config, at)
   r.reason = undefined
@@ -438,8 +440,9 @@ export class BotService extends BotQueue {
       current(fresh, input.version)
       ensure(fresh.paused !== pause, 'STALE_BOT_VERSION')
       for (const check of checks) check()
+      fresh.version=m8?decide<number>('toggle',{version:fresh.version,expected:input.version,before:fresh.paused,
+        after:pause,rule:false,paused:fresh.paused}):fresh.version+1
       fresh.paused = pause
-      fresh.version++
       fresh.generation++
       saveBot(s, fresh)
       if (pause) {
@@ -512,8 +515,9 @@ export class BotService extends BotQueue {
       if (mobile) ensure(visibleRule(s, owner, live), 'REMOTE_DENIED', 403)
       current(live, input.version)
       ensure(live.enabled !== input.enabled, 'STALE_BOT_VERSION')
+      live.version=m8?decide<number>('toggle',{version:live.version,expected:input.version,
+        before:live.enabled,after:input.enabled,rule:true,paused:owner.paused}):live.version+1
       live.enabled = input.enabled
-      live.version++
       if (input.enabled) {
         ensure(!owner.paused, 'BOT_PAUSED')
         reset(live, Date.now())
@@ -699,10 +703,11 @@ export class BotService extends BotQueue {
         digest: info.digest,
         localOnly: info.localOnly,
         start: at,
-        day: today,
-        count: prior?.day === today ? prior.count : 0,
-        reservedCalls:prior?.day===today ? prior.reservedCalls??0 : 0,
+        day: m8&&prior&&prior.day>today?prior.day:today,
+        count: prior&&(m8?prior.day>=today:prior.day===today) ? prior.count : 0,
+        reservedCalls:prior&&(m8?prior.day>=today:prior.day===today) ? prior.reservedCalls??0 : 0,
         nextAt: nextAt(x.config, at),
+        ...(m8?{tzdb}:{}),
         enabled: true,
         version: (prior?.version ?? 0) + 1,
         definition: (prior?.definition ?? 0) + 1,
@@ -724,13 +729,17 @@ export class BotService extends BotQueue {
     const b = bot(s, x.botId)
     if ('eventId' in x) {
       const e = r.logs.find((l) => l.id === x.eventId)
+      if(m8)decide('manual',{bot:x.botId,ruleBot:r.botId,version:r.version,expected:x.version,
+        replay:true,event:!!e?.event,copy:!!e?.replayOf,sameDefinition:e?.definition===r.definition,status:e?.status??''})
       ensure(
         e?.event && !e.replayOf && e.definition === r.definition && !['pending', 'queued'].includes(e.status),
         'BOT_EVENT_NOT_REPLAYABLE',
       )
       queue(s, b, r, 'replay', Date.now(), { event: e.event, replayOf: e.id })
     } else {
-      ensure(r.config.eventType!=='bitbucket_pr','BOT_WEBHOOK_ONLY')
+      if(m8)decide('manual',{bot:x.botId,ruleBot:r.botId,version:r.version,expected:x.version,
+        replay:false,hookOnly:r.config.eventType==='bitbucket_pr'})
+      else ensure(r.config.eventType!=='bitbucket_pr','BOT_WEBHOOK_ONLY')
       queue(s, b, r, 'manual', Date.now())
     }
   }
@@ -870,15 +879,21 @@ export class BotService extends BotQueue {
         this.claim(req, action, param(req), () => this.manual(param(req), req.body, action === 'replay')),
       )
     let timer: NodeJS.Timeout | undefined
+    let stopWake:(()=>void)|undefined
     app.addHook('onListen', async () => {
       const wake = () => {
         void this.tick().catch((err) => console.warn('bot-scheduler', errorCode(err)))
+      }
+      if(m8){
+        stopWake=wakeAt(s,'bot',async()=>wake(),()=>this.nextWake(),err=>console.warn('bot-scheduler',errorCode(err)))
+        return
       }
       timer = setInterval(wake, 1000)
       timer.unref()
       wake()
     })
     app.addHook('onClose', async () => {
+      stopWake?.()
       clearInterval(timer)
       await this.close()
     })

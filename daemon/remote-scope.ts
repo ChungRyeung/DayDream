@@ -11,6 +11,8 @@ import { policy } from './review.ts'
 import type { Engine } from './engine.ts'
 import type { Store } from './store.ts'
 import type { Bot } from './bot-state.ts'
+import {m8} from './rust-host.ts'
+import {mobileRule} from './rust-remote.ts'
 import {
   isAllowedLocalModel,
   requireLocalGraph,
@@ -129,14 +131,18 @@ export class RemoteScope {
   }
   sharedBot(id: string) {
     const bot = this.store.find<Bot>('personal-bot', id)
+    if(m8)return mobileRule<boolean>('scope',{kind:'bot',shared:bot?.shared===true,
+      private:bot?.localOnly!==false,local:!!bot&&isAllowedLocalModel(bot.provider,bot.model)})
     return bot?.shared === true && bot.localOnly === false && isAllowedLocalModel(bot.provider, bot.model)
   }
   ordinary(run: Run, access: Access, seen = new Set<string>()): boolean {
-    if (run.input.graph?.nodes.some(n=>n.kind==='Agent' && isPaid(n.config.provider))) return false
-    if (run.input.localOnly || run.route?.localOnly || run.input.graph?.localOnly || seen.has(run.id))
-      return false
     const botId = run.input.automation?.botId
-    if (botId !== undefined && !this.sharedBot(botId)) return false
+    const paidGraph=!!run.input.graph?.nodes.some(n=>n.kind==='Agent' && isPaid(n.config.provider))
+    const local=!!(run.input.localOnly||run.route?.localOnly||run.input.graph?.localOnly)
+    if(m8){
+      if(!mobileRule<boolean>('scope',{kind:'run',paidGraph,private:local,cycle:seen.has(run.id),
+        bot:botId!==undefined,sharedBot:botId!==undefined&&this.sharedBot(botId)}))return false
+    }else if(paidGraph||local||seen.has(run.id)||(botId!==undefined&&!this.sharedBot(botId)))return false
     const refs=Object.values(run.team?.roles??{}).flatMap(r=>(r.memories??[]).map(memoryRef))
     return this.sourcesVisible({root:run.input.dir,refs},access,new Set(seen).add(run.id),
       [run.parentId,run.input.rerun?.parentId])
@@ -296,6 +302,14 @@ export class RemoteScope {
     const { flowId, flowVersion } = plan.input
     const key = ref(flowId!, flowVersion!)
     const a=this.access(),p = a.flows[key]
+    if(m8){
+      const visible=mobileRule<boolean>('scope',{kind:'plan',published:!!p&&this.publicationVisible(p,a),
+        sources:!!p&&this.sourcesVisible(planMemory(plan),a),private:!!plan.input.localOnly,
+        pin:!!p&&p.pin===projectPin(plan),routes:!!p&&plan.summary.roles.every(
+          r=>r.reason==='BRANCH_NOT_SELECTED'||routeHash(r)===p.routes[r.id])})
+      if(!visible)denied()
+      return key
+    }
     if (
       !p ||
       !this.publicationVisible(p,a) || !this.sourcesVisible(planMemory(plan),a) ||

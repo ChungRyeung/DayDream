@@ -1,6 +1,6 @@
 import { defaultOllamaModel } from './graph.js'
 import { consultation, liveMetrics, confirmTeamAnswer, dependentChoices, checkRevisionChoices, confirmCheckRevision } from './consult.js'
-import { e, errorText, icon, label, providers, roleName, size, stamp, tone } from './ui.js'
+import { e, errorText, icon, label, providers, roleName, size, stamp, tone, pcCommand } from './ui.js'
 import { kindsKO, rolesKO } from './canvas-model.js'
 import { nodeState } from './canvas-stage.js'
 
@@ -482,7 +482,7 @@ export function createOrchestration({ root, get, post, toast, onEvents, pick, vi
     const paid=$('.orch-paid')
     const destinations=paused&&!disabled?(live.adviceDestinations??[]):[]
     paid.hidden=!destinations.length
-    paid.querySelector('pre').textContent=destinations.map(k=>'.\\daydream.cmd advise '+live.runId+' role:'+k).join('\n')
+    paid.querySelector('pre').textContent=destinations.map(k=>pcCommand+' advise '+live.runId+' role:'+k).join('\n')
     pause.disabled = disabled || live.consulting
     pause.innerHTML = held ? icon('play', 14) + (pausing ? '정지 요청 해제' : '배정 재개') : icon('pause', 14) + '일시정지'
     pause.classList.toggle('primary', held)

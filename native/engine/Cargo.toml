@@ -1,0 +1,19 @@
+[package]
+name = "dd-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[[bin]]
+name = "daydream-engine"
+path = "src/main.rs"
+
+[dependencies]
+dd-rules = { path = "../rules" }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+dd-owner = { path = "../owner" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }

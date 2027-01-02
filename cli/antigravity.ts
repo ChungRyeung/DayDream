@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { looksSecret, version } from '../shared/contracts.ts'
 import { runManaged } from '../daemon/runner.ts'
+import {nodeRuntime} from '../daemon/rust-host.ts'
 import { features } from '../daemon/edition.ts'
 
 // https://antigravity.google/docs/ide/extensions/acp/
@@ -375,7 +376,7 @@ export async function checkAntigravity(resume: boolean, confirm: (text: string) 
     const tokens = new Set(help.stdout.match(/[\w-]+/g))
     check(help.code === 0 && flags.every((flag) => tokens.has(flag)), 'ACP_FLAGS_UNAVAILABLE')
     const output = await runManaged(
-      process.execPath,
+      nodeRuntime(),
       [fileURLToPath(import.meta.url), file, hash, task?'consult':capabilitiesOnly?'capabilities':resume ? 'resume' : 'new'],
       { ...options, timeoutMs: task?150_000:45_000, maxBytes:task?512*1024:options.maxBytes,
         env: { ...env, DAYDREAM_ACP_JOB: '1' },

@@ -1,10 +1,12 @@
-# Windows 사용자별 설치와 업데이트
+# 웹판 v1.19.0 · Windows 사용자별 설치와 업데이트
+
+[네이티브 ZIP 안내](https://github.com/ChungRyeung/DayDream/tree/main) · [웹 전용 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)
 
 ## 설치를 시작하기 전에
 
-Windows x64와 일반 NTFS 폴더가 필요합니다. [기본 준비물](../README.md#설치)은 기존 설치와 같습니다. Node.js 26.13 이상 26.x x64, pnpm 11.25.0, 기본 위치의 Git for Windows, 64비트 PowerShell과 .NET Framework 4.x의 `csc.exe`가 있어야 합니다. 이 설치 도구에는 AI 실행 파일이나 모델, 외부 런타임이 들어 있지 않습니다.
+Windows x64와 일반 NTFS 폴더가 필요합니다. [기본 준비물](https://github.com/ChungRyeung/DayDream/blob/web/README.md#설치)은 기존 설치와 같습니다. Node.js 26.13 이상 26.x x64, pnpm 11.25.0, 기본 위치의 Git for Windows, 64비트 PowerShell과 .NET Framework 4.x의 `csc.exe`가 있어야 합니다. 이 설치 도구에는 AI 실행 파일이나 모델, 외부 런타임이 들어 있지 않습니다.
 
-1. [공식 릴리스](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0)에서 Windows x64 ZIP과 SHA-256 파일을 받습니다. `Get-FileHash`로 ZIP을 확인한 뒤 신뢰하는 폴더에 압축을 풉니다. Windows 실행 정책을 해제하거나 관리자 권한을 부여할 필요가 없습니다. 조직 정책으로 차단되면 관리자와 확인하세요.
+1. [공식 릴리스](https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0)에서 `web-windows-x64.zip`으로 끝나는 웹 ZIP과 SHA-256 파일을 받습니다. `Get-FileHash`로 ZIP을 확인한 뒤 신뢰하는 폴더에 압축을 풉니다. Windows 실행 정책을 해제하거나 관리자 권한을 부여할 필요가 없습니다. 조직 정책으로 차단되면 관리자와 확인하세요.
 2. PowerShell에서 `.\install-daydream.cmd --check`로 파일 목록, Windows 아키텍처, Node.js의 내장 SQLite, Git, .NET 컴파일러, pnpm 버전을 확인합니다. 자료가 없으면 원인을 보여 주고 중단합니다. 이 단계는 설치를 시작하지 않습니다.
 3. `install-daydream.cmd`를 더블클릭합니다. 표시된 경로와 라이선스, 의존성 설치 및 연결 진단 내용을 확인한 뒤 `INSTALL`을 입력합니다. 다른 응답은 취소합니다.
 4. 시작 메뉴에서 `DayDream` 뒤에 버전이 붙은 항목을 엽니다. 설치 위치는 `%LOCALAPPDATA%\Programs\DayDream\<버전>`입니다. 설치본에는 배포 목록에 있는 파일만 복사하며 이전 버전과 같은 이름의 바로 가기를 덮어쓰지 않습니다. `pnpm install --frozen-lockfile --ignore-scripts`와 타입 검사, 기존 연결 진단을 실행하므로 네트워크가 필요할 수 있습니다.
@@ -17,13 +19,13 @@ Windows x64와 일반 NTFS 폴더가 필요합니다. [기본 준비물](../READ
 
 ## 업데이트 확인
 
-PC의 명령 팔레트에서 **버전 및 업데이트**를 선택합니다. **GitHub에서 한 번 확인**을 누르면 데몬이 공식 저장소의 웹판 v1.0.0 릴리스 번호를 조회합니다. 네트워크 주소와 일반 요청 헤더가 GitHub로 전송되며 토큰, 프로젝트명, 소스, 모델 이름과 사용자 계정은 포함하지 않습니다. 수동 확인 결과는 10분 동안만 메모리에 보관합니다. 로컬 전용 작업에서는 외부 확인을 제공하지 않습니다.
+PC의 명령 팔레트에서 **버전 및 업데이트**를 선택합니다. **GitHub에서 한 번 확인**을 누르면 데몬이 공식 저장소의 공개 최신 정식 릴리스 번호를 조회합니다. 네트워크 주소와 일반 요청 헤더가 GitHub로 전송되며 토큰, 프로젝트명, 소스, 모델 이름과 사용자 계정은 포함하지 않습니다. 수동 확인 결과는 10분 동안만 메모리에 보관합니다. 로컬 전용 작업에서는 외부 확인을 제공하지 않습니다.
 
-조회 결과의 링크는 표시된 버전의 릴리스 페이지를 엽니다. 새 버전은 직접 내려받아 별도로 설치합니다. 작업을 마치고 이전 설치 폴더에서 `.\daydream.cmd down`으로 데몬을 종료한 뒤 새 버전을 설치하세요. 이전 프로필을 공유하므로 동시에 두 버전을 실행하지 마세요. 새 버전의 저장 형식이 달라졌다면 [이전 절차](../README.md#이전-버전에서-옮기기)를 먼저 확인합니다.
+조회 결과의 링크는 표시된 버전의 릴리스 페이지를 엽니다. 새 버전은 직접 내려받아 별도로 설치합니다. 작업을 마치고 이전 설치 폴더에서 `.\daydream.cmd down`으로 데몬을 종료한 뒤 새 버전을 설치하세요. 이전 프로필을 공유하므로 동시에 두 버전을 실행하지 마세요. 새 버전의 저장 형식이 달라졌다면 [이전 절차](https://github.com/ChungRyeung/DayDream/blob/web/README.md#이전-버전에서-옮기기)를 먼저 확인합니다.
 
 ## 여러 버전을 함께 설치하고 전환하기
 
-아래 명령은 **v1.0.0 설치 도구**에서 사용할 수 있습니다. 새 ZIP을 푼 폴더 또는 새 설치 폴더에서 PowerShell을 여세요. 기존 0.24.0의 설치 도구는 이 옵션을 지원하지 않습니다.
+아래 명령은 **v1.19.0 설치 도구**에서 사용할 수 있습니다. 새 ZIP을 푼 폴더 또는 새 설치 폴더에서 PowerShell을 여세요. 기존 0.24.0의 설치 도구는 이 옵션을 지원하지 않습니다.
 
 | 명령 | 동작 |
 |---|---|

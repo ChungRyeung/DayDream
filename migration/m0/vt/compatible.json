@@ -1,0 +1,70 @@
+{
+  "runtime": {
+    "node": "v26.13.0",
+    "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)"
+  },
+  "xtermSha256": "8d206ac64727ed6081ea355724b41d6bb0bb1b65dd28c1dbdf4fbf666298790c",
+  "unicode": "6",
+  "cols": 70,
+  "rows": 17,
+  "scrollback": 1500,
+  "variants": [
+    {
+      "seed": "whole",
+      "writes": 47,
+      "bytes": 5825
+    },
+    {
+      "seed": "bytes",
+      "writes": 5825,
+      "bytes": 5825
+    },
+    {
+      "seed": 1592594996,
+      "writes": 508,
+      "bytes": 5825
+    },
+    {
+      "seed": 3737181697,
+      "writes": 523,
+      "bytes": 5825
+    }
+  ],
+  "checkpointsPerVariant": 47,
+  "compared": 188,
+  "splitInvariance": {
+    "xterm": true,
+    "rust": true
+  },
+  "screenSha256": {
+    "xterm": "0d7d313fe39c54dd705e326302315fed32395de39aa40a9a30f68ea5bd604bdc",
+    "rust": "0d7d313fe39c54dd705e326302315fed32395de39aa40a9a30f68ea5bd604bdc"
+  },
+  "marginRows": {
+    "xterm": [
+      "                                                                    😀a",
+      "b"
+    ],
+    "rust": [
+      "                                                                    😀a",
+      "b"
+    ]
+  },
+  "results": {
+    "m0": {
+      "checkpoints": 41,
+      "exact": 41,
+      "mismatches": {}
+    },
+    "modes": {
+      "checkpoints": 5,
+      "exact": 5,
+      "mismatches": {}
+    },
+    "margin": {
+      "checkpoints": 1,
+      "exact": 1,
+      "mismatches": {}
+    }
+  }
+}

@@ -1,3 +1,6 @@
+import {execution,isolateProject,m7,originalWrites} from './rust-host.ts'
+import {rustBackup} from './rust-backup.ts'
+import {approvalDecision,interrupted,resolveIntent,restoreDecision,restoreResult,writeFailure,writeOrder} from './rust-journal.ts'
 import {guardOrigin} from './origin.ts'
 import { attemptRoot, requireWriteSpace, type WriteCost } from './attempt-space.ts'
 import { randomUUID } from 'node:crypto'
@@ -28,7 +31,7 @@ import { readPrepared, policy, sameDisk, checkDisk, checkedMoves, type Prepared 
 import { assertProjectEnvironment } from './checks.ts'
 import { repositoryIdentity } from './merge.ts'
 import { Ownership,type GroupLease } from './ownership.ts'
-import { checkSlot, compareChecks, requireCheckBoundary } from './checks.ts'
+import { checkCaller, checkSlot, compareChecks, requireCheckBoundary } from './checks.ts'
 import { suiteHash } from './verify.ts'
 import type { Store } from './store.ts'
 import { checkedDirectory, checkMoveNames } from './workspace.ts'
@@ -303,8 +306,10 @@ export class Writer {
   // An offline reader never creates a missing ownership marker, processes
   // unrelated receipts or upgrades locks when its authority is unclear.
   async recoverOffline(id:string, keep:boolean, confirm?:string) {
+    originalWrites()
     if(!this.store.recoveryOnly)fail('DATABASE_RECOVERY_ONLY')
     const r=this.journal(id)
+    originalWrites(r.root)
     if (!incomplete(r.state))fail('RECOVERY_NOT_REQUIRED')
     this.assertOwner(r)
     const before=await this.observe(id)
@@ -313,7 +318,7 @@ export class Writer {
     if (!confirm) return {...before,action,confirm:digest}
     if(confirm!==digest)fail('STALE_CONFIRMATION')
     r.writeStop ??= this.writes.saved(id,r.request)
-    if(r.state==='preparing'&&!r.operations.some(o=>o.intent||o.applied)) {
+    if(m7?interrupted(r):r.state==='preparing'&&!r.operations.some(o=>o.intent||o.applied)) {
       r.state='aborted_before_write'
       r.problem='INTERRUPTED_BEFORE_WRITE'
       this.record(r,'aborted_before_write')
@@ -454,6 +459,7 @@ export class Writer {
     }
     for (const id of ids) {
       const r = this.journal(id)
+      if(m7&&incomplete(r.state))originalWrites(r.root)
       if (!incomplete(r.state)) {
         if (r.postTest === 'running') {
           r.postTest = 'interrupted'
@@ -474,7 +480,7 @@ export class Writer {
       // failure and observation version, including when space is still low.
       if (m && r.state === 'partial' && !r.request) continue
       r.writeStop ??= this.writes.saved(id,r.request)
-      if (r.state === 'preparing' && !r.operations.some((o) => o.intent || o.applied)) {
+      if (m7 ? interrupted(r) : r.state === 'preparing' && !r.operations.some((o) => o.intent || o.applied)) {
         r.state = 'aborted_before_write'
         r.problem = r.writeStop?.reason ?? 'INTERRUPTED_BEFORE_WRITE'
         this.record(r, 'aborted_before_write')
@@ -492,19 +498,24 @@ export class Writer {
     if (saved.version !== r.version || (!reserving && saved.epoch !== r.epoch)) fail('STALE_RECEIPT')
   }
   private async repository(r: Journal, reserving = false) {
+    originalWrites(r.root)
     this.assertOwner(r, reserving)
     await checkMoveNames(
       r.root,
       r.operations.filter((o) => o.before.content === null || o.content === null).map((o) => o.before.path),
     )
-    if ((await repositoryIdentity(r.root, r.paths)) !== r.repository) fail('REPOSITORY_CHANGED')
+    const repository=await repositoryIdentity(r.root, r.paths)
+    if (m7) await execution('journal.guard',{repository,expected:r.repository,last:Date.parse(r.lastProgress)||0},0)
+    else if (repository !== r.repository) fail('REPOSITORY_CHANGED')
   }
   private async guard(r: Journal, p?: Prepared, reserving = false) {
     this.writes.guard(r.id)
-    if (Date.now() - Date.parse(r.lastProgress) > 60_000) fail('NO_PROGRESS')
+    if (!m7 && Date.now() - Date.parse(r.lastProgress) > 60_000) fail('NO_PROGRESS')
     await this.repository(r, reserving)
     if (p) {
-      if (p.review.policyHash !== policy()) fail('POLICY_CHANGED')
+      if(m7)await execution('journal.guard',{last:Date.parse(r.lastProgress)||0,repository:p.repository,
+        expected:r.repository,policy:policy(),approved:p.review.policyHash},0)
+      else if (p.review.policyHash !== policy()) fail('POLICY_CHANGED')
       const expectedFiles = p.ours.map((f) => {
         const o = r.operations.find((x) => x.before.path === f.path)
         return o ? expected(o) : f
@@ -550,7 +561,8 @@ export class Writer {
       ) + '\n'
     const space = await statfs(folder, { bigint: true })
     if (space.bavail * space.bsize < BigInt(Buffer.byteLength(data) + 1024 * 1024)) fail('BACKUP_NO_SPACE')
-    await writeFile(this.file(r), data, { flag: 'wx', flush: true, mode: 0o600 })
+    if(m7)await rustBackup(folder,r.id,sha(data),data)
+    else await writeFile(this.file(r), data, { flag: 'wx', flush: true, mode: 0o600 })
     r.backupHash = sha(data)
     await this.backupData(r)
   }
@@ -560,6 +572,7 @@ export class Writer {
     const path = this.file(r)
     try {
       await checkedDirectory(join(this.store.dir, 'backups'))
+      if(m7)return await rustBackup(join(this.store.dir,'backups'),r.id,r.backupHash)
       const before = await lstat(path, { bigint: true })
       if (!before.isFile() || before.nlink !== 1n || before.size > 8n * 1024n * 1024n) fail('BACKUP_CHANGED')
       const check = (stat: BigIntStats) => {
@@ -683,12 +696,13 @@ export class Writer {
           r.blocked!.push(op.group)
           continue
         }
-        if (sameRecord(f, intent.before)) {
+        const decision=m7?await resolveIntent(f,intent):undefined
+        if (m7 ? decision==='unchanged' : sameRecord(f, intent.before)) {
           const progress = r.fileProgress?.find(row => row.effectId === intent.id)
           if (progress) progress.status = 'unchanged'
           op.intent = undefined
           this.record(r, 'unchanged_effect')
-        } else if (intent.planned.content !== null && sameRecord(f, intent.planned)) {
+        } else if (m7 ? decision==='confirm' : intent.planned.content !== null && sameRecord(f, intent.planned)) {
           if (intent.direction === 'apply') op.applied = f
           else op.restored = f
           this.confirm(r, op)
@@ -747,7 +761,7 @@ export class Writer {
         .filter((o) => o.applied && !r.blocked!.includes(o.group) && o.before.content !== null)
         .map((o) => o.before),
     )
-    for (const op of [...remaining(r)].reverse()) {
+    for (const op of m7 ? await writeOrder(r,true) : [...remaining(r)].reverse()) {
       if (op.applied && !r.blocked.includes(op.group)) {
         await this.change(r, op)
       }
@@ -757,6 +771,14 @@ export class Writer {
       op.restored && r.selected.includes(op.group) && !r.blocked!.includes(op.group) ? [op.restored] : []))
     await this.verifiedBackup(r)
     this.writes.guard(r.id)
+    if(m7){
+      const result=await restoreResult(r)
+      this.writes.guard(r.id)
+      for(const group of r.groups)if(result.groups.includes(group.id))group.restored=true
+      if(result.state==='partial')return this.hold(r,new Error('UNDO_CONFLICT'))
+      if(r.problem==='RESUMING')r.problem=undefined
+      return this.finish(r,result.state)
+    }
     for (const g of r.groups)
       if (r.selected.includes(g.id) && !r.blocked.includes(g.id)) {
         for (const op of r.operations.filter((o) => o.group === g.id)) {
@@ -795,17 +817,23 @@ export class Writer {
           ...(o.content !== null ? [{ path: o.before.path, attributes: o.attributes }] : []),
         ]),
       )
-      for (const op of r.operations) await this.change(r, op, p)
+      for (const op of m7 ? await writeOrder(r,false) : r.operations) await this.change(r, op, p)
       await this.guard(r, p)
       await this.verifiedBackup(r)
       this.writes.guard(r.id)
     } catch (e) {
       r.problem = reason(e)
-      if (r.state === 'preparing') return this.finish(r, 'aborted_before_write')
-      if (!r.operations.some((o) => o.applied || o.intent)) return this.finish(r, 'aborted_before_write')
-      if (this.writes.stopped(r.id) || ['NO_PROGRESS', 'EFFECT_UNKNOWN', 'JOB_UNKNOWN', 'EFFECT_TIMEOUT', 'EFFECT_UNCONFIRMED',
-           'PROFILE_NO_SPACE', 'OWNERSHIP_NO_SPACE', 'PROJECT_NO_SPACE', 'SPACE_UNAVAILABLE'].includes(r.problem))
-        return this.hold(r, e)
+      if(m7){
+        const decision=await writeFailure(r,!!this.writes.stopped(r.id)).catch(()=>'hold')
+        if(decision==='abort')return this.finish(r,'aborted_before_write')
+        if(decision!=='rollback')return this.hold(r,e)
+      }else{
+        if (r.state === 'preparing') return this.finish(r, 'aborted_before_write')
+        if (!r.operations.some((o) => o.applied || o.intent)) return this.finish(r, 'aborted_before_write')
+        if (this.writes.stopped(r.id) || ['NO_PROGRESS', 'EFFECT_UNKNOWN', 'JOB_UNKNOWN', 'EFFECT_TIMEOUT', 'EFFECT_UNCONFIRMED',
+             'PROFILE_NO_SPACE', 'OWNERSHIP_NO_SPACE', 'PROJECT_NO_SPACE', 'SPACE_UNAVAILABLE'].includes(r.problem))
+          return this.hold(r, e)
+      }
       try {
         r.direction = 'rollback'
         this.writes.rollback(r.id)
@@ -828,9 +856,12 @@ export class Writer {
       try {
         await this.guard(r, p)
         hash = suiteHash(p.final, p.tests)
-        const mode = requireCheckBoundary(this.store.get(r.runId).input)
+        const run=this.store.get(r.runId)
+        const mode = requireCheckBoundary(run.input)
+        // Writes are complete. Do not keep the apply lease indefinitely if
+        // a resource threshold prevents the optional post-check from starting.
         const cases = await checkSlot(
-          join(attemptRoot(this.store,this.store.get(r.runId).attemptId), 'post-' + r.id),
+          join(attemptRoot(this.store,run.attemptId), 'post-' + r.id),
           p.final,
           p.tests,
           new AbortController().signal,
@@ -838,6 +869,7 @@ export class Writer {
           mode,
           this.store,
           hash,
+          {...checkCaller(run),admissionMs:30_000},
         )
         await this.guard(r, p)
         const report = compareChecks(p.review.check.candidate, cases)
@@ -868,6 +900,7 @@ export class Writer {
     return publicReceipt(r)
   }
   async apply(key: string, runId: string, body: Approval, parent?:GroupLease) {
+    originalWrites()
     const { stateVersion, ...choice } = body
     const decision = hashBody([runId, 'apply', choice])
     if(!this.store.receipt(key)&&!this.store.get(runId).receiptId)
@@ -880,15 +913,18 @@ export class Writer {
       const { receipt } = this.store.claim(key, 'apply', runId, body, () => {
         const run = this.store.get(runId)
         if (run.input.scope !== 'applicable') throw new Problem(403, 'PROPOSAL_ONLY')
-        if (run.decisionHash === decision && run.receiptId) {
+        if(m7)isolateProject(run.input.dir)
+        const queued=this.store.find<{ status: string }>('pending-turn', runId)?.status==='queued'
+        const permission=m7?approvalDecision(run,body,decision,queued,policy()):undefined
+        if (m7 ? permission==='link' : run.decisionHash === decision && run.receiptId) {
           existing = run.receiptId
           return run
         }
         const review = run.review
-        if (
+        if (!m7 && (
           !review ||
           run.state !== 'waiting_approval' ||
-          this.store.find<{ status: string }>('pending-turn', runId)?.status === 'queued' ||
+          queued ||
           run.stateVersion !== stateVersion ||
           run.decisionHash ||
           review.generation !== body.generation ||
@@ -896,7 +932,7 @@ export class Writer {
           review.acceptExisting !== body.acceptExisting ||
           Date.now() >= Date.parse(review.expiresAt) ||
           review.policyHash !== policy()
-        )
+        ))
           fail('STALE_APPROVAL')
         const p = readPrepared(this.store, run)
         beforeApply(this.store,run.id,p.review.reviewHash,p.review.changed)
@@ -987,6 +1023,7 @@ export class Writer {
     body: { version: number; groups?: string[]; observation?: string },
     parent?:GroupLease,
   ) {
+    originalWrites()
     const replay = () => {
       const old = this.store.receipt(key)
       if (!old) return
@@ -997,6 +1034,7 @@ export class Writer {
     const prior = replay()
     if (prior) return prior
     const r = this.journal(id)
+    originalWrites(r.root)
     if (r.version !== body.version) fail('STALE_RECEIPT')
     if (this.busy.has(id)) throw new Problem(423, 'WORKSPACE_LOCKED')
     if (parent) this.writes.guard(parent.id)
@@ -1006,15 +1044,15 @@ export class Writer {
     try {
       if (action !== 'confirm-kept') this.writes.begin(id, key, action, parent?.id)
       if (action === 'undo') {
-        if(r.backupExpiredAt) fail('BACKUP_EXPIRED')
-        if (!['applied', 'partially_undone'].includes(r.state)) fail('UNDO_NOT_AVAILABLE')
         const left = r.groups.filter((g) => !g.restored).map((g) => g.id)
-        const selected = body.groups ?? left
-        if (
+        const selected = m7 ? await restoreDecision(r,action,body) : body.groups ?? left
+        if(!m7&&r.backupExpiredAt) fail('BACKUP_EXPIRED')
+        if (!m7&&!['applied', 'partially_undone'].includes(r.state)) fail('UNDO_NOT_AVAILABLE')
+        if (!m7 && (
           !selected.length ||
           new Set(selected).size !== selected.length ||
           selected.some((g) => !left.includes(g))
-        )
+        ))
           fail('INVALID_GROUP')
         r.epoch = this.registry.reserve(r.root, id,parent)
         reserved = true
@@ -1031,7 +1069,9 @@ export class Writer {
       } else {
         if (r.state !== 'partial') fail('RECOVERY_NOT_REQUIRED')
         this.assertOwner(r)
-        if ((await this.observe(id)).observation !== body.observation) fail('STALE_OBSERVATION')
+        const observed=(await this.observe(id)).observation
+        if(m7)await restoreDecision(r,action,body,observed)
+        else if (observed !== body.observation) fail('STALE_OBSERVATION')
         this.assertOwner(r)
         if (r.direction === 'apply') r.direction = 'rollback'
       }

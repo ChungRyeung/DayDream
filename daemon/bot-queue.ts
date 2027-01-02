@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import {automationEnabled} from './native-cutover.ts'
 import { join } from 'node:path'
 import { hashBody } from '../shared/local.ts'
 import { type Engine } from './engine.ts'
@@ -7,6 +8,7 @@ import { registered } from './remote-auth.ts'
 import { ensure, errorCode } from './team-plan.ts'
 import { BotFiles, botMemory } from './bot-files.ts'
 import { BotWebhook, pollGithub, matchesGithub, type BotEvent } from './bot-events.ts'
+import { decide,m8,notify,tzdb } from './rust-automation.ts'
 import { day, flowFor, memoryProfile, nextAt, prepare } from './bot-plan.ts'
 import { askBot, instructions } from './bot-model.ts'
 import { launchCanvas } from './flow-plan.ts'
@@ -56,6 +58,7 @@ export function queue(
     ...options,
   }
   const live = r.logs.filter((l) => l.status === 'queued' || l.status === 'pending')
+  if(m8)decide('enqueue',{logs:r.logs.map(l=>l.status)},true)
   ensure(live.length < 256, 'BOT_QUEUE_LIMIT')
   r.logs = [e, ...r.logs.filter((l, index) => index < 99 || live.includes(l))]
   saveRule(s, r)
@@ -69,9 +72,13 @@ export function suspend(s: Store, b: Bot, reason: string, only?: Rule) {
         .map((k) => rule(s, k))
         .filter((r) => r.botId === b.id)) {
     r.waiting = undefined
+    const states=m8?decide<Entry['status'][]>('suspend',{live:r.logs
+      .filter(l=>['queued','pending','needs_response'].includes(l.status))
+      .map(l=>({state:l.status,sent:!!l.launchKey}))}):undefined
+    let index=0
     for (const e of r.logs)
       if (e.status === 'queued' || e.status === 'pending' || e.status === 'needs_response') {
-        e.status = e.status === 'pending' && e.launchKey ? 'unknown' : 'skipped'
+        e.status = states?states[index++]:e.status === 'pending' && e.launchKey ? 'unknown' : 'skipped'
         e.reason = reason
       }
     saveRule(s, r)
@@ -146,6 +153,11 @@ export class BotQueue {
           const b = bot(s, r.botId)
           try {
             assertRuleModels(s, b, r.config)
+            if(m8&&r.tzdb!==tzdb){
+              if((r.config.kind==='cron'||r.config.kind==='memory')&&r.nextAt>Date.now())r.nextAt=nextAt(r.config,Date.now())
+              r.tzdb=tzdb
+              saveRule(s,r)
+            }
           } catch (err) {
             r.enabled = false
             r.version++
@@ -170,8 +182,19 @@ export class BotQueue {
     await Promise.allSettled([...this.work])
   }
   private accept(r: Rule, event: BotEvent, source: string) {
+    if(!automationEnabled)return false
     const s = this.store,
       b = bot(s, r.botId)
+    const key = hashBody([r.id, r.definition, event.id])
+    if(m8){
+      const binding=r.source,at=Date.parse(event.at)
+      if(!binding||!Number.isSafeInteger(at)||at<0)return false
+      const project=(x:typeof binding|BotEvent)=>({repo:x.repo,bitbucket:!!x.bitbucket,
+        repository:x.bitbucket?.repository??String(x.repositoryId),actor:x.bitbucket?.actor??String(x.actorId)})
+      if(!decide<boolean>('event',{enabled:r.enabled,paused:b.paused,private:b.localOnly,seen:!!s.find('bot-event',key),
+        source:{...project(binding),kind:r.config.eventType??'issue_comment',start:r.start},
+        event:{...project(event),kind:event.eventType??'issue_comment',at}}))return false
+    }
     if (
       !r.enabled ||
       b.paused ||
@@ -188,7 +211,6 @@ export class BotQueue {
     } catch {
       return false
     }
-    const key = hashBody([r.id, r.definition, event.id])
     if (s.find('bot-event', key)) return false
     const entry = queue(s, b, r, source, Date.now(), { event, scheduledAt: event.at })
     s.save('bot-event', key, { id: entry.id })
@@ -216,7 +238,7 @@ export class BotQueue {
       if (r.waiting === i.id) r.waiting = undefined
     }
     if (
-      [
+      m8?decide<boolean>('result',{reason:reason??''},true):[
         'BOT_AUTHORITY_CHANGED',
         'BOT_BITBUCKET_SETUP',
         'BOT_CONDITION_CHANGED',
@@ -338,6 +360,15 @@ export class BotQueue {
   }
   private reserve(r: Rule, e:Entry, calls:number) {
     const today = day(r.config, Date.now())
+    if(m8){
+      const next=decide<{count:number;reservedCalls:number}>('quota',{today,day:r.day,count:r.count,
+        reserved:r.reservedCalls??0,limit:r.config.dailyLimit,allowed:r.config.dailyCalls??0,calls})
+      r.day=today
+      r.count=next.count
+      r.reservedCalls=next.reservedCalls
+      e.reservedCalls=calls
+      return
+    }
     if (today !== r.day) {
       r.day = today
       r.count = 0
@@ -469,6 +500,7 @@ export class BotQueue {
         return
       }
       const today = day(c, Date.now())
+      if(m8&&today<r.day)return this.finish(r,e,'skipped','CLOCK_MOVED_BACK')
       if (today !== r.day) {
         r.count = 0
         r.day = today
@@ -612,9 +644,28 @@ export class BotQueue {
       this.work.delete(work)
       this.running.delete(key)
       this.owners.delete(key)
+      if(m8)notify(this.store,'bot')
     })
     this.work.add(work)
     return work
+  }
+  protected nextWake(){
+    const s=this.store
+    if(this.engine.stopped||this.stop.signal.aborted)return
+    let due=Infinity
+    const retry=Date.now()+1000
+    for(const key of s.keys(itemKind)){
+      const i=s.read<Item>(itemKind,key)
+      if(i.question?.deadline)due=Math.min(due,Date.parse(i.question.deadline))
+      if(i.type==='chat'&&i.pending&&!this.running.has(i.botId))due=Math.min(due,retry)
+    }
+    for(const key of s.keys(ruleKind)){
+      const r=rule(s,key)
+      if(!r.enabled||this.running.has(key)||bot(s,r.botId).paused)continue
+      if(automationEnabled&&r.config.eventType!=='bitbucket_pr')due=Math.min(due,r.nextAt)
+      if(r.logs.some(l=>l.status==='queued'&&(automationEnabled||['manual','replay','answer'].includes(l.source))))due=Math.min(due,retry)
+    }
+    if(Number.isFinite(due))return due
   }
   async tick(at = Date.now()) {
     const s = this.store
@@ -654,7 +705,7 @@ export class BotQueue {
         suspend(s, b, r.reason, r)
         continue
       }
-      if (at >= r.nextAt && r.config.eventType!=='bitbucket_pr') {
+      if (automationEnabled && at >= r.nextAt && r.config.eventType!=='bitbucket_pr') {
         try {
           s.tx(() => {
             let due = r.nextAt
@@ -678,10 +729,15 @@ export class BotQueue {
         }
       }
       if (!this.room(r.botId)) continue
-      const e = r.logs.findLast((l) => l.status === 'queued')
+      const queued=r.logs.filter(l=>l.status==='queued'&&(automationEnabled||['manual','replay','answer'].includes(l.source)))
+      if(!queued.length)continue
+      const recent=r.lastRun?s.get(r.lastRun):undefined
+      const selected=m8?decide<string|null>('take',{waiting:r.waiting??'',last:recent?.state??'idle',
+        busy:!!recent&&busy(recent),logs:queued.map(l=>({id:l.id,item:l.itemId??'',event:!!l.event}))}):undefined
+      const e = m8?queued.find(l=>l.id===selected):queued.at(-1)
       if (!e) continue
       // Defer distinct events while the prior run or Human decision is outstanding.
-      if (e.event && ((r.waiting && r.waiting !== e.itemId) || (r.lastRun && busy(s.get(r.lastRun))))) {
+      if (!m8&&e.event && ((r.waiting && r.waiting !== e.itemId) || (r.lastRun && busy(s.get(r.lastRun))))) {
         const answer = r.logs.find((l) => l.status === 'queued' && l.itemId && l.itemId === r.waiting)
         if (!answer) continue
         answer.status = 'pending'

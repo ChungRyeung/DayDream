@@ -1,6 +1,8 @@
 import { isPaid, paidByProfile, paidProfiles } from '../shared/contracts.ts'
 import { toolAccess } from '../shared/contracts.ts'
 import { parseArgs } from 'node:util'
+import {m7,m8,m9,milestone,requireM7Profile} from '../daemon/rust-host.ts'
+import {nativeArgs,nativeError,markResult,pcCommand} from './rust-cli.ts'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -25,7 +27,7 @@ import {
   type Review,
   type ReceiptView,
 } from '../shared/contracts.ts'
-import { hashBody } from '../shared/local.ts'
+import { hashBody,home as profileHome } from '../shared/local.ts'
 import { candidateLineAuthors } from '../web/candidate-gate.js'
 import { acknowledge, connect, pending, up } from './client.ts'
 import { launchUi } from './ui.ts'
@@ -38,38 +40,40 @@ import { pair, remoteOptions, rotate, terminal } from './remote.ts'
 
 const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인 후 실행
 
-  .\\daydream.cmd                            웹 앱 열기 · 더블클릭으로도 실행
-  .\\daydream.cmd tui                        전체 화면 터미널 · Ctrl+B 뒤에 명령 키
+  ${m9?pcCommand+' ui':m8?'.\\DayDream-M8.cmd web':pcCommand}                            웹 앱 열기
+  ${pcCommand} native                     Windows 네이티브 작업실 · 실행, 참여 CLI, 검토 및 Undo
+  ${pcCommand} native-recovery            데몬 없이 DB 확인과 영수증 복구 · Windows
+  ${pcCommand} tui                        전체 화면 터미널 · Ctrl+B 뒤에 명령 키
     ↑↓ 실행과 봇, ←→ 후보, 1/2/3 로그·Diff·훅, a/b 검토, x 반려, u 철회, ? 도움말, q 종료
-  .\\daydream.cmd --json                     실행과 응답 대기 현황 조회
-  .\\daydream.cmd --version                  버전 확인
+  ${pcCommand} --json                     실행과 응답 대기 현황 조회
+  ${pcCommand} --version                  버전 확인
 
-  .\\daydream.cmd ui [--usage | --swarm] [--no-open]  집중 화면 · 사용량 · 다단계 스웜 초안
-  .\\daydream.cmd flow list                      캔버스 목록
-  .\\daydream.cmd flow load <ID> [--version N]  배선 JSON 조회
-  .\\daydream.cmd flow history <ID>             저장 버전 목록
-  .\\daydream.cmd flow compare <ID> --from 1 --to 2
-  .\\daydream.cmd flow copy <ID> [--version N] [--name "새 이름"]
-  .\\daydream.cmd flow save <파일.json> [--id ID --version 현재번호] [--name "이름"]
-  .\\daydream.cmd flow validate <ID 또는 파일.json> [--version N]     노드·포트 오류 점검
-  .\\daydream.cmd flow plan <ID 또는 파일.json> [--version N]         수신자·실행 순서 확인
-  .\\daydream.cmd flow run <ID 또는 파일.json> [--version N] [--preview|--send|--confirm 지문] [--watch]
-  .\\daydream.cmd up | status | doctor [--dir "프로젝트"] | down
-  .\\daydream.cmd doctor --provider antigravity --acp [--capabilities-only | --resume-check]
+  ${pcCommand} ui [--usage | --swarm] [--no-open]  집중 화면 · 사용량 · 다단계 스웜 초안
+  ${pcCommand} flow list                      캔버스 목록
+  ${pcCommand} flow load <ID> [--version N]  배선 JSON 조회
+  ${pcCommand} flow history <ID>             저장 버전 목록
+  ${pcCommand} flow compare <ID> --from 1 --to 2
+  ${pcCommand} flow copy <ID> [--version N] [--name "새 이름"]
+  ${pcCommand} flow save <파일.json> [--id ID --version 현재번호] [--name "이름"]
+  ${pcCommand} flow validate <ID 또는 파일.json> [--version N]     노드·포트 오류 점검
+  ${pcCommand} flow plan <ID 또는 파일.json> [--version N]         수신자·실행 순서 확인
+  ${pcCommand} flow run <ID 또는 파일.json> [--version N] [--preview|--send|--confirm 지문] [--watch]
+  ${pcCommand} up | status | doctor [--dir "프로젝트"] | down
+  ${pcCommand} doctor --provider antigravity --acp [--capabilities-only | --resume-check]
     AC_AGY_EXE에 공식 agy.exe 절대 경로 지정 · 기능만 조회하거나 빈 세션 확인
-  .\\daydream.cmd open <실행 ID> --brief --provider claude|gemini|antigravity [--file 상대경로] [--include-goal]
+  ${pcCommand} open <실행 ID> --brief --provider claude|gemini|antigravity [--file 상대경로] [--include-goal]
     직접 편집 대기 중인 사본의 인계 자료를 PC 터미널에만 표시합니다. --file 반복 가능
-  .\\daydream.cmd up --remote-origin https://기기.네트워크.ts.net [--remote-port 8766]
-  .\\daydream.cmd pair                         터미널에서 QR 발급과 6자리 대조 후 휴대폰 연결
-  .\\daydream.cmd token rotate                 확인 후 모든 원격 기기와 대기 QR 회수
-  .\\daydream.cmd bot ls | bot show <봇>        목록과 상세 정보. 봇은 ID 또는 고유 별칭
-  .\\daydream.cmd bot state <봇> pause [--cancel-runs] | resume    봇 중지·재개
-  .\\daydream.cmd bot auto <봇> <규칙ID> pause|resume|run           규칙 하나만 제어
-  .\\daydream.cmd bot auto <봇> <규칙ID> replay <원래 회차ID>       과거 이벤트로 한 번 더 실행
+  ${pcCommand} up --remote-origin https://기기.네트워크.ts.net [--remote-port 8766]
+  ${pcCommand} pair                         터미널에서 QR 발급과 6자리 대조 후 휴대폰 연결
+  ${pcCommand} token rotate                 확인 후 모든 원격 기기와 대기 QR 회수
+  ${pcCommand} bot ls | bot show <봇>        목록과 상세 정보. 봇은 ID 또는 고유 별칭
+  ${pcCommand} bot state <봇> pause [--cancel-runs] | resume    봇 중지·재개
+  ${pcCommand} bot auto <봇> <규칙ID> pause|resume|run           규칙 하나만 제어
+  ${pcCommand} bot auto <봇> <규칙ID> replay <원래 회차ID>       과거 이벤트로 한 번 더 실행
     진행 중인 실행 취소와 과거 이벤트 재생은 별도 확인 또는 --preview 후 --confirm <지문>
-  .\\daydream.cmd doctor --dir . --skills [--provider 이름] [--local-only] [--skill 이름 | --hook 이름]
+  ${pcCommand} doctor --dir . --skills [--provider 이름] [--local-only] [--skill 이름 | --hook 이름]
     프로젝트 관리 스킬은 실행 중인 데몬에 연결한 상태에서 함께 확인합니다.
-  .\\daydream.cmd run single --dir "프로젝트" --base current --file src/main.mjs "수정 요청"
+  ${pcCommand} run single --dir "프로젝트" --base current --file src/main.mjs "수정 요청"
     --scope proposal_only|applicable    기본값 proposal_only. 적용 가능 실행은 검사 필수
     --create 새파일 --remove 기존파일 --move 원본=새파일    삭제·이동 원본은 --file에도 지정
     --target "목표 테스트 이름"         기존 실패가 있어도 목표 통과를 확인한 뒤 별도 승인
@@ -88,7 +92,7 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
     --preview                         전송 전에 요청과 자료 확인
     --send                            확인 질문 없이 선택한 수신자에게 전송
     --watch                           완료 또는 권한 대기까지 관찰
-  .\\daydream.cmd run <팀 레시피> --dir . --file 코드 --test 테스트 [--scope applicable] "요청"
+  ${pcCommand} run <팀 레시피> --dir . --file 코드 --test 테스트 [--scope applicable] "요청"
     plan-and-code    --plan 로컬모델 --code AI
     fix-and-test     역할 생략 시 Gemma 4 계획 · Codex 구현 · Claude Code 테스트 · Codex 리뷰
                      직접 지정 시 --code AI --test-agent AI
@@ -97,73 +101,73 @@ const help = `DayDream · 개인용 ${version} · 원본 변경은 최종 승인
     AI는 codex|claude|gemini[:모델] 또는 ollama:모델|lmstudio:모델|isolated:모델. 로컬 전용은 --local-only
     [--plan AI] [--review AI] [--coverage AI] [--advisory review|coverage] [--role-skill 역할=ID]
     [--max-calls 횟수] [--timeout-sec 초] [--max-cost-usd 금액] [--preview | --confirm 지문 | --send]
-  .\\daydream.cmd proceed <실행 ID>           최소 성공 수를 충족한 뒤 남은 후보 중단 요청
-  .\\daydream.cmd diff <실행 ID> [역할 | --role 역할 | --candidate 후보]   checks <실행 ID> [--candidate 후보]
-  .\\daydream.cmd comment <실행 ID> --role 작성자 [--candidate 후보] --file 파일 --line 번호 [--side old|new] "검토 의견"
-  .\\daydream.cmd comment <실행 ID> --resolve-note 메모ID | --reopen-note 메모ID
-  .\\daydream.cmd retry <실행 ID> --role 역할 [--memo 지시] [--assignment AI] [--answer-id 질문ID] [--watch]
-  .\\daydream.cmd ls [--all] [--watch]      .\\daydream.cmd request <요청 키>
-  .\\daydream.cmd watch <실행 ID>            .\\daydream.cmd cancel <실행 ID>
-  .\\daydream.cmd watch <실행 ID> [--submission 제출ID] --context     .\\daydream.cmd context <세션 ID>
-  .\\daydream.cmd context <세션 ID> --pin "규칙" [--hours 24] | --forget 기억ID | --exclude 자료 | --reset
-  .\\daydream.cmd send <세션 ID> "추가 지시" [--next] [--send] [--watch]
+  ${pcCommand} proceed <실행 ID>           최소 성공 수를 충족한 뒤 남은 후보 중단 요청
+  ${pcCommand} diff <실행 ID> [역할 | --role 역할 | --candidate 후보]   checks <실행 ID> [--candidate 후보]
+  ${pcCommand} comment <실행 ID> --role 작성자 [--candidate 후보] --file 파일 --line 번호 [--side old|new] "검토 의견"
+  ${pcCommand} comment <실행 ID> --resolve-note 메모ID | --reopen-note 메모ID
+  ${pcCommand} retry <실행 ID> --role 역할 [--memo 지시] [--assignment AI] [--answer-id 질문ID] [--watch]
+  ${pcCommand} ls [--all] [--watch]      ${pcCommand} request <요청 키>
+  ${pcCommand} watch <실행 ID>            ${pcCommand} cancel <실행 ID>
+  ${pcCommand} watch <실행 ID> [--submission 제출ID] --context     ${pcCommand} context <세션 ID>
+  ${pcCommand} context <세션 ID> --pin "규칙" [--hours 24] | --forget 기억ID | --exclude 자료 | --reset
+  ${pcCommand} send <세션 ID> "추가 지시" [--next] [--send] [--watch]
     --next       현재 응답 뒤에 순서대로 전달할 지시 예약 (최대 8개)
     --revise     검사·적용 준비 중인 결과를 만료하고 지시를 변경해 새 턴 시작
     --source-turn 실행ID   같은 세션에서 이전 지시 원문을 선택해 다시 첨부
-  .\\daydream.cmd context <세션 ID> --withdraw 요청키   전송 대기 중인 지시 취소
-  .\\daydream.cmd answer <질문 ID> "답변" [--send] [--watch]
-  .\\daydream.cmd live <실행 ID> [answer|shared|defer <질문 ID>]    팀·캔버스 진행과 응답
-  .\\daydream.cmd live <실행 ID> revise <범위 번호>    검사 중 지시 변경 · live의 checkRevision.options 순서
-  .\\daydream.cmd isolate <실행 ID> shell|agent [--role 역할] [--file 경로]    편집 사본의 오프라인 격리 실행
-  .\\daydream.cmd isolate <실행 ID> agent --role 역할 --workflow [--file 경로]    PC에서 로컬 역할 인계·격리·제출
-  .\\daydream.cmd consult <실행 ID> gemini --model 모델 [--file 경로]    조직용 CLI 상담·이어서 질문
-  .\\daydream.cmd consult <실행 ID> antigravity [--file 경로]    PC 전용 ACP 단일 상담
-  .\\daydream.cmd advise <실행 ID> <노드 ID>                   PC에서 자문 후 답변 선택
-  .\\daydream.cmd advise <실행 ID> role:<로컬 역할>             보류한 담당자에게 자문 예약
-  .\\daydream.cmd deps-pin pytest|vitest --dir 폴더             격리 의존성 승인 지문 표시
-  .\\daydream.cmd files binary <후보> <대상> --dir 폴더 [--preview]    PC 전용 바이너리 생성·교체
-  .\\daydream.cmd files remove <대상> --dir 폴더 [--preview]           PC 전용 바이너리 삭제
-  .\\daydream.cmd files move <원본> <목적지> --dir 폴더 [--preview]   폴더·파일 이동, 대소문자 변경
-  .\\daydream.cmd files list | files inspect <파일 영수증 ID>
-  .\\daydream.cmd worktree list | worktree release <실행 ID> [--preview]    중단된 비공개 Git 작업본 정리
-  .\\daydream.cmd files undo|recover|keep <파일 영수증 ID> [--preview]
-  .\\daydream.cmd writes                       적용·복구 중인 작업과 operation ID
-  .\\daydream.cmd writes stop <operation ID>   이번 작업만 안전하게 중단 요청
+  ${pcCommand} context <세션 ID> --withdraw 요청키   전송 대기 중인 지시 취소
+  ${pcCommand} answer <질문 ID> "답변" [--send] [--watch]
+  ${pcCommand} live <실행 ID> [answer|shared|defer <질문 ID>]    팀·캔버스 진행과 응답
+  ${pcCommand} live <실행 ID> revise <범위 번호>    검사 중 지시 변경 · live의 checkRevision.options 순서
+  ${pcCommand} isolate <실행 ID> shell|agent [--role 역할] [--file 경로]    편집 사본의 오프라인 격리 실행
+  ${pcCommand} isolate <실행 ID> agent --role 역할 --workflow [--file 경로]    PC에서 로컬 역할 인계·격리·제출
+  ${pcCommand} consult <실행 ID> gemini --model 모델 [--file 경로]    조직용 CLI 상담·이어서 질문
+  ${pcCommand} consult <실행 ID> antigravity [--file 경로]    PC 전용 ACP 단일 상담
+  ${pcCommand} advise <실행 ID> <노드 ID>                   PC에서 자문 후 답변 선택
+  ${pcCommand} advise <실행 ID> role:<로컬 역할>             보류한 담당자에게 자문 예약
+  ${pcCommand} deps-pin pytest|vitest --dir 폴더             격리 의존성 승인 지문 표시
+  ${pcCommand} files binary <후보> <대상> --dir 폴더 [--preview]    PC 전용 바이너리 생성·교체
+  ${pcCommand} files remove <대상> --dir 폴더 [--preview]           PC 전용 바이너리 삭제
+  ${pcCommand} files move <원본> <목적지> --dir 폴더 [--preview]   폴더·파일 이동, 대소문자 변경
+  ${pcCommand} files list | files inspect <파일 영수증 ID>
+  ${pcCommand} worktree list | worktree release <실행 ID> [--preview]    중단된 비공개 Git 작업본 정리
+  ${pcCommand} files undo|recover|keep <파일 영수증 ID> [--preview]
+  ${pcCommand} writes                       적용·복구 중인 작업과 operation ID
+  ${pcCommand} writes stop <operation ID>   이번 작업만 안전하게 중단 요청
     파일 쓰기는 PC 대화형 승인 또는 --confirm <계획 지문>이 필요합니다.
-  .\\daydream.cmd pause <실행 ID> | resume <실행 ID>
-  .\\daydream.cmd open <실행 ID> [single] [--shell | --code]   직접 편집권이 있는 수동 사본
-  .\\daydream.cmd open <실행 ID> --takeover    모델 응답 종료 후 PC 편집 요청
-  .\\daydream.cmd handoff <실행 ID> [single]      저장한 편집 사본 수집
-  .\\daydream.cmd hooks <실행 ID> [--candidate 후보 | --role 역할]
-  .\\daydream.cmd hooks <실행 ID> [--allow-once | --trust | --disable | --cancel | --revoke]
-  .\\daydream.cmd decide <권한 ID> [--preview | --allow-once | --deny]
+  ${pcCommand} pause <실행 ID> | resume <실행 ID>
+  ${pcCommand} open <실행 ID> [single] [--shell | --code]   직접 편집권이 있는 수동 사본
+  ${pcCommand} open <실행 ID> --takeover    모델 응답 종료 후 PC 편집 요청
+  ${pcCommand} handoff <실행 ID> [single]      저장한 편집 사본 수집
+  ${pcCommand} hooks <실행 ID> [--candidate 후보 | --role 역할]
+  ${pcCommand} hooks <실행 ID> [--allow-once | --trust | --disable | --cancel | --revoke]
+  ${pcCommand} decide <권한 ID> [--preview | --allow-once | --deny]
     검사 정의 변경은 --review-changes, 추가 리뷰 전송은 --confirm <미리보기 지문>으로 확인
-  .\\daydream.cmd export <실행 ID> --kind patch|report --to <새 .patch 또는 .json 파일>
-  .\\daydream.cmd prepare <실행 ID> [--candidate 후보ID] [--group ID ... | --all-groups] [--full] [--preview]
+  ${pcCommand} export <실행 ID> --kind patch|report --to <새 .patch 또는 .json 파일>
+  ${pcCommand} prepare <실행 ID> [--candidate 후보ID] [--group ID ... | --all-groups] [--full] [--preview]
     --preview는 선택한 경로와 제외한 경로, 누락된 필수 묶음과 의존 이유를 보여줍니다.
-  .\\daydream.cmd diff <실행 ID> --final     .\\daydream.cmd approve <실행 ID> [--candidate 후보] [--post-test|--no-post-test]
-  .\\daydream.cmd reject <실행 ID> [--retract]   반려 후 10초 안에 철회 가능
-  .\\daydream.cmd receipt <영수증 ID>         .\\daydream.cmd undo <실행 ID> [--receipt ID] [--partial --group <그룹 ID>]
-  .\\daydream.cmd recover <영수증 ID> [--preview | --keep-current]
-  .\\daydream.cmd database inspect              데몬 중지 후 읽기 전용 조회
-  .\\daydream.cmd run single --dir 경로 --file 파일 --preview
+  ${pcCommand} diff <실행 ID> --final     ${pcCommand} approve <실행 ID> [--candidate 후보] [--post-test|--no-post-test]
+  ${pcCommand} reject <실행 ID> [--retract]   반려 후 10초 안에 철회 가능
+  ${pcCommand} receipt <영수증 ID>         ${pcCommand} undo <실행 ID> [--receipt ID] [--partial --group <그룹 ID>]
+  ${pcCommand} recover <영수증 ID> [--preview | --keep-current]
+  ${pcCommand} database inspect              데몬 중지 후 읽기 전용 조회
+  ${pcCommand} run single --dir 경로 --file 파일 --preview
     첫 프로젝트 등록 검토 후 --project-confirm 지문으로 등록만 수행
-  .\\daydream.cmd database resume --confirm 지문   전환 중단 시 현재 DB 유지
-  .\\daydream.cmd database recover <영수증 ID> [--keep-current] [--confirm 지문]
+  ${pcCommand} database resume --confirm 지문   전환 중단 시 현재 DB 유지
+  ${pcCommand} database recover <영수증 ID> [--keep-current] [--confirm 지문]
     코드 UUID, file-UUID, batch-UUID 지원. 묶음은 자식 복구 후 일시 정지하며 --keep-current로 종료합니다.
-  .\\daydream.cmd skill-root list --dir 작업폴더
-  .\\daydream.cmd skill-root add|remove 검색폴더 --dir 작업폴더 [--preview | --confirm 지문]
-  .\\daydream.cmd export <실행 ID> --kind backup --receipt <영수증 ID> --to <새 .json 파일>
-  .\\daydream.cmd gc [--days 3] [--dry-run]
+  ${pcCommand} skill-root list --dir 작업폴더
+  ${pcCommand} skill-root add|remove 검색폴더 --dir 작업폴더 [--preview | --confirm 지문]
+  ${pcCommand} export <실행 ID> --kind backup --receipt <영수증 ID> --to <새 .json 파일>
+  ${pcCommand} gc [--days 3] [--dry-run]
   변경 명령은 PC 확인을 요구합니다. --preview로 확인 지문을 조회할 수 있습니다.
 
 예제
-  .\\daydream.cmd run fix-and-test --dir . --file total.mjs --test total.test.mjs --plan ollama:gemma4:12b --code codex --test-agent claude --review codex --scope applicable --watch "배송비 중복 계산을 고쳐줘"
-  .\\daydream.cmd run single --dir ".\\templates\\금액 계산" --base current --file total.mjs --test total.test.mjs --watch "배송비를 주문당 한 번만 더해줘"
+  ${pcCommand} run fix-and-test --dir . --file total.mjs --test total.test.mjs --plan ollama:gemma4:12b --code codex --test-agent claude --review codex --scope applicable --watch "배송비 중복 계산을 고쳐줘"
+  ${pcCommand} run single --dir ".\\templates\\금액 계산" --base current --file total.mjs --test total.test.mjs --watch "배송비를 주문당 한 번만 더해줘"
 
 --json으로 결과를 출력할 수 있습니다. Ctrl+C는 관찰만 종료합니다.
 
-${commandGuide}`
+${m8?commandGuide.replaceAll('daydream ',pcCommand+' '):commandGuide}`
 const print = (value: unknown) => console.log(clean(JSON.stringify(value, null, 2)))
 async function prompt(question: string) {
   if (!process.stdin.isTTY) throw new Error('INTERACTIVE_CONFIRMATION_REQUIRED')
@@ -239,12 +243,12 @@ function describeTeam(run: Run) {
       ' · 출력 '+(r.attemptUsage.output_tokens??'—')+' · 역할 누계 '+(r.roleUsage?.sent??r.attemptUsage.sent)+'회')
     if(t.instructionHash&&r.question)lines.push('  공통 지시와 수신자를 유지합니다. 대상을 바꾸려면 PC에서 다시 계획하세요.')
     if (r.question && run.input.graph)
-      lines.push('  ' + r.question + '\n  .\\daydream.cmd tui에서 실행을 선택한 뒤 Ctrl+B e로 답변 검토 · 제한된 작업은 PC 웹 캔버스에서 확인하세요.')
+      lines.push('  ' + r.question + `\n  ${pcCommand} tui에서 실행을 선택한 뒤 Ctrl+B e로 답변 검토 · 제한된 작업은 PC 웹 캔버스에서 확인하세요.`)
     else if (r.question)
       lines.push(
         '  [응답 필요] ' +
           r.question +
-          '\n  .\\daydream.cmd retry ' +
+          `\n  ${pcCommand} retry ` +
           run.id +
           ' --role ' +
           r.id +
@@ -252,7 +256,7 @@ function describeTeam(run: Run) {
           r.questionId +
           ' --memo "답변"',
       )
-    if (r.patchHash) lines.push('  .\\daydream.cmd diff ' + run.id + ' --role ' + r.id)
+    if (r.patchHash) lines.push(`  ${pcCommand} diff ` + run.id + ' --role ' + r.id)
   }
   for (const c of t.candidates) {
     const tests = c.check.candidate
@@ -286,7 +290,7 @@ function describeTeam(run: Run) {
             .join(' · '),
       )
     if (run.state === 'waiting_selection' && c.state === 'passed')
-      lines.push('  .\\daydream.cmd prepare ' + run.id + ' --candidate ' + c.id)
+      lines.push(`  ${pcCommand} prepare ` + run.id + ' --candidate ' + c.id)
   }
   for (const r of t.reviews) {
     lines.push(
@@ -299,7 +303,7 @@ function describeTeam(run: Run) {
   for (const c of t.comments)
     lines.push([c.stale ? '지난 의견' : c.resolvedAt?'해결됨':'의견',c.id,c.candidate?.id,c.role,c.path,c.side,c.line,c.text].filter(Boolean).join(' · '))
   if (t.canProceed && ['running', 'waiting_tool_approval'].includes(run.state))
-    lines.push('느린 후보 중단 후 계속  .\\daydream.cmd proceed ' + run.id)
+    lines.push(`느린 후보 중단 후 계속  ${pcCommand} proceed ` + run.id)
   console.log(clean(lines.join('\n')))
 }
 function brief(run: Run) {
@@ -313,7 +317,7 @@ function brief(run: Run) {
   if (run.team) describeTeam(run)
   if (run.state === 'reject_pending' && run.rejection)
     console.log(
-      '반려 보류 · ' + run.rejection.deadline + ' 이전 철회  .\\daydream.cmd reject ' + run.id + ' --retract',
+      '반려 보류 · ' + run.rejection.deadline + ` 이전 철회  ${pcCommand} reject ` + run.id + ' --retract',
     )
   if (run.route)
     console.log(
@@ -329,52 +333,52 @@ function brief(run: Run) {
     )
   if (run.state === 'waiting_hook_approval')
     console.log(
-      '훅 확인  .\\daydream.cmd hooks ' + run.id + '   결정  .\\daydream.cmd decide ' + run.hookRequest?.id,
+      `훅 확인  ${pcCommand} hooks ` + run.id + `   결정  ${pcCommand} decide ` + run.hookRequest?.id,
     )
-  if (run.state === 'waiting_handoff') console.log('수동 편집 위치  .\\daydream.cmd open ' + run.id)
-  if (run.state === 'paused') console.log('재개  .\\daydream.cmd resume ' + run.id)
+  if (run.state === 'waiting_handoff') console.log(`수동 편집 위치  ${pcCommand} open ` + run.id)
+  if (run.state === 'paused') console.log(`재개  ${pcCommand} resume ` + run.id)
   if (run.summary) console.log(clean(run.summary))
   if (run.question)
     console.log(
-      '확인 필요 · ' + clean(run.question) + '\n답변  .\\daydream.cmd answer ' + run.questionId + ' "답변"',
+      '확인 필요 · ' + clean(run.question) + `\n답변  ${pcCommand} answer ` + run.questionId + ' "답변"',
     )
-  if (run.patchHash) console.log('패치 확인  .\\daydream.cmd diff ' + run.id)
+  if (run.patchHash) console.log(`패치 확인  ${pcCommand} diff ` + run.id)
   if (run.state === 'waiting_tool_approval')
     console.log(
       (run.tool?.command[0]==='paid.node'?'유료 API 승인 · PC에서 검토 / 거절 --deny':run.tool?.stage === 'review' ? '추가 리뷰 전송 허용 또는 거절' : '검사 허용 또는 거절') +
-        '  .\\daydream.cmd decide ' +
+        `  ${pcCommand} decide ` +
         run.tool?.id,
     )
   if (run.watchedChanges) console.log('모델 실행 중 선택 파일 또는 Git 상태 변경이 감지됐습니다.')
   if (run.state === 'waiting_approval')
     console.log(
-      '최종 차이  .\\daydream.cmd diff ' + run.id + ' --final\n적용 검토  .\\daydream.cmd approve ' + run.id,
+      `최종 차이  ${pcCommand} diff ` + run.id + ` --final\n적용 검토  ${pcCommand} approve ` + run.id,
     )
   if (run.state === 'review_blocked')
-    console.log('적용 보류 · 문제 해결 후  .\\daydream.cmd prepare ' + run.id + ' --full')
-  if (run.receiptId) console.log('영수증  .\\daydream.cmd receipt ' + run.receiptId)
-  if (run.state === 'recovery_required') console.log('복구  .\\daydream.cmd recover ' + run.receiptId)
-  if (run.state === 'proposal_ready') console.log('검사 결과  .\\daydream.cmd checks ' + run.id)
+    console.log(`적용 보류 · 문제 해결 후  ${pcCommand} prepare ` + run.id + ' --full')
+  if (run.receiptId) console.log(`영수증  ${pcCommand} receipt ` + run.receiptId)
+  if (run.state === 'recovery_required') console.log(`복구  ${pcCommand} recover ` + run.receiptId)
+  if (run.state === 'proposal_ready') console.log(`검사 결과  ${pcCommand} checks ` + run.id)
 }
-export async function runCli(args = process.argv.slice(2), getClient = connect) {
-  if (args.length === 1 && args[0] === '--version') {
+export async function runCli(args = process.argv.slice(2), getClient = connect, launcher=false) {
+  if(m7)requireM7Profile(profileHome)
+  const native=m8?await nativeArgs<ReturnType<typeof legacyArgs>>(args,launcher):undefined
+  if (native?native.route==='version':args.length === 1 && args[0] === '--version') {
     console.log('DayDream ' + version)
     return
   }
-  if (args.includes('--recover') && args.includes('undo')) {
+  if (native?native.route==='deprecated':args.includes('--recover') && args.includes('undo')) {
     const message =
-      '.\\daydream.cmd undo --recover는 실행하지 않습니다. .\\daydream.cmd ls --all에서 미완료 영수증을 확인하고 .\\daydream.cmd recover <영수증 ID>를 사용하세요.'
+      `${pcCommand} undo --recover는 실행하지 않습니다. ${pcCommand} ls --all에서 미완료 영수증을 확인하고 ${pcCommand} recover <영수증 ID>를 사용하세요.`
     if (args.includes('--json')) print({ message, changed: false })
     else console.error(message)
     process.exitCode = 2
     return
   }
-  const opening = args.find((x) => x !== '--json') === 'open'
-  if (args.includes('--edit-in-code')) throw Error('INVALID_COMMAND')
-  const {
-    values: v,
-    positionals: [cmd, arg, ...rest],
-  } = parseArgs({
+  function legacyArgs() {
+    const opening = args.find((x) => x !== '--json') === 'open'
+    if (args.includes('--edit-in-code')) throw Error('INVALID_COMMAND')
+    return parseArgs({
     args: opening ? args.map((a) => (a === '--code' ? '--edit-in-code' : a)) : args,
     allowPositionals: true,
     options: {
@@ -483,8 +487,10 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       kind: { type: 'string' },
       to: { type: 'string' },
     },
-  })
-  if (v.help || cmd === 'help') {
+    })
+  }
+  const { values: v, positionals: [cmd, arg, ...rest] } = native?.parsed??legacyArgs()
+  if (native?native.route==='help':v.help || cmd === 'help') {
     if (v.json) print({ version, commands, exitCodes: exits, usage: help })
     else console.log(help)
     return
@@ -505,6 +511,14 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       if(!await confirm('이 프로젝트의 스킬 검색 경로만 변경할까요?'))return
     }
     return print(await send(path,{...body,confirm:result.fingerprint}))
+  }
+  if(native?native.route==='recovery':cmd==='native-recovery'){
+    if(arg!==undefined||Object.keys(v).some(k=>k!=='json'))throw Error('INVALID_COMMAND')
+    const {launchRecovery}=await import('../daemon/native-recovery.ts')
+    await launchRecovery()
+    if(v.json)print({opened:true,protocol:3,mode:'recovery_only'})
+    else console.log('DayDream · 오프라인 복구')
+    return
   }
   if (cmd==='database') {
     if(!arg||!['inspect','resume','recover'].includes(arg)||
@@ -622,7 +636,22 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     if (result) print(result)
     return
   }
-  if (!cmd || cmd === 'tui') {
+  if (native?native.route==='native':cmd === 'native') {
+    if (arg !== undefined || Object.keys(v).some(k => k !== 'json')) throw Error('INVALID_COMMAND')
+    if (getClient === connect) await up()
+    const {api}=await getClient()
+    const project=m9?process.env.DAYDREAM_M9_PROJECT:undefined
+    const result=await api<{opened:boolean;protocol:number}>('/native/workbench',
+      project?{dir:project,draft:process.env.DAYDREAM_M9_DRAFT}:{}).catch(error=>{
+      if(error.status===404)throw Error('NATIVE_DAEMON_REQUIRED')
+      throw error
+    })
+    if(!result.opened||result.protocol!==3)throw Error('NATIVE_VIEW_PROTOCOL')
+    if(v.json)print(result)
+    else console.log('DayDream · Windows')
+    return
+  }
+  if (native?['summary','tui'].includes(native.route):!cmd || cmd === 'tui') {
     if (arg !== undefined || Object.keys(v).some((k) => k !== 'json')) throw Error('INVALID_COMMAND')
     if (!v.json && !terminal().interactive) {
       console.log(help)
@@ -676,7 +705,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   }
   if (cmd === 'bot') return executeBot(arg, rest, v, getClient, { print, confirm })
   invalid(v['cancel-runs'])
-  if (cmd === 'pair' || cmd === 'token') {
+  if (native?native.route==='device':cmd === 'pair' || cmd === 'token') {
     invalid((cmd === 'pair' ? arg !== undefined : arg !== 'rotate') || rest.length || Object.keys(v).length)
     return (cmd === 'pair' ? pair : rotate)(getClient, terminal())
   }
@@ -894,8 +923,9 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   }
   function receiptResult(r: ReceiptView) {
     print(r)
-    if (['partial', 'pending', 'undoing', 'preparing'].includes(r.state)) process.exitCode = 6
-    if (['aborted_before_write', 'failed_rolled_back'].includes(r.state)) process.exitCode = 3
+    if(m8)markResult('receipt',r.state)
+    else if (['partial', 'pending', 'undoing', 'preparing'].includes(r.state)) process.exitCode = 6
+    else if (['aborted_before_write', 'failed_rolled_back'].includes(r.state)) process.exitCode = 3
     if (r.postTest && r.postTest !== 'passed' && r.state === 'applied') {
       const why =
         r.postEvidence?.input === 'changed'
@@ -904,7 +934,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
             (r.postEvidence ? ' 격리 사본 · ' + clean(r.postEvidence.reason ?? r.postTest) : '')
       console.error(
         why +
-          ' 적용은 유지됩니다. .\\daydream.cmd undo ' +
+          ` 적용은 유지됩니다. ${pcCommand} undo ` +
           r.runId +
           ' --preview 로 영수증과 원복 범위를 확인하세요.',
       )
@@ -977,7 +1007,7 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
           after = result.latestCursor
         }
         if (!v.json && result.team?.canProceed && !canProceed && result.state === 'running')
-          console.error('최소 성공 수 충족 · 느린 후보 중단 후 계속  .\\daydream.cmd proceed ' + runId)
+          console.error(`최소 성공 수 충족 · 느린 후보 중단 후 계속  ${pcCommand} proceed ` + runId)
         canProceed = !!result.team?.canProceed
         if (
           ['paused', 'waiting_hook_approval', 'waiting_handoff', 'waiting_tool_approval'].includes(
@@ -985,9 +1015,10 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
           ) ||
           !active.includes(result.state)
         ) {
-          if (['failed', 'unknown', 'stopped'].includes(result.state)) process.exitCode = 1
-          if (result.state === 'review_blocked') process.exitCode = 3
-          if (result.state === 'recovery_required') process.exitCode = 6
+          if(m8)markResult('run',result.state)
+          else if (['failed', 'unknown', 'stopped'].includes(result.state)) process.exitCode = 1
+          else if (result.state === 'review_blocked') process.exitCode = 3
+          else if (result.state === 'recovery_required') process.exitCode = 6
           return show(result)
         }
       }
@@ -1003,7 +1034,8 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
     if (v['dry-run']) return print(preview)
     if (!(await consent('보호되지 않은 작업 사본만 정리할까요?', preview.previewHash, preview.items))) return
     const result = await send<{ status: string }>('/gc', { days, previewHash: preview.previewHash })
-    if (result.status !== 'completed') process.exitCode = 1
+    if(m8)markResult('export',result.status)
+    else if (result.status !== 'completed') process.exitCode = 1
     return print(result)
   }
   if (cmd === 'ls') {
@@ -1772,7 +1804,8 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
       patchHash: r.patchHash,
       stateVersion: r.stateVersion,
     })
-    if (result.status !== 'completed') process.exitCode = 1
+    if(m8)markResult('export',result.status)
+    else if (result.status !== 'completed') process.exitCode = 1
     return print(result)
   }
   if (cmd === 'decide') {
@@ -1853,6 +1886,18 @@ export async function runCli(args = process.argv.slice(2), getClient = connect) 
   throw new Error('INVALID_COMMAND')
 }
 const tips: Record<string, string> = {
+  M8_PROFILE_REQUIRED:'DayDream-M8.cmd로 격리 프로필과 projects 폴더를 함께 여세요.',
+  M9_CUTOVER_REQUIRED:'프로필을 활성화한 DayDream.exe에서 실행하세요. 활성화 상태와 이전 기록을 먼저 확인하세요.',
+  M9_PROJECT_REQUIRED:'프로필과 소유권 폴더를 포함하지 않는 로컬 프로젝트의 실경로를 선택하세요.',
+  M9_SCHEDULER_RESTART:'작업 완료 후 DayDream.exe cli down으로 데몬을 종료하고 DayDream.exe --enable-automation workbench로 시작하세요.',
+  M6_PROJECT_REQUIRED:'DayDream-'+milestone+'의 projects 아래에 독립된 프로젝트 사본을 준비하세요.',
+  M7_PROFILE_REQUIRED:'DayDream-M7.cmd로 격리 프로필과 projects 폴더를 함께 여세요.',
+  M7_PROFILE_PRESERVE:'쓰기를 중단했습니다. 데몬을 종료하고 '+milestone+' 프로필, WAL·SHM, 백업, ownership 폴더를 함께 보존한 뒤 호환 버전에서 확인하세요.',
+  M7_STORAGE_UNKNOWN:'저장 결과를 확인하지 못했습니다. 같은 요청을 반복하지 말고 데몬과 저장 프로세스가 종료된 뒤 '+(m9?'DayDream.exe cli native-recovery':'DayDream-'+milestone+'.cmd recovery')+'로 영수증을 확인하세요.',
+  NATIVE_DAEMON_REQUIRED: `이 데몬에 작업실 기능이 없습니다. 작업을 마친 뒤 ${pcCommand} down으로 종료하고 현재 소스의 ${m9?'DayDream.exe workbench':m8?'DayDream-M8.cmd':'DayDream-Native.cmd'}를 여세요.`,
+  NATIVE_VIEW_ACTIVE: '이미 열린 DayDream 네이티브 작업실 창을 사용하세요.',
+  NATIVE_VIEW_UNAVAILABLE: 'Windows x64 개발판의 실행 파일과 해시를 확인하세요. 빌드 방법은 native/README.md에 있습니다.',
+  NATIVE_VIEW_PROTOCOL: '작업실과 데몬 버전을 확인하세요. 실행 목록에서 이전 요청 결과를 먼저 확인하세요.',
   DIRECT_CONSENT_REQUIRED:
     '별도 과금 API는 --preview를 검토하고 --confirm 지문을 지정하거나 대화형 터미널에서 승인하세요.',
   DIRECT_SCOPE_DENIED: '직접 API는 PC에서 명시한 모델로 단독 실행만 가능합니다.',
@@ -1894,10 +1939,10 @@ const tips: Record<string, string> = {
   INVALID_FLOW_VERSION:
     '새 캔버스는 ID와 버전 없이 저장하세요. 기존 캔버스를 갱신하려면 --id와 --version을 함께 지정하세요.',
   MODEL_REQUIRED: 'doctor에서 확인한 로컬 모델 ID를 --model 또는 --역할 제공자:모델ID 형식으로 지정하세요.',
-  INVALID_INPUT: '요청 값을 확인하세요. .\\daydream.cmd help',
+  INVALID_INPUT: `요청 값을 확인하세요. ${pcCommand} help`,
   INVALID_ROLE_SKILL: '이미 배정한 역할에 --role-skill code=스킬ID 형식으로 지정하세요.',
   INVALID_ADVISORY: '검토 역할을 먼저 배정하고 --advisory review 또는 --advisory coverage를 지정하세요.',
-  ROLE_REQUIRED: '레시피에 필요한 역할과 제공자를 빠짐없이 지정하세요. .\\daydream.cmd help',
+  ROLE_REQUIRED: `레시피에 필요한 역할과 제공자를 빠짐없이 지정하세요. ${pcCommand} help`,
   LOCAL_PLANNER_REQUIRED: '--plan ollama:모델ID 또는 --plan lmstudio:모델ID로 로컬 계획 역할을 배정하세요.',
   TEAM_REQUIRED: '이 동작은 팀 실행에서만 사용할 수 있습니다.',
   STALE_DECISION: '보류 중인 결정을 확인하세요. 확정된 반려는 철회할 수 없습니다.',
@@ -1994,28 +2039,34 @@ const tips: Record<string, string> = {
   LINE_NOT_FOUND: '이 패치에 일치하는 파일과 줄이 없습니다.',
   UNDO_CONFLICT:
     '적용 후 원본이 바뀌었습니다. 전체 Undo를 중단했습니다. 영수증에서 안전한 그룹을 선택하세요.',
-  DAEMON_OFFLINE: '먼저 .\\daydream.cmd up 을 실행하세요.',
+  DAEMON_OFFLINE: `먼저 ${pcCommand} up 을 실행하세요.`,
   VERSION_MISMATCH:
     '다른 버전의 데몬이 실행 중입니다. 기존 작업을 마친 뒤 이전 설치 폴더에서 데몬을 종료하고 DayDream을 다시 여세요.',
   COMMIT_REQUIRED: 'Git 커밋이 없는 폴더는 --base current 로 실행하세요.',
   INTERACTIVE_CONFIRMATION_REQUIRED:
     '터미널에서 확인하거나 전송 시 --send, 검사 시 --allow-once 또는 --deny 를 명시하세요.',
-  INVALID_COMMAND: '명령과 ID를 확인하세요. .\\daydream.cmd help',
+  INVALID_COMMAND: `명령과 ID를 확인하세요. ${pcCommand} help`,
   TEST_REQUIRED: '코딩 팀과 적용 가능한 단독 실행은 --test로 프로젝트 검사를 지정해야 합니다.',
   FILE_REQUIRED: '--file <상대 경로> 로 전송할 파일을 지정하세요.',
   BASE_CHANGED: '선택한 자료가 바뀌었습니다. 미리보기를 다시 확인한 뒤 새 요청을 만드세요.',
   GOAL_REQUIRED: '수정할 내용을 큰따옴표 안에 입력하세요.',
   REQUEST_NOT_FOUND: '현재 저장소에 접수 기록이 없습니다. 자동으로 다시 전송하지 않습니다.',
-  PORT_IN_USE: '8765 포트의 소유자를 확인하세요. 토큰을 보내지 않았습니다.',
+  PORT_IN_USE: `${m8&&!m9?8768:8765} 포트의 소유자를 확인하세요. 토큰을 보내지 않았습니다.`,
   UNSAFE_PATH: '폴더 및 파일 경로를 확인하세요. 링크와 상위 경로는 허용하지 않습니다.',
 }
-if (import.meta.main)
-  runCli().catch((err) => {
+if (import.meta.main){
+  const launcher=m8&&!m9&&process.env.DAYDREAM_M8_LAUNCH==='1'
+  delete process.env.DAYDREAM_M8_LAUNCH
+  runCli(process.argv.slice(2),connect,launcher).catch((err) => {
     const code = err.name === 'ZodError' ? 'INVALID_INPUT' : String(err.message)
     console.error(clean(code), tips[code] ?? '')
     process.exitCode = exitCode(code, err.status, err.code)
   })
+}
 export function exitCode(code: string, status?: number, kind?: string) {
+  // An unavailable engine still needs a stable failure code. No command or
+  // write is dispatched again on this diagnostic path.
+  if(m8)try{return nativeError(code,status,kind)}catch{}
   if (status === 423 || /RECOVERY_REQUIRED|PROJECT_LOCKED/.test(code)) return 6
   if (
     /^(DAEMON_OFFLINE|PORT_IN_USE|PORT_UNAVAILABLE|WRONG_DAEMON|VERSION_MISMATCH|STARTUP_FAILED|STARTUP_TIMEOUT)$/.test(

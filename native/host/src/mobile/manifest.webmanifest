@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "DayDream 원격 제어",
+  "short_name": "DayDream",
+  "lang": "ko",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141618",
+  "theme_color": "#141618",
+  "icons": [{"src":"/icon.svg", "sizes":"any", "type":"image/svg+xml"}]
+}

@@ -4,6 +4,7 @@ import type { Store } from './store.ts'
 import { projectId } from './project-policy.ts'
 import { active, id, looksSecret, type Run, type AgentRole, type UsageTotal, type CallPurpose } from '../shared/contracts.ts'
 import { callActivity,knownPurpose } from '../web/usage-activity.js'
+import { activity } from './rust-domain.ts'
 import { reviewWave } from '../web/review-merge.js'
 
 export type Quota = {
@@ -411,6 +412,9 @@ export function registerUsageReport(app:FastifyInstance,engine:Engine) {
   app.get('/api/usage/dashboard',async()=>dashboardUsage(engine.store))
   app.get('/api/runs/:id/usage',async req=>{
     const run=engine.store.get(id.parse((req.params as {id:string}).id))
-    return projectUsage(engine.store,run)
+    const report=projectUsage(engine.store,run)
+    const calls=report.runs.flatMap(r=>r.rows.map(({role,attempt,purpose,kind,state,retried,continuation})=>
+      ({runId:r.id,role,attempt,purpose,kind,state,retried,continuation})))
+    return {...report,activity:await activity(calls)}
   })
 }

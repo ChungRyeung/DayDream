@@ -32,7 +32,7 @@ test('update notices compare numeric versions and reject prerelease tags', () =>
 
 test('update checks disclose no workspace data and consume only the fixed GitHub version', async () => {
   const result = await latestVersion(async (url, options) => {
-    assert.equal(url, 'https://api.github.com/repos/ChungRyeung/DayDream/releases/tags/v1.0.0')
+    assert.equal(url, 'https://api.github.com/repos/ChungRyeung/DayDream/releases/latest')
     assert.equal(options?.redirect, 'error')
     assert.equal(options?.credentials, 'omit')
     assert.equal(options?.body, undefined)

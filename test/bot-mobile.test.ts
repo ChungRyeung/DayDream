@@ -1,3 +1,4 @@
+import {mobileVersion} from '../daemon/rust-mobile-shell.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
@@ -20,7 +21,7 @@ async function fixture(t: TestContext) {
         host: 'bots.example',
         origin,
         'sec-fetch-site': 'same-origin',
-        'x-forwarded-proto': 'https',
+        'x-forwarded-proto': 'https', 'x-daydream-mobile':mobileVersion,
         ...headers,
       },
       payload,

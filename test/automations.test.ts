@@ -127,6 +127,7 @@ async function fixture(t: TestContext, scenario = 'local-to-review') {
     stop: (r: { id: string; revision: number }) =>
       api('/automations/' + r.id + '/pause', { revision: r.revision }),
     tick: (at: number) => server.queue.tick(at),
+    listen: () => server.queue.listen(()=>server.queue.tick()),
     latest: async () => (await api('/automations')).automations[0],
     store: () => server.store,
     restart: async () => {
@@ -247,6 +248,26 @@ test('scheduled bot and automation pins retain local route limits and paths acro
   for(const change of [{context:4096},{outputLimit:2048},{model:'changed'}])
     assert.notDeepEqual(approved,shape(17,1,change))
   assert.notDeepEqual(approved,shape(17,1,{},'different.mjs'))
+})
+test('M8 · selected file bursts wake one reviewed canvas before the reconciliation timer', {
+  skip:process.env.DAYDREAM_M8!=='1'
+}, async t=>{
+  const f=await fixture(t)
+  const rule=await f.enable(file)
+  assert.equal(rule.tzdb,process.versions.tz)
+  const stop=f.listen()
+  try{
+    await pause(180)
+    for(const x of [2,3,4])await f.change('export const x='+x+'\n')
+    await t.waitFor(()=>assert.ok(f.calls.length),{timeout:7000})
+    const current=await f.latest()
+    assert.ok(Date.parse(current.logs[0].scheduledAt)<Date.parse(rule.nextAt))
+    const run=await f.done(current.logs[0].runId)
+    assert.equal(run.state,'report_ready')
+    assert.equal(run.input.automation?.id,rule.id)
+    assert.equal(f.calls.length,3)
+    await f.stop(rule)
+  }finally{stop()}
 })
 test('file trigger checks selected bytes only, avoids replay and pauses on secret material', async (t) => {
   const f = await fixture(t)

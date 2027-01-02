@@ -9,7 +9,7 @@ export function swarmPanel(select){
     const {graph,run,selected,compact,live}=context
     const html=swarmStrip({graph,run,selected,compact,live,expanded,collapsed:[...folded]})
     const content=html?`<div class="dd-swarm-row${expanded?' full':''}">
-      <button type="button" data-swarm-toggle aria-expanded="${!hidden}" title="${hidden?'스웜 구조 보기':'스웜 구조 접기'}">
+      <button type="button" data-swarm-toggle aria-keyshortcuts="F9" aria-expanded="${!hidden}" title="${hidden?'스웜 구조 보기':'스웜 구조 접기'}">
       ${icon('flow',16)}<span>스웜</span>${icon(hidden?'down':'up',12)}</button>
       ${hidden?'':html}</div>`:''
     if(host._swarm===content)return

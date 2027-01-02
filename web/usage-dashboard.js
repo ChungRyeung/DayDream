@@ -1,11 +1,11 @@
 import {e,icon,roleName,opt,clock} from './ui.js'
 import {flatten,modelId,keyOf,scoped,providerName,metrics,range,within,dayKey,daysEnding,groupBy,HOUR,observationTime} from './usage-math.js'
-import {accountCards,section,summary} from './usage-views.js'
+import {accountCards,section,summary,resourceView} from './usage-views.js'
 import {callLabel,knownPurpose} from './usage-activity.js'
 import {bindPace} from './usage-pace.js'
 import {planningView,quotaSignals} from './usage-planning.js'
 
-const tabs={pace:'진행률 %',timeline:'타임라인 · 간트',matrix:'토큰 매트릭스',heat:'35일 히트맵',telemetry:'텔레메트리',planning:'분석 · 배정'}
+const tabs={pace:'진행률 %',timeline:'타임라인 · 간트',matrix:'토큰 매트릭스',heat:'35일 히트맵',telemetry:'텔레메트리',planning:'분석 · 배정',resources:'PC 자원'}
 const periods={3:'3시간',24:'24시간',168:'7일',840:'35일',custom:'직접 지정'}
 const readers=['codex','claude','ollama']
 const single=(k,v,id)=>opt(k,v,id)
@@ -40,9 +40,39 @@ function filters(rows,s,ctx){
     <button data-ud-reset class="ud-text" title="조회 필터 초기화">초기화</button></div>`
 }
 
+// One request at a time. The tab owns its timer, visibility listener and request.
+export function observeResources(doc,ctx,display,failed){
+  let timer,pending,closed=false
+  async function refresh(){
+    if(closed||pending||doc.hidden)return
+    clearTimeout(timer)
+    if(!ctx.available()){timer=setTimeout(refresh,3000);return}
+    const controller=pending=new AbortController()
+    const timeout=setTimeout(()=>controller.abort(),10000)
+    controller.signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true})
+    try{
+      const data=await ctx.resourceSnapshot(controller.signal)
+      if(pending===controller&&!doc.hidden)display(data)
+    }catch{
+      if(pending===controller&&!doc.hidden)failed()
+    }finally{
+      clearTimeout(timeout)
+      if(pending===controller){
+        pending=null
+        if(!closed&&!doc.hidden)timer=setTimeout(refresh,3000)
+      }
+    }
+  }
+  function stop(){clearTimeout(timer);pending?.abort();pending=null}
+  function visibility(){if(doc.hidden)stop();else void refresh()}
+  doc.addEventListener('visibilitychange',visibility)
+  void refresh()
+  return {refresh,close(){closed=true;stop();doc.removeEventListener('visibilitychange',visibility)}}
+}
+
 export function usageDashboard(root,ctx){
   const $=sel=>root.querySelector(sel)
-  let s,report,rows=[],timer,unmount,request=0,loading=false,error='',opener
+  let s,report,rows=[],timer,unmount,resourceWatch,request=0,loading=false,error='',opener
   function shell(){
     root.innerHTML=`<header class="ud-head">
       <h2 id="ud-heading">${icon('usage',19)} 사용량 대시보드</h2>
@@ -61,7 +91,7 @@ export function usageDashboard(root,ctx){
       기간은 호출 시작 시각 기준이며 날짜와 시간대는 PC 현지 시각입니다. 이전 버전의 기록은 일부 호출이나 캐시 정보가 없을 수 있습니다.</div>
       <div class="ud-alert" role="alert" hidden></div><div class="ud-tools"></div>
       <div class="ud-scrollbody" tabindex="-1"><div class="ud-body"></div></div>
-      <footer><span class="ud-range"></span><span>PC 기록 기준 · 30초마다 갱신 · — 미보고</span></footer>
+      <footer><span class="ud-range"></span><span class="ud-frequency"></span></footer>
       <div class="ud-tip" role="tooltip" hidden></div>`
   }
   function close(){
@@ -74,7 +104,7 @@ export function usageDashboard(root,ctx){
     opener=null
   }
   function status(){
-    if(!root.open)return
+    if(!root.open||s.tab==='resources')return
     const alert=$('.ud-alert'),button=$('[data-ud-refresh]')
     button.disabled=loading||!!s?.checking
     $('.ud-status').textContent=loading?'갱신 중':error?'확인 필요':s?.checking?'연결 조회 중':report?new Date(report.asOf).toLocaleTimeString('ko-KR',{hour12:false})+' PC 기록':''
@@ -94,12 +124,13 @@ export function usageDashboard(root,ctx){
       s.scope='project';s.role=ctx.role()||'';s.tab='telemetry'
     }
     if(button.dataset.usageDashboard==='planning')s.tab='planning'
+    if(button.dataset.usageDashboard==='resources')s.tab='resources'
     error=''
     shell()
     root.showModal()
     draw(true)
     $('[data-ud-tab="'+s.tab+'"]').focus({preventScroll:true})
-    void refresh()
+    if(s.tab!=='resources')void refresh()
     if(s.tab==='pace')void accounts()
     timer=setInterval(()=>{
       if(!root.open||document.hidden||!ctx.available()||$('select:focus,input:focus'))return
@@ -136,7 +167,7 @@ export function usageDashboard(root,ctx){
     }
   }
   async function refresh(){
-    if(loading||!root.open)return
+    if(loading||!root.open||s.tab==='resources')return
     const key=++request
     loading=true;status()
     try{
@@ -155,6 +186,26 @@ export function usageDashboard(root,ctx){
       else if(['pace','planning'].includes(s.tab))draw()
     }finally{if(key===request){loading=false;status()}}
   }
+  function showResources(body){
+    // A late usage report must not overwrite this independent PC snapshot.
+    request++;loading=false
+    $('.ud-tools').replaceChildren()
+    $('.ud-alert').hidden=true
+    $('[data-ud-refresh]').disabled=false
+    $('.ud-status').textContent='자원 확인 중'
+    $('.ud-range').textContent='모든 프로젝트 · 읽기 전용'
+    body.innerHTML='<div class="ud-empty">PC 자원 상태를 읽고 있습니다.</div>'
+    resourceWatch=observeResources(document,ctx,data=>{
+      const previous=[...body.querySelectorAll('.ud-scroll')].map(el=>[el.scrollLeft,el.scrollTop])
+      body.innerHTML=resourceView(data)
+      body.querySelectorAll('.ud-scroll').forEach((el,i)=>{if(previous[i])el.scrollTo(...previous[i])})
+      $('.ud-status').textContent=data.since?new Date(data.since).toLocaleTimeString('ko-KR',{hour12:false})+' 측정':'측정 대기'
+    },()=>{
+      $('.ud-status').textContent='연결 확인 필요'
+      body.innerHTML='<div class="ud-empty">PC 자원 상태를 읽지 못했습니다. 데몬 버전과 연결을 확인해 주세요.</div>'
+    })
+    unmount=()=>{resourceWatch.close();resourceWatch=null}
+  }
   function draw(top=false){
     s.wallAt=Date.now()
     unmount?.();unmount=null
@@ -164,7 +215,9 @@ export function usageDashboard(root,ctx){
     const oldY=scroll.scrollTop
     $('.ud-tip').hidden=true
     for(const b of root.querySelectorAll('[data-ud-tab]'))b.setAttribute('aria-pressed',b.dataset.udTab===s.tab)
-    if(!report){body.innerHTML='<div class="ud-empty">이 PC의 실행 기록을 읽고 있습니다.</div>';return}
+    $('.ud-frequency').textContent=s.tab==='resources'?'열린 동안 3초마다 갱신 · — 미측정':'PC 기록 기준 · 30초마다 갱신 · — 미보고'
+    if(s.tab==='resources'){scroll.scrollTop=0;return showResources(body)}
+    if(!report){$('.ud-range').textContent='';body.innerHTML='<div class="ud-empty">이 PC의 실행 기록을 읽고 있습니다.</div>';status();return}
     if(s.scope==='project'&&!ctx.dir()||s.scope==='run'&&!ctx.current())s.scope='all'
     const base=scoped(rows,{scope:s.scope},ctx)
     if(!readers.includes(s.provider)&&!base.some(r=>r.provider===s.provider))s.provider=''
@@ -268,6 +321,7 @@ export function usageDashboard(root,ctx){
       return
     }
     if('udRefresh' in d){
+      if(s.tab==='resources')return void resourceWatch?.refresh()
       void refresh()
       if(s.tab==='pace')void accounts()
       return
@@ -277,7 +331,7 @@ export function usageDashboard(root,ctx){
       info.hidden=!info.hidden;b.setAttribute('aria-expanded',!info.hidden)
       return
     }
-    if(!report||!root.open)return
+    if((!report&&!d.udTab)||!root.open)return
     if(d.udAdvice){
       const snapshot=ctx.canvas?.()
       if(!snapshot?.graph||snapshot.runId||!ctx.advise)return
@@ -288,7 +342,9 @@ export function usageDashboard(root,ctx){
       return
     }else if(d.udTab){
       if(s.tab===d.udTab)return
+      const previous=s.tab
       s.tab=d.udTab;s.slice=null
+      if(previous==='resources')void refresh()
       if(s.tab==='pace'&&!s.connections)void accounts()
     }else if('udReset' in d)reset()
     else if(d.udPeriod){s.period=d.udPeriod;s.slice=null}
@@ -338,5 +394,6 @@ export function usageDashboard(root,ctx){
     }else return
     filterChange()
   })
-  return {close,isOpen:()=>root.open,planning:()=>open({dataset:{usageDashboard:'planning'},focus:()=>document.querySelector('[data-daydream-menu]')?.focus()})}
+  const fromMenu=usageDashboard=>open({dataset:{usageDashboard},focus:()=>document.querySelector('[data-daydream-menu]')?.focus()})
+  return {close,isOpen:()=>root.open,planning:()=>fromMenu('planning'),resources:()=>fromMenu('resources')}
 }

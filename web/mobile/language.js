@@ -32,8 +32,8 @@ const english = new Map([
   ['이 휴대폰을 연결할까요?', 'Pair this phone?'],
   ['PC에서 확인할 기기 이름을 입력하세요.', 'Enter the device name to display on your PC.'],
   [
-    'PC의 원격 제어 화면이나 daydream.cmd pair에서 연결용 QR을 만든 뒤 휴대폰 카메라로 스캔하세요.',
-    'Create a QR code on your PC using Remote Control or daydream.cmd pair and scan it with this phone.',
+    'PC의 원격 제어 화면에서 연결용 QR을 만든 뒤 휴대폰 카메라로 스캔하세요.',
+    'Create a QR code on your PC using Remote Control and scan it with this phone.',
   ],
   ['QR 주소를 복사한 경우', 'Copied a pairing link?'],
   ['연결용 주소 붙여넣기', 'Paste pairing link'],

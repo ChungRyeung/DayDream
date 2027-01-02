@@ -4,7 +4,7 @@ import { maybeSecret } from './graph.js'
 const modes = ['grid', 'rows', 'columns']
 const available = new Set(modes)
 const limit = (x, max) => Math.max(0, Math.min(x, max))
-const action = (key, title, content) => `<button type="button" data-live-tile="${key}" class="tiny"
+const action = (key, title, content) => `<button type="button" data-live-tile="${key}" class="tiny"${key === 'float' ? ' aria-keyshortcuts="F11"' : ''}
   title="${title}" aria-label="${title}">${content}</button>`
 export const layoutTools = `<div class="part-layout" hidden>
   <button type="button" class="tiny part-attention" data-live-tile="attention"></button>
@@ -157,6 +157,11 @@ export function createLiveLayout({ root, cards, linked, pick, relayout, zoomed, 
       return
     }
     selected = cards.has(role) ? role : queue[0] || cards.keys().next().value
+    for (const [key, { node }] of cards) {
+      const zoom = node.querySelector('.part-zoom')
+      if (key === selected) zoom.setAttribute('aria-keyshortcuts', 'F7')
+      else zoom.removeAttribute('aria-keyshortcuts')
+    }
     const agents = new Map(
       [...cards].map(([id, c]) => [id, { name: c.model.role.name, attempt: c.model.agent.attemptId }]),
     )

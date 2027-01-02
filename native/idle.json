@@ -1,0 +1,9 @@
+{
+  "hidden": true,
+  "panes": 4,
+  "warmupMs": 60000,
+  "elapsedMs": 299999,
+  "cpu100ns": 2656250,
+  "privateBytesBefore": 13717504,
+  "privateBytesAfter": 13713408
+}

@@ -631,7 +631,8 @@ function runState() {
       waitMs: 0,
     },
     trace: [{ id: 'workspace.prepare', state: 'completed', at: 10, detail: '<script>' }],
-    review: { changed: ['a.mjs'], reviewHash: 'hash' },
+    review: { changed: ['a.mjs'], reviewHash: 'hash', generation: 3,
+      expiresAt: new Date(Date.now() + 60_000).toISOString() },
     stateVersion: 2,
   }
   return { ...s, run: r, role: 'fix', drafts: new Map(), detail: {}, diffMode: 'role', mode: 0 }
@@ -671,17 +672,26 @@ test('read-only traces, individual and integrated diffs, role selection and deci
 test('approval defaults reflect the Apply node and only show the hook permissions allowed by the daemon', async () => {
   const s = runState()
   let html
+  const final = {
+    ...s.run.review,
+    state: 'waiting_approval',
+    stateVersion: s.run.stateVersion,
+    root: s.run.input.dir,
+    patch: 'combined',
+    existing: [],
+  }
   const app = {
     dialog: (_, body) => {
       html = body
     },
-    get: async () => ({
-      reviewHash: 'hash',
-      stateVersion: 2,
-      changed: ['a.mjs'],
-      existing: [],
-      selected: [],
-    }),
+    get: async () => final,
+  }
+  for (const stale of [{ state: 'running' }, { stateVersion: 1 }, { generation: 2 }, { reviewHash: 'old' }]) {
+    await assert.rejects(
+      runAction(s, { dataset: { act: 'approve' } }, { ...app, get: async () => ({ ...final, ...stale }) }),
+      /STALE_APPROVAL/,
+    )
+    assert.equal(html, undefined)
   }
   for (const value of [true, false]) {
     ofKind(s.graph, 'Apply').config.postTest = value
@@ -689,7 +699,10 @@ test('approval defaults reflect the Apply node and only show the hook permission
     assert.equal(html.includes('id="post-test" checked'), value)
     assert.doesNotMatch(html, /id="apply" checked/)
   }
-  s.run.hookRequest = { fingerprint: 'abc' }
+  s.run.state = 'waiting_hook_approval'
+  s.run.allowedActions = ['hooks', 'hook_decision']
+  s.run.hookRequest = { id: 'hook', fingerprint: 'abc', expiresAt: new Date(Date.now() + 60_000).toISOString() }
+  app.get = async () => ({ selected: [], canDisable: false, canTrust: false })
   await runAction(s, { dataset: { act: 'hooks' } }, app)
   assert.match(html, /value="" disabled selected/)
   assert.match(html, /value="allow_once"/)

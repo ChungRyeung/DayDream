@@ -1,0 +1,22 @@
+[package]
+name = "dd-storage"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[[bin]]
+name = "daydream-storage"
+path = "src/main.rs"
+
+[dependencies]
+dd-engine = { path = "../engine" }
+dd-owner = { path = "../owner" }
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs","process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_System_LibraryLoader",
+] }

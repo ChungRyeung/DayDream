@@ -11,6 +11,8 @@ import { takeWarm } from './warm-pool.ts'
 import { assertProjectEdits, pinAttempt, projectFor, samePaths, type ProjectPolicy } from './project-policy.ts'
 import { basename } from 'node:path'
 import { isolation } from './edition.ts'
+import { checkExecution, execution, m6, m7, isolateProject } from './rust-host.ts'
+import { runManagedBytes } from './runner.ts'
 
 export type Operations = { create?: string[]; remove?: string[]; moves?: { from: string; to: string }[] }
 export type Selection = Operations & { dir: string; files: string[]; base: 'commit' | 'current' | 'selected' }
@@ -177,6 +179,20 @@ function plumbing(cwd: string, args: string[], allowed = [0], limit = 1024 * 102
     '-c',
     'gc.auto=0',
   ]
+  if (m6) {
+    return runManagedBytes(git, [...flags, '-C', cwd, ...args], {
+      cwd: dirname(git), env, timeoutMs: 10000, maxBytes: 2 * limit,
+    }).then(({ code, stdout, stderr }) => {
+      requireThat(stdout.length <= limit && stderr.length <= limit, 'FILE_TOO_LARGE')
+      if (code !== 0 && !allowed.includes(code))
+        throw new Error(args[0] === 'merge-file' && code <= 127 ? 'MERGE_CONFLICT' : 'GIT_READ_FAILED')
+      return stdout
+    }, err => {
+      if (err?.code === 'OUTPUT_LIMIT') throw new Error('FILE_TOO_LARGE')
+      if (err?.code === 'JOB_FAILED') throw new Error('GIT_READ_FAILED')
+      throw err
+    })
+  }
   return new Promise<Buffer>((resolve, reject) => {
     execFile(
       git,
@@ -442,6 +458,11 @@ export async function checkMoveNames(root: string, paths: string[]) {
 export async function repositoryIdentity(dir: string, paths: string[]) {
   const root = await directory(dir)
   const selected = paths.map(approvedPath).sort()
+  if(m7){
+    isolateProject(root)
+    const git=JSON.stringify(await repoInfo(root,selected))
+    return execution<string>('repository',{root,selected,git},0)
+  }
   const parents = new Set([root, ...selected.map((path) => dirname(join(root, path)))])
   const ids = await Promise.all(
     Array.from(parents, async (parent) => {
@@ -683,6 +704,27 @@ export async function initDetached(cwd: string, files: TextFile[], objects?:stri
 }
 
 export async function writeCopy(dir: string, files: TextFile[]) {
+  if (m6) {
+    const parent = await directory(dirname(dir))
+    requireThat(isAbsolute(dir) && relative(join(parent, basename(dir)), dir) === '', 'UNSAFE_PATH')
+    requireThat(!(await stat(dir)), 'EEXIST')
+    const approved = files.map(({path,content}) => textFile(approvedPath(path),content))
+    requireThat(new Set(approved.map(f => key(f.path))).size === approved.length, 'DUPLICATE_PATH')
+    requireThat(approved.length <= 512 && approved.reduce((n, f) => n + Buffer.byteLength(f.content), 0)
+      <= 2 * 1024 * 1024, 'SELECTION_TOO_LARGE')
+    const allocation = randomUUID()
+    const staging = join(parent, '.dd-copy-' + allocation)
+    const count = await execution<number>('copy', { parent, allocation, files: approved })
+    requireThat(count === approved.length, 'COPY_CHANGED')
+    // Do not publish a partial tree. A crashed worker leaves a unique private
+    // staging directory for the attempt's normal recovery, never a live slot.
+    await verifyCopy(staging, approved)
+    requireThat((await directory(parent)) === parent && !(await stat(dir)), 'UNSAFE_PATH')
+    checkExecution()
+    await rename(staging, dir)
+    await verifyCopy(dir, approved)
+    return
+  }
   await mkdir(dir, { mode: 0o700 })
   for (const { path, content } of files) {
     const dest = join(dir, approvedPath(path))
@@ -715,18 +757,23 @@ export async function snapshot(
   } = await collect(input)
   requireThat(baseHash === input.expectedHash, 'BASE_CHANGED')
   const profile=projectFor(root)
-  if(profile?.enabled){
-    if(profile.worktree==='independent') privateWorktree=false
-    if(profile.worktree==='private'){
-      requireThat(privateWorktree&&head&&!files.some(f=>/(^|\/)\.gitattributes$/i.test(f.path)),'UNSUPPORTED_WORKTREE')
-    }
-  }
+  const preference = profile?.enabled && profile.worktree !== 'default' ? profile.worktree : 'auto'
+  const attributes = files.some(f => /(^|\/)\.gitattributes$/i.test(f.path))
+  const canLink = !!privateWorktree && !!head && !attributes && preference !== 'independent'
+  const strategy = m6
+    ? await execution<'independent'|'private'|'borrow'>('workspace', {
+      preference, private: !!privateWorktree, head: !!head, attributes, borrow: !!isolation.borrowObjects,
+    })
+    : !canLink ? 'independent' : isolation.borrowObjects ? 'borrow' : 'private'
+  requireThat((strategy === 'independent' && preference !== 'private') ||
+    (canLink && (strategy === 'private' || (strategy === 'borrow' && isolation.borrowObjects))),
+    'UNSUPPORTED_WORKTREE')
   const parent = await directory(input.attemptDir)
   requireThat(!inside(root, parent) && !inside(parent, root), 'OVERLAPPING_WORKSPACE')
   // a/ and b/ give git diff --no-index --no-prefix standard patch paths.
   const baseDir = join(parent, 'a')
   const candidateDir = join(parent, 'b')
-  const linked = privateWorktree && head && !files.some((f) => /(^|\/)\.gitattributes$/i.test(f.path))
+  const linked = strategy !== 'independent'
   if (!linked) await writeCopy(baseDir, files)
   const cacheRoot = input.cacheRoot
   const init = () => initDetached(candidateDir, files)
@@ -743,7 +790,7 @@ export async function snapshot(
     ? await cachedDetached(cacheRoot, baseHash, candidateDir, init, directory)
     : { detachedHead: head ? await init() : undefined, cache: 'bypass' as const, cacheBytes: 0 })
   const { detachedHead } = detached
-  const worktree = linked && detachedHead ? isolation.borrowObjects && head
+  const worktree = linked && detachedHead ? strategy === 'borrow' && head
     ? await borrowedBase(parent,root,files,head,input.worktreeOwner)
     : await preparePrivateBase(parent, detachedHead, files,input.worktreeOwner) : undefined
   await verifyCopy(candidateDir, files, !!detachedHead)

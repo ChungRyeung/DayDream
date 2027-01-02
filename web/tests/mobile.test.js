@@ -171,15 +171,28 @@ test('mobile command envelopes bind the selected review, published version and a
     reviewHash: 'exact',
     postTest: true,
   })
-  assert.deepEqual(payload('retry', r, form, r.roles[0]), {
+  // Retry starts with a preview. Form fields must not grant permission or supply the plan ticket.
+  form.set('allowSend', 'true')
+  form.set('ticket', 'forged')
+  const draft = payload('retry', r, form, r.roles[0])
+  assert.deepEqual(draft, {
     cursor: r.cursor,
     stateVersion: 7,
     role: 'code',
     profile: 'local',
     memo: 'reply',
     answerId: 'q1',
-    allowSend: true,
   })
+  const plan = {
+    ticket: 'private-ticket', expires: Date.now() + 60_000, role: 'code',
+    roles: [{ id: 'code', provider: 'ollama', model: 'm', files: ['a.js'], skills: 0, hooks: 0, memories: 0 }],
+    calls: 1, maxCalls: 3, timeoutSec: 60, approval: true, comments: [],
+  }
+  const preview = ui.sheet('retry', r, r.roles[0], { draft, plan })
+  assert.match(preview, /a\.js/)
+  assert.match(preview, /reply/)
+  assert.match(preview, /type="checkbox" name="consent" required/)
+  assert.doesNotMatch(preview, /checked|private-ticket|forged/)
   assert.throws(() => payload('retry', r, new URLSearchParams('profile=local'), r.roles[0]))
   assert.throws(() => payload('handoff', r, form))
   const line = { role: r.roles[0], path: 'a.js', side: 'new', line: 7 }

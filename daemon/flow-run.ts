@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import {mergeOpinions,reviewWave} from '../web/review-merge.js'
+import {m6,driveGraph,execution,takeSlot,type Step} from './rust-host.ts'
+import {executionFragments} from './subflows.ts'
+import {reviewWave} from '../web/review-merge.js'
+import {reviewOpinions} from './rust-domain.ts'
 import { planFor, revisePlan } from './host-plan.ts'
 import { closure } from './revision-scope.ts'
 import { hashBody, sha } from '../shared/local.ts'
@@ -117,10 +120,18 @@ export class FlowExecution extends TeamExecution {
     return this.store.get(this.run.id)
   }
   private owners = new Set<string>()
+  private permits=new Map<string,()=>void>()
   private queue: (() => void)[] = []
   private async acquire(id:string,signal:AbortSignal) {
     signal.throwIfAborted()
     ensure(!this.owners.has(id),'STALE_ATTEMPT')
+    if(m6){
+      const release=await takeSlot(id,this.graph.maxParallel,signal)
+      if(signal.aborted){release();signal.throwIfAborted()}
+      this.permits.set(id,release)
+      this.owners.add(id)
+      return
+    }
     if (this.owners.size<this.graph.maxParallel) {
       this.owners.add(id)
       return
@@ -141,6 +152,8 @@ export class FlowExecution extends TeamExecution {
     })
   }
   private release(id:string) {
+    this.permits.get(id)?.()
+    this.permits.delete(id)
     if (this.owners.delete(id)) this.queue.shift()?.()
   }
   protected override async askRole(role:AgentRole,signal:AbortSignal) {
@@ -473,7 +486,15 @@ export class FlowExecution extends TeamExecution {
       ensure(value!==undefined,'UPSTREAM_FAILED')
       values.push({issuer:id,port:key,attempt:role?.attemptId,value})
     }
-    const opinions=reviewers.length?mergeOpinions(reviewers):undefined
+    const opinions=reviewers.length?await reviewOpinions(reviewers):undefined
+    if(opinions)for(const [index,role] of reviewers.entries()){
+      const current=this.team.roles[role.id]
+      const vote=this.team.reviews.find(v=>v.roleId===role.id&&v.attemptId===role.attemptId)
+      const sealed=opinions.reviews[index] as {attemptId:string}
+      ensure(current===role&&role.state==='completed'&&role.attemptId===sealed.attemptId&&
+        vote&&vote.scope===role.target&&vote.targetHash===role.targetHash&&vote.verdict===role.verdict&&
+        hashBody(vote.findings)===hashBody(role.findings??[])&&vote.summary===role.summary,'REVIEW_UNVERIFIED')
+    }
     const data=JSON.stringify(opinions?{values,opinions}:values)
     ensure(values.length>=2&&Buffer.byteLength(data)<=65536,'CONTEXT_LIMIT')
     this.record(merge,'completed',values.map(x=>x.issuer).join(' + ')+' → '+r.id+
@@ -779,11 +800,15 @@ export class FlowExecution extends TeamExecution {
         if(!enabled)return stop('CONDITION_UNAVAILABLE')
       }
       const failure = hashBody([c.patchHash, reason, c.check.candidate, c.check.redGreen])
+      const assignment=m6?await execution<string>('retry',{group:candidateId,round,limit,failure,reason,role,
+        timeout:timeoutSec!*1000,elapsed:Math.max(0,Date.now()-start),blocked:false}):undefined
+      if(assignment&&assignment!=='code'&&assignment!=='test')return stop(assignment)
+      this.signal.throwIfAborted()
       if (seen.has(failure)) return stop('REPEATED_FAILURE')
       seen.add(failure)
       if (round > limit) return stop('RETRY_LIMIT')
       if (Date.now() - start >= timeoutSec! * 1000) return stop('TIMEOUT')
-      const owner =
+      const owner = assignment??(
         role === 'auto'
           ? [
               'ASSERTION_CHANGED',
@@ -794,7 +819,7 @@ export class FlowExecution extends TeamExecution {
             ].includes(reason)
             ? 'test'
             : 'code'
-          : role
+          : role)
       const eligible=this.roles.filter(r=>members.includes(r.id)&&author(r)&&r.state==='completed'&&
         (role==='auto'||r.nodeRole===role))
       const candidates = eligible.filter(r=>r.nodeRole===owner)
@@ -965,30 +990,62 @@ export class FlowExecution extends TeamExecution {
     const early = this.roles.filter(
       (r) => r.nodeRole === 'review' && ![...checkTargets, ...finalTargets].includes(port(r)),
     )
-    const all = producers.map((r) => visit(r.id))
+    const all = m6?[]:producers.map((r) => visit(r.id))
     const retry = !!this.node('Retry')?.config.limit
     const settling = new Map<string,Promise<void>>()
     const groups = this.graph.stopAt&&!this.node('Check') ? [] : this.competition ? candidateGroups(this.graph)
       : authors.length ? [{id:'combined', ids:authors, attempts:3}] : []
-    for(const group of groups){
-      const ready = Promise.all(group.ids.map(visit)).then(async()=>{
-        await this.assemble(group.id,group.ids)
-        if(retry && !this.live.revising && !this.team.proceed)
-          await this.repair(group.id,group.ids,group.attempts)
-      })
-      all.push(ready)
-      if(retry)for(const id of group.ids)settling.set(id,ready)
+    if(m6){
+      const steps=new Map<string,Step>(),functions=new Map<string,()=>Promise<void>>()
+      const settled=new Map<string,string>()
+      const add=(id:string,review=false):string=>{
+        const key='role:'+id
+        if(!steps.has(key)){
+          const step:Step={id:key,after:[]}
+          steps.set(key,step)
+          step.after=this.parents(id).map(p=>(review&&settled.get(p))||add(p))
+          functions.set(key,()=>this.visitRole(this.team.roles[id]))
+        }
+        return key
+      }
+      for(const r of producers)add(r.id)
+      for(const group of groups){
+        const key='group:'+group.id
+        steps.set(key,{id:key,after:group.ids.map(id=>add(id))})
+        functions.set(key,async()=>{
+          await this.assemble(group.id,group.ids)
+          if(retry&&!this.live.revising&&!this.team.proceed)await this.repair(group.id,group.ids,group.attempts)
+        })
+        if(retry)for(const id of group.ids)settled.set(id,key)
+      }
+      for(const r of early)add(r.id,true)
+      await driveGraph([...steps.values()],async key=>{
+        this.signal.throwIfAborted()
+        const fn=functions.get(key)
+        ensure(fn,'STALE_ATTEMPT')
+        await fn()
+      },executionFragments(this.store,this.graph))
+    }else{
+      for(const group of groups){
+        const ready = Promise.all(group.ids.map(visit)).then(async()=>{
+          await this.assemble(group.id,group.ids)
+          if(retry && !this.live.revising && !this.team.proceed)
+            await this.repair(group.id,group.ids,group.attempts)
+        })
+        all.push(ready)
+        if(retry)for(const id of group.ids)settling.set(id,ready)
+      }
+      // Only wait for the groups whose drafts feed this reviewer. Votes on
+      // selected checks or a merged final patch still require finishSelection.
+      for(const r of early){
+        if(done.has(r.id))continue
+        const ready=Promise.all(this.parents(r.id).map(id=>settling.get(id)??visit(id)))
+          .then(()=>this.visitRole(this.team.roles[r.id]))
+        done.set(r.id,ready)
+        all.push(ready)
+      }
+      await this.barrier(all)
     }
-    // Only wait for the groups whose drafts feed this reviewer. Votes on
-    // selected checks or a merged final patch still require finishSelection.
-    for(const r of early){
-      if(done.has(r.id))continue
-      const ready=Promise.all(this.parents(r.id).map(id=>settling.get(id)??visit(id)))
-        .then(()=>this.visitRole(this.team.roles[r.id]))
-      done.set(r.id,ready)
-      all.push(ready)
-    }
-    await this.barrier(all)
     if (this.live.revising) return
     await this.summarize(1)
     for(const r of this.roles)if(specialists.has(r.id)&&r.state==='queued'){

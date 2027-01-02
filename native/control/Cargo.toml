@@ -1,0 +1,28 @@
+[package]
+name = "dd-control"
+version = "1.19.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[package.metadata.daydream-compatibility]
+version = "1.1.0"
+
+[features]
+native-service = ["dep:dd-client", "dep:dd-host"]
+
+[[bin]]
+name = "daydream"
+path = "src/main.rs"
+
+[dependencies]
+dd-owner = { path = "../owner" }
+dd-client = { path = "../client", optional = true }
+dd-host = { path = "../host", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2 = "0.10"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }

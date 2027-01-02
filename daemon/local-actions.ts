@@ -1,3 +1,4 @@
+import {nodeRuntime} from './rust-host.ts'
 import { webcrypto } from 'node:crypto'
 import { join } from 'node:path'
 import { access } from 'node:fs/promises'
@@ -55,7 +56,7 @@ export function inspectPlan(action:'git'|'syntax',candidate:TextFile[],changed:s
     const results=[]
     for(const file of files){
       // stdin syntax analysis only. Do not evaluate the source or load NODE_OPTIONS.
-      const result=await runManaged(process.execPath,args(file.path),{cwd:root,
+      const result=await runManaged(nodeRuntime(),args(file.path),{cwd:root,
         env:{SystemRoot:process.env.SystemRoot},input:file.content,signal,timeoutMs:4000,
         beforeStart:guard,maxBytes:32768})
       if(result.code!==0&&(result.code!==1||!result.stderr.includes('SyntaxError:')))

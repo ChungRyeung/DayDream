@@ -223,6 +223,20 @@ function checkInstance(store: Store, graph: Graph, pin: Fragment, row: Definitio
     checkInstance(store, graph, nested, resolvePin(store, dep), strict)
   }
 }
+// Resolve only pinned metadata. Never put fragment prompts or paths on the control channel.
+export function executionFragments(store:Store,graph:Graph){
+  type Tree={id:string;version:number;depth:number;digest:string;children:Tree[]}
+  const seen=new Set<string>()
+  function project(row:Definition):Tree {
+    return {id:row.id,version:row.version,depth:row.depth,digest:row.digest,
+      children:row.dependencies.map(pin=>project(resolvePin(store,pin)))}
+  }
+  return (graph.fragments??[]).map(pin=>{
+    const row=resolvePin(store,pin)
+    checkTree(store,row,seen)
+    return project(row)
+  })
+}
 export function assertFragments(store: Store, graph: Graph, strict = true) {
   if (!graph.fragments?.length) return
   const problem = fragmentIssues(graph)[0]

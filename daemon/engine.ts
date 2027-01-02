@@ -1,4 +1,5 @@
 import {beginOrigin,guardOrigin} from './origin.ts'
+import {resources as resourcePolicy} from './resource-policy.ts'
 import {withHookReview,previousHooks,setHookUse,type Drift} from './hook-drift.ts'
 import { canDisableHooks,teamGrant,permitTeamHooks } from './team-hooks.ts'
 import { chooseAttempt, protectedWorkRoot,rememberWorkRoots } from './attempt-space.ts'
@@ -52,6 +53,7 @@ import { readDisk } from './effects.ts'
 import type { ProviderRequest, Proposal } from './provider-types.ts'
 import { type hookDecision } from '../shared/contracts.ts'
 import type { Store } from './store.ts'
+import {deadline,execution,executionPin,inEngine,isolateProject,m6,nodeRuntime,quarantined} from './rust-host.ts'
 
 type RequestModel = (input: ProviderRequest) => Promise<Proposal>
 export function codeOf(err: unknown) {
@@ -76,6 +78,7 @@ function sources(input: Selection) {
   }
 }
 function validate(home: string, input: Selection) {
+  isolateProject(input.dir)
   if (!isAbsolute(input.dir) || protectedWorkRoot(input.dir)||overlaps(home, input.dir) || overlaps(input.dir, home))
     throw new Problem(400, 'OVERLAPPING_WORKSPACE')
   if (overlaps(registryPath, input.dir) || overlaps(input.dir, registryPath))
@@ -133,7 +136,8 @@ function fingerprint(run: Run, command: string[], binding:string|undefined, scop
     run.patchHash,
     run.candidateHash,
     command,
-    process.execPath,
+    nodeRuntime(),
+    ...(m6?[executionPin()]:[]),
     process.version,
   ])
 }
@@ -145,6 +149,7 @@ type Workflow = {
 }
 type Slot = {
   gateTail?:Promise<void>
+  admission?:AbortController
   drift?:Drift
   team?: TeamExecution
   controller: AbortController
@@ -177,6 +182,8 @@ export class Engine {
     if (store.keys('receipt').length) void this.writer
   }
   start(run: Run, manual?: { full: boolean }, plan?: Plan, workflow?: Workflow) {
+    if(quarantined())throw new Problem(409,'JOB_UNKNOWN')
+    isolateProject(run.input.dir)
     if (this.stopped || this.slots.has(run.id)) throw new Problem(409, 'ENGINE_STOPPED')
     const slot: Slot = { controller: new AbortController(), done: Promise.resolve() }
     if (run.team)
@@ -232,7 +239,7 @@ export class Engine {
         }
         await beginOrigin(this.store,run)
       })
-      .then(() => withHookReview(this.store,run,[
+      .then(() => inEngine(run.id,slot.controller,()=>withHookReview(this.store,run,[
         ...(plan?.resources.hooks??[]),
         ...Object.values(workflow?.canvas?.choices??workflow?.plan?.choices??{}).flatMap(b=>b.resources.hooks)
       ],change=>this.exclusiveDecision(slot,async()=>{
@@ -260,7 +267,7 @@ export class Engine {
           return s ? slot.team.prepare(s.candidate, s.groupIds, s.full) : slot.team.start()
         }
         return manual ? this.prepare(run, slot, manual.full) : this.execute(run, slot, plan)
-      }))
+      })))
       .then(async result=>{
         if(!this.store.get(run.id).receiptId)await guardOrigin(this.store,run)
         return result
@@ -430,6 +437,43 @@ export class Engine {
       throw new Problem(409, 'BASE_CHANGED')
     if (run.hostSessionId) this.sessions.validateDispatch(run, await resourceSelection(run.input, this.store))
   }
+  // A pause during a pressure wait must wake the gate immediately. A paused
+  // single run owns neither a global agent slot nor a local provider lock.
+  private async admitSingle(slot:Slot,run:Run,provider:string,lock?:string){
+    const {signal}=slot.controller, policy=resourcePolicy(this.store)
+    for(;;){
+      await this.gate(slot,run)
+      signal.throwIfAborted()
+      if(this.store.get(run.id).paused)continue
+      const admission=slot.admission=new AbortController()
+      const waiting=AbortSignal.any([signal,admission.signal])
+      let release:(()=>void)|undefined
+      try {
+        // Preserve the resumed marker for the dispatch-time route recheck.
+        if(lock&&this.localSlots.has(lock)&&this.store.get(run.id).phase!=='resumed')
+          this.store.advance(run.id,{phase:'waiting_local_model'})
+        const task={kind:'agent' as const,run:run.id,role:'single',provider,model:run.input.model,local:!!lock}
+        if(lock&&this.localSlots.has(lock))await policy.observeLock(task,async()=>{
+          while(this.localSlots.has(lock)){
+            waiting.throwIfAborted()
+            await new Promise(resolve=>setTimeout(resolve,100))
+          }
+        })
+        release=await policy.acquire(task,waiting)
+        waiting.throwIfAborted()
+        if(this.store.get(run.id).paused||(lock&&this.localSlots.has(lock))){
+          release()
+          continue
+        }
+        if(lock)this.localSlots.add(lock)
+        return release
+      }catch(error){
+        release?.()
+        signal.throwIfAborted()
+        if(!admission.signal.aborted)throw error
+      }finally{delete slot.admission}
+    }
+  }
   control(id: string, version: number, action: 'pause' | 'resume' | 'handoff') {
     const r = this.store.get(id)
     const slot = this.slots.get(id)
@@ -438,7 +482,9 @@ export class Engine {
     if (action === 'pause') {
       if (r.state !== 'running' || r.paused || r.editLease?.status === 'requested')
         throw new Problem(409, 'CANNOT_PAUSE')
-      return this.store.step(id, { paused: true, phase: 'pausing' })
+      const paused=this.store.step(id, { paused: true, phase: 'pausing' })
+      slot.admission?.abort()
+      return paused
     }
     if (action === 'handoff') this.sessions.validateDispatch(r)
     const expected = action === 'resume' ? 'paused' : 'waiting_handoff'
@@ -793,17 +839,10 @@ export class Engine {
           },
         }
         const lock = plan?.profile.local ? plan.provider : undefined
-        if (lock) {
-          if (this.localSlots.has(lock)) step({ phase: 'waiting_local_model' })
-          while (this.localSlots.has(lock)) {
-            signal.throwIfAborted()
-            await new Promise((resolve) => setTimeout(resolve, 100))
-          }
-          this.localSlots.add(lock)
-        }
+        const release=await this.admitSingle(slot,run,plan?.provider??run.route?.provider??'single',lock)
         try {
+          signal.throwIfAborted()
           if (plan) {
-            await this.gate(slot, run)
             if (plan.resources.hooks.length || this.store.get(run.id).phase === 'resumed') {
               const latest = await resolveRoute(input, !!this.model)
               if (latest.route.identity !== plan.context.route.identity)
@@ -833,6 +872,11 @@ export class Engine {
           const invoke=async(req:ProviderRequest)=>{
             if(account.calls&&plan&&grant)await this.runHooks(slot,run,plan,'beforeModel',grant)
             if(input.localSteps)await guard()
+            if(m6){
+              await execution('reserve',{turn:run.attemptId+'/'+account.calls,
+                spent:account.calls,limit:input.localSteps??1,held:0})
+              req.signal.throwIfAborted()
+            }
             let settle:ReturnType<typeof reserveEstimate>
             if(input.costPlan) {
               if(input.costPlan.rates.length!==1) throw new Problem(409,'COST_PLAN_CHANGED')
@@ -861,13 +905,20 @@ export class Engine {
               totals.output_tokens+=u.output_tokens
               request.onReply?.({...totals},model)
             }
+            let alarm:Awaited<ReturnType<typeof deadline>>|undefined
             try{
+              if(m6){
+                alarm=await deadline(15*60_000)
+                req={...req,signal:AbortSignal.any([req.signal,alarm.signal])}
+                req.signal.throwIfAborted()
+              }
               if(this.model)await req.beforeSend!()
               delivered=await (this.model ? this.model(req) : dispatch(plan!.profile,req))
             }catch(error){
               usageFailure=codeOf(error)
               throw error
             }finally{
+              alarm?.release()
               const actual=this.store.get(id)
               const observed=delivered?.usage??(input.localSteps?reported:actual.usage)
               const billedModel=delivered?.actualModel??(input.localSteps?reportedModel:actual.actualModel)
@@ -893,8 +944,9 @@ export class Engine {
             answer={...result,usage:{...totals}}
           }else answer=await invoke(request)
         } finally {
-          request.native?.close()
           if (lock) this.localSlots.delete(lock)
+          release()
+          request.native?.close()
         }
       }
     } finally {
@@ -1041,8 +1093,9 @@ export class Engine {
         throw new Error('CHECK_INPUT_CHANGED')
       step({ phase: 'checking_base' })
       const mode = requireCheckBoundary(input)
+      const caller={run:id,role:'single'}
       const pair = locked
-        ? pairedSlot(this.store, attemptDir, tests, signal, [trees.baseHash, trees.candidateHash],mode)
+        ? pairedSlot(this.store, attemptDir, tests, signal, [trees.baseHash, trees.candidateHash],mode,caller)
         : undefined
       const base = pair
         ? await pair(snap.files)
@@ -1055,6 +1108,7 @@ export class Engine {
             mode,
             this.store,
             trees.baseHash,
+            caller,
           )
       if (!base?.length) return compareChecks(base)
       recordToolOutput(this.store,run,'single','base',trees.baseHash,base,snap.files)
@@ -1071,6 +1125,7 @@ export class Engine {
             mode,
             this.store,
             trees.candidateHash,
+            caller,
           )
       if(after?.length)recordToolOutput(this.store,run,'single','candidate',trees.candidateHash,after,candidate)
       return compareChecks(base, after)

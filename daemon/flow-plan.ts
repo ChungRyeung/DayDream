@@ -1,8 +1,10 @@
 import {effectiveSettings} from './setting-sources.ts'
+import {costDecision} from './rust-domain.ts'
 import {assertSettings,registerSettings} from './setting-versions.ts'
 import { rememberBindings } from './run-evidence.ts'
 import { correctionPlan, routingOptions } from './review-routing.ts'
-import { patchReferences,workspaceCode,workspaceOps,workspaceTests } from '../web/graph.js'
+import { patchReferences,workspaceOps } from '../web/graph.js'
+import {graphPlan,graphReplay} from './rust-graph.ts'
 import { hostPlan } from './host-plan.ts'
 import {localBounds} from './local-models.ts'
 import { requiresLocalInference, requireLocalGraph, requireVerifiedLocal } from './provider-policy.ts'
@@ -65,7 +67,8 @@ const reviewFiles = (target: string, paths: string[]) => {
       return []
   }
 }
-function routeFor(n: Node, graph: Graph, input: RunInput, store: Store, inspectAll: boolean) {
+function routeFor(n: Node, graph: Graph, input: RunInput, store: Store, inspectAll: boolean,
+  checked:{code:string[];tests:string[]}) {
   const {sources,inherit,mode,contributors,shared,sourceModel}=effectiveSettings(graph,n)
   if(n.config.modelMode==='inherit')ensure(!!sourceModel&&sourceModel.config.modelDefault===n.config.provider+'='+n.config.model,
     'SETTING_MODEL_CHANGED')
@@ -113,11 +116,11 @@ function routeFor(n: Node, graph: Graph, input: RunInput, store: Store, inspectA
   ensure(!isPaid(settings.provider) || disabled || !shared('hooks').length, 'DIRECT_SCOPE_DENIED',403)
   const target = source(graph, n.id, 'target')
   const scope=graph.nodes.find(n=>n.kind==='Workspace')!.config
-  const code=workspaceCode(scope).map(approvedPath)
+  const code=checked.code.map(approvedPath)
   const base=[...input.files,...input.tests].map(approvedPath).sort()
   // Skipping a move, creation or deletion during candidate selection changes
   // the paths in the final tree. Disclose both possible endpoints up front.
-  const suites=workspaceTests(input).map(approvedPath)
+  const suites=checked.tests.map(approvedPath)
   const all = [...code, ...suites].sort()
   const permitted = c.role === 'test' ? suites : c.role === 'code' ? code : []
   const writePaths = (c.paths?.length ? c.paths : permitted).map(approvedPath).sort()
@@ -226,8 +229,11 @@ export async function planCanvas(
   const { graph, flowId, version, answers, rerun, reply } = body
   const { inspectAll = false } = options
   // No project inspection, CLI probe or host action precedes graph validation.
-  const report = analyze(graph)
-  ensure(!report.errors.length, report.errors[0]?.code ?? 'INVALID_GRAPH')
+  const preliminary = analyze(graph)
+  ensure(!preliminary.errors.length, preliminary.errors[0]?.code ?? 'INVALID_GRAPH')
+  const checked=await graphPlan(graph,preliminary)
+  const {report,graphHash}=checked
+  if(graph.costPlan)await costDecision(graph.costPlan,graph.nodes)
   for(const n of graph.nodes)if(n.kind==='Settings')assertSettings(engine.store,n.config)
   let localInference = requiresLocalInference()
   if (rerun) {
@@ -262,7 +268,6 @@ export async function planCanvas(
       }),
     'ANSWER_REQUIRED',
   )
-  const graphHash = hashBody(semantic(graph))
   if (flowId) {
     const saved = getFlow(engine.store, flowId, version)
     ensure(saved.graphHash === graphHash, 'FLOW_VERSION_CHANGED')
@@ -303,7 +308,7 @@ export async function planCanvas(
     allowSend: true,
   }
   validateRun(engine.home, input)
-  ensure(!workspaceCode(workspace).some(testRunner), 'TEST_ROLE_REQUIRED')
+  ensure(!checked.code.some(testRunner), 'TEST_ROLE_REQUIRED')
   const { files, preview } = await collectSelection(selectionFor(input))
   ensure(!relative(input.dir, preview.root), 'WORKSPACE_CHANGED')
   ensure(!files.some((f) => looksSecret(f.content)), 'SECRET_DETECTED', 400)
@@ -313,7 +318,7 @@ export async function planCanvas(
   const configs = graph.nodes
     .filter((n) => n.kind === 'Agent')
     .sort((a, b) => (a.id < b.id ? -1 : 1))
-    .map((n) => routeFor(n, graph, input, engine.store, inspectAll))
+    .map((n) => routeFor(n, graph, input, engine.store, inspectAll,checked))
   // Only an approved, server-resolved bot rule supplies this context. The submitted
   // graph, routing, file list and tool permissions remain immutable.
   if (options.botContext) {
@@ -462,7 +467,12 @@ export async function planCanvas(
       'MIN_SUCCESS_UNAVAILABLE',
     )
   }
-  const reuse = reusePlan(engine.store, input, repository, roles)
+  const sealed=reusePlan(engine.store,input,repository,roles)
+  const reuse=await graphReplay(input,roles,report.layers,sealed)
+  if(reuse.parent){
+    const latest=engine.store.get(reuse.parent.id)
+    ensure(latest.stateVersion===reuse.parent.stateVersion&&latest.attemptId===reuse.parent.attemptId,'STALE_RUN')
+  }
   const host = hostPlan(input,roles,engine.store,reuse.parent?.hostPlans?.at(-1))
   const snapshotHash = hashBody({
     hostPlan:host,

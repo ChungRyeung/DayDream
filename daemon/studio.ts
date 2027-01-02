@@ -1,4 +1,5 @@
 import {expireRoleLinks} from './codex-role.ts'
+import {resources as resourcePolicy} from './resource-policy.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -7,7 +8,8 @@ import {realpathSync,statSync} from 'node:fs'
 import {hashBody} from '../shared/local.ts'
 import { z } from '../shared/flow.ts'
 import { id, Problem, port } from '../shared/contracts.ts'
-import { openPty, type PtySession } from './conpty.ts'
+import { openPty, terminalPin, type PtySession } from './conpty.ts'
+import { execution, m6, nodeRuntime } from './rust-host.ts'
 import { diagnostics } from './providers.ts'
 import { requireVerifiedLocal, requiresLocalInference } from './provider-policy.ts'
 import { defaultOllamaModel } from '../web/graph.js'
@@ -15,6 +17,9 @@ import { featureArgs, restrictedEnv } from './codex.ts'
 import { environment } from './cloud.ts'
 import { binding, getOperator, type Binding, type Connection } from './workflow-tty.ts'
 import type { Engine } from './engine.ts'
+import { registerNativeViews, type NativeSession } from './native-view.ts'
+import type { launchNative } from './native-pipe.ts'
+import { NativeTerminal } from './native-terminal.ts'
 
 // Only the interactive PC view owns a console. Never expose a command, working
 // directory, environment, model tag, system shell or terminal input to a flow.
@@ -22,7 +27,8 @@ const roles = { plan: 'ollama', code: 'codex', test: 'claude', review: 'codex' }
 type Role = keyof typeof roles
 const dims = { cols: z.number().int().min(20).max(420), rows: z.number().int().min(6).max(190) }
 const base = z.strictObject({ owner: id })
-const start = base.extend({ role: z.enum(['plan', 'code', 'test', 'review']), ...dims,
+const permission = { claudePermission: z.literal(true).optional() }
+const start = base.extend({ role: z.enum(['plan', 'code', 'test', 'review']), ...dims, ...permission,
   conversation:z.discriminatedUnion('mode',[
     z.strictObject({mode:z.literal('new'),consent:z.literal(true)}),
     z.strictObject({mode:z.literal('resume'),ref:id,consent:z.literal(true)}),
@@ -31,7 +37,9 @@ const start = base.extend({ role: z.enum(['plan', 'code', 'test', 'review']), ..
 type Conversation={session:string;identity:string;expires:number;submitted?:boolean;created?:number;source?:string
   ticket?:{proof:string;scope:string;expires:number}}
 const handle = base.extend({ id })
-const attach = base.extend({ target: binding, ...dims, conversation:start.shape.conversation, ticket:id.optional() })
+const transfer = handle.extend({ destination: z.literal('native'), target: binding })
+const reattach = base.extend({ target: binding, lease: id, ...dims })
+const attach = base.extend({ target: binding, ...dims, ...permission, conversation:start.shape.conversation, ticket:id.optional() })
 const adopt = handle.extend({
   text: z
     .string()
@@ -45,12 +53,12 @@ const read = base.extend({
   cursors: z.array(z.strictObject({ id, after: z.number().int().nonnegative() })).max(4),
   partial: z.literal(true).optional(),
 })
-type Entry = {
+export type StudioEntry = {
   conversation?:z.infer<typeof start>['conversation']
   conversationRef?:string
   workflowContinuity?:string
   ticket?:string
-  parked?:{lease:string;expires:number}
+  parked?:{lease:string;expires:number;native?:true}
   leaseRevision?: number
   lastInputDigest?: string
   id: string
@@ -75,6 +83,7 @@ type Entry = {
   bytes: number
   notify: Set<() => void>
 }
+type Entry = StudioEntry
 const live = (s: Entry) => s.state === 'running' || s.state === 'starting'
 function wake(s: Entry) {
   for (const done of [...s.notify]) done()
@@ -155,7 +164,7 @@ export async function terminalSpec(role: Role, connection?: Connection) {
   const js = provider === 'claude' && p.executable.endsWith('.js')
   if (!js && basename(p.executable).toLowerCase() !== provider + '.exe')
     throw new Problem(403, 'PTY_PROFILE_MISMATCH')
-  const executable = js ? process.execPath : p.executable
+  const executable = js ? nodeRuntime() : p.executable
   let args: string[]
   const env = provider === 'claude' ? environment('claude', process.env) : restrictedEnv(process.env)
   if (provider === 'ollama') {
@@ -213,17 +222,23 @@ export async function terminalSpec(role: Role, connection?: Connection) {
         : ['--effort', connection.effort]),
     )
   }
+  const targetPin = m6 ? terminalPin(executable, args) : undefined
+  if (m6) await execution('provider', {
+    provider, auth:p.auth, available: true, localOnly: false, verified: !!p.localOnlyVerified,
+    direct: true, authorized: false, unattended: false,
+  })
   env.TERM = 'xterm-256color'
   env.COLORTERM = 'truecolor'
   const continuity=provider==='claude'&&'interactiveResume' in p&&p.interactiveResume===true&&p.fingerprint?
     hashBody([p.auth,p.version,p.executable,p.fingerprint]):undefined
-  return { args, executable, env,...(continuity?{continuity}:{}) }
+  return { args, executable, env, ...(targetPin ? { targetPin } : {}), ...(continuity?{continuity}:{}) }
 }
 export function registerStudio(
   app: FastifyInstance,
   home: string,
   backend = { open: openPty, spec: terminalSpec },
   engine?: Engine,
+  native?: typeof launchNative,
 ) {
   const pool = new Map<string, Entry>()
   const workflowHistory=new Map<string,Conversation>()
@@ -299,6 +314,33 @@ export function registerStudio(
   function checkLease(s: Entry, revision: number | undefined) {
     if (!ownsLease(s,revision)) throw new Problem(404, 'TERMINAL_GONE')
   }
+  // Observation must not call get(), mark(), or the interactive read route.
+  // No lease refresh, input, resize, gap record or new PTY arises from a viewer.
+  if (engine) registerNativeViews(app, engine, pc, (owner, run) => {
+    const sessions: NativeSession[] = []
+    for (const s of pool.values()) {
+      const t = s.target
+      if (!t || t.runId !== run.id || s.owner !== owner || !s.connection ||
+          !live(s) || s.stop.signal.aborted || Date.now() - s.last > 120_000 ||
+          !ownsLease(s, s.leaseRevision)) continue
+      const role = run.team?.roles[t.role]
+      if (!role || role.id !== t.role || role.sourceAttempt || role.attemptId !== t.attempt) continue
+      try {
+        // The bound connection checks the active call and its claimed session ID.
+        // Never forward the prompt returned by preview().
+        s.connection.preview()
+      } catch { continue }
+      sessions.push({
+        role: t.role, attempt: t.attempt, call: t.call, session: s.id,
+        lease: s.leaseRevision ?? 0, cols: s.cols, rows: s.rows, state: s.state, through: s.seq,
+        read: (after) => {
+          const { cursor, state, more, skipped, data } = frame(s, after)
+          return { after, cursor, state, more, skipped, data }
+        },
+      })
+    }
+    return sessions
+  }, native)
   function stop(s: Entry) {
     s.stop.abort()
     s.pty?.close()
@@ -313,7 +355,15 @@ export function registerStudio(
   }
   async function run(s: Entry) {
     let cwd: string | undefined
+    let releaseSession:(()=>void)|undefined
+    let uncertain = false
+    const finished = Promise.withResolvers<number>()
+    const policy=engine?.store&&resourcePolicy(engine.store)
     try {
+      const provider=s.connection?.profile.provider??roles[s.role]
+      if(policy)releaseSession=await policy.acquire({kind:'session',run:s.target?.runId??'',
+        role:s.target?.role??s.role,provider,model:s.connection?.model,local:provider==='ollama'},s.stop.signal)
+      s.stop.signal.throwIfAborted()
       const {continuity,...spec} = await backend.spec(s.role, s.connection)
       if (s.stop.signal.aborted) return
       if(s.conversation){
@@ -373,16 +423,18 @@ export function registerStudio(
       cwd ??= await mkdtemp(join(home, 'ac-console-'))
       if(s.stop.signal.aborted)return
       const { cols, rows } = s
-      const finished = Promise.withResolvers<number>()
       s.pty = await backend.open({
         ...spec,
         cwd,
         cols: s.cols,
         rows: s.rows,
         signal: s.stop.signal,
+        onRegister: pid => policy?.trackCli(s.id, pid),
+        onUncertainExit: () => { uncertain = true },
         onData: (b) => append(s, b),
         onExit: finished.resolve,
       })
+      policy?.trackCli(s.id,s.pty.pid)
       if (s.stop.signal.aborted) s.pty.close()
       else if (s.cols !== cols || s.rows !== rows) s.pty.resize(s.cols, s.rows)
       s.state = 'running'
@@ -396,15 +448,24 @@ export function registerStudio(
       }
     } catch (e) {
       s.pty?.close()
+      if (s.pty) await finished.promise
       if (!s.stop.signal.aborted) {
-        s.reason = safeError(e)
+        s.reason = e instanceof Problem&&e.message==='RESOURCE_SESSION_LIMIT'?e.message:safeError(e)
         s.state = 'failed'
       }
     } finally {
+      if (uncertain) {
+        // A lost host is not evidence that the job tree is empty.
+        s.reason = 'PTY_LOST'
+        s.state = 'failed'
+      } else {
+        policy?.trackCli(s.id)
+        releaseSession?.()
+      }
       if (s.state !== 'failed') s.state = 'exited'
       mark(s,'closed')
       s.pty = undefined
-      s.connection?.release()
+      if (!uncertain) s.connection?.release()
       wake(s)
       // Exited parked consoles cannot be reattached or explicitly closed. Do
       // not keep a dead process' output and pool slot for the lease lifetime.
@@ -413,7 +474,7 @@ export function registerStudio(
         s.blocks.length=0
         s.bytes=0
       }
-      if (cwd) await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+      if (cwd && !uncertain) await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
     }
   }
   let nextCleanup=0
@@ -495,11 +556,10 @@ export function registerStudio(
     await release(s)
     return {ref,ticket,expires}
   })
-  app.post('/api/studio/park',async req=>{
-    pc(req)
-    const s=get(handle.parse(req.body))
-    if(s.state!=='running'||s.stop.signal.aborted||s.parked)throw new Problem(409,'TERMINAL_CLOSED')
-    if(s.target){
+  function parkEntry(s: Entry, toNative = false, retiring = false) {
+    if((s.state!=='running'&&!(retiring&&s.state==='starting'))||s.stop.signal.aborted||s.parked)
+      throw new Problem(409,'TERMINAL_CLOSED')
+    if(s.target && !retiring){
       if(!engine||!s.connection)throw new Problem(403,'LIVE_CONTROL_DENIED')
       getOperator(engine,s.target.runId)
       s.connection.preview()
@@ -507,17 +567,27 @@ export function registerStudio(
     const lease=randomUUID(),expires=Date.now()+(s.target?5:30)*60_000
     s.leaseRevision=(s.leaseRevision??0)+1
     s.owner=randomUUID()
-    s.parked={lease,expires}
+    s.parked={lease,expires,...(toNative?{native:true as const}:{})}
     mark(s,'parked')
     wake(s)
     return {lease,expires}
-  })
-  app.post('/api/studio/reattach',async req=>{
+  }
+  app.post('/api/studio/park',async req=>{
     pc(req)
-    const b=base.extend({target:binding,lease:id,...dims}).parse(req.body)
+    const b=z.union([handle,transfer]).parse(req.body)
+    const s=get(b)
+    if('destination' in b){
+      if(!s.target||hashBody(b.target)!==hashBody(s.target)) throw new Problem(409,'TTY_CALL_CHANGED')
+      // The browser cannot re-use or recover a credential surrendered to native.
+      const {expires}=parkEntry(s,true)
+      return {expires}
+    }
+    return parkEntry(s)
+  })
+  function resumeEntry(b:z.infer<typeof reattach>, fromNative=false) {
     const s=[...pool.values()].find(t=>t.parked?.lease===b.lease)
     if(!engine||!s?.parked||!s.target||!s.connection||!s.pty||s.parked.expires<=Date.now()||
-        s.stop.signal.aborted||s.state!=='running'||hashBody(b.target)!==hashBody(s.target))
+        !!s.parked.native!==fromNative||s.stop.signal.aborted||s.state!=='running'||hashBody(b.target)!==hashBody(s.target))
       throw new Problem(409,'TERMINAL_GONE')
     getOperator(engine,s.target.runId)
     s.connection.preview()
@@ -532,13 +602,20 @@ export function registerStudio(
     s.owner=b.owner
     mark(s,'reattached')
     s.last=Date.now()
+    return s
+  }
+  app.post('/api/studio/reattach',async req=>{
+    pc(req)
+    const s=resumeEntry(reattach.parse(req.body))
     return {...describe(s),replayThrough:s.seq}
   })
   app.post('/api/studio/reconnect',async req=>{
     pc(req)
-    const b=start.extend({lease:id}).parse(req.body)
+    return describe(resumeDirect(start.extend({lease:id}).parse(req.body)))
+  })
+  function resumeDirect(b:z.infer<typeof start>&{lease:string},native=false){
     const s=[...pool.values()].find(t=>t.parked?.lease===b.lease&&t.role===b.role)
-    if(!s?.parked||s.target||s.parked.expires<=Date.now()||s.stop.signal.aborted||s.state!=='running')
+    if(!s?.parked||!!s.parked.native!==native||s.target||s.parked.expires<=Date.now()||s.stop.signal.aborted||s.state!=='running')
       throw new Problem(409,'TERMINAL_GONE')
     if([...pool.values()].some(t=>!t.target&&t.owner===b.owner&&t.role===b.role))throw new Problem(409,'TTY_IN_USE')
     if(!s.pty)throw new Problem(409,'TERMINAL_GONE')
@@ -548,17 +625,21 @@ export function registerStudio(
     s.parked=undefined
     s.owner=b.owner
     s.last=Date.now()
-    return describe(s)
-  })
+    return s
+  }
   app.post('/api/studio/start', async (req) => {
     pc(req)
-    const b = start.parse(req.body)
+    return describe(startDirect(start.parse(req.body)))
+  })
+  function startDirect({claudePermission, ...b}: z.infer<typeof start>){
+    if (roles[b.role] === 'claude' && !claudePermission)
+      throw new Problem(403, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
     if(b.conversation&&(!engine||b.role!=='test'||b.conversation.mode==='carry'))throw new Problem(403,'STUDIO_PC_ONLY')
     const ref=b.conversation?.mode==='resume'?b.conversation.ref:b.conversation?randomUUID():undefined
     if(ref&&[...pool.values()].some(s=>s.conversationRef===ref&&live(s)))throw new Problem(409,'PROVIDER_BUSY')
     const old = [...pool.values()].find((s) => !s.target && s.owner === b.owner && s.role === b.role)
     if(old&&b.conversation)throw new Problem(409,'PROVIDER_BUSY')
-    if (old) return describe(old)
+    if (old) return old
     if (pool.size >= 8) throw new Problem(409, 'TERMINAL_LIMIT')
     const s: Entry = {
       ...b,
@@ -575,12 +656,10 @@ export function registerStudio(
     }
     pool.set(s.id, s)
     s.done = run(s)
-    return describe(s)
-  })
-  app.post('/api/studio/attach', async (req) => {
-    pc(req)
+    return s
+  }
+  function attachEntry({claudePermission, ...b}: z.infer<typeof attach>) {
     if (!engine) throw new Problem(403, 'LIVE_CONTROL_DENIED')
-    const b = attach.parse(req.body)
     if(b.ticket&&b.conversation?.mode!=='resume')throw new Problem(409,'CLAUDE_RESUME_CHANGED')
     const ref=b.conversation&&b.conversation.mode!=='new'?b.conversation.ref:b.conversation?randomUUID():undefined
     if(ref&&[...pool.values()].some(s=>s.conversationRef===ref&&live(s)))throw new Problem(409,'PROVIDER_BUSY')
@@ -597,7 +676,9 @@ export function registerStudio(
         existing.target?.attempt !== b.target.attempt
       )
         throw new Problem(409, 'TTY_CALL_CHANGED')
-      return describe(existing)
+      if (existing.connection?.profile.provider === 'claude' && !claudePermission)
+        throw new Problem(403, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
+      return existing
     }
     if (pool.size >= 8) throw new Problem(409, 'TERMINAL_LIMIT')
     const s: Entry = {
@@ -614,7 +695,10 @@ export function registerStudio(
       bytes: 0,
       notify: new Set(),
     }
-    s.connection = getOperator(engine, b.target.runId).tty.bind(b.target, s.id, () => stop(s))
+    s.connection = getOperator(engine, b.target.runId).tty.bind(b.target, s.id, () => {
+      stop(s)
+      if (m6) return s.done
+    }, claudePermission)
     s.role =
       s.connection.profile.provider === 'ollama'
         ? 'plan'
@@ -623,7 +707,11 @@ export function registerStudio(
           : 'code'
     pool.set(s.id, s)
     s.done = run(s)
-    return describe(s)
+    return s
+  }
+  app.post('/api/studio/attach', async (req) => {
+    pc(req)
+    return describe(attachEntry(attach.parse(req.body)))
   })
   function linked(s: Entry) {
     if (!s.connection || !s.target || !s.pty || s.stop.signal.aborted || s.state !== 'running' || !engine)
@@ -636,10 +724,8 @@ export function registerStudio(
     const s = get(handle.parse(req.body))
     return { text: linked(s).preview() }
   })
-  app.post('/api/studio/place', async (req) => {
-    pc(req)
-    const s = get(handle.parse(req.body)),
-      c = linked(s)
+  async function placeEntry(s:Entry) {
+    const c = linked(s)
     const revision=s.leaseRevision
     await backend.spec(s.role, c)
     checkLease(s,revision)
@@ -658,19 +744,25 @@ export function registerStudio(
       s.placed = true
       mark(s,'prepared')
     })
+  }
+  app.post('/api/studio/place', async (req) => {
+    pc(req)
+    await placeEntry(get(handle.parse(req.body)))
     return { placed: true }
   })
-  app.post('/api/studio/adopt', { bodyLimit: 2 * 1024 * 1024 }, async (req) => {
-    pc(req)
-    const b = adopt.parse(req.body),
-      s = get(b),
-      c = linked(s)
+  async function adoptEntry(s:Entry, text:string) {
+    const c = linked(s)
     if (!s.submitted) throw new Problem(409, 'TTY_TASK_REQUIRED')
     const revision=s.leaseRevision
     await backend.spec(s.role, c)
     checkLease(s,revision)
-    linked(s).adopt(b.text)
+    linked(s).adopt(text)
     mark(s,'adopted')
+  }
+  app.post('/api/studio/adopt', { bodyLimit: 2 * 1024 * 1024 }, async (req) => {
+    pc(req)
+    const b = adopt.parse(req.body)
+    await adoptEntry(get(b),b.text)
     return { ok: true }
   })
   app.post('/api/studio/read', async (req) => {
@@ -707,10 +799,8 @@ export function registerStudio(
       return result
     })]
   })
-  app.post('/api/studio/input', async (req) => {
-    pc(req)
-    const b = send.parse(req.body),
-      s = get(b)
+  async function inputEntry(b:z.infer<typeof send>) {
+    const s = get(b)
     if (!s.pty || s.state !== 'running' || s.stop.signal.aborted) throw new Problem(409, 'TERMINAL_CLOSED')
     const revision=s.leaseRevision
     if (b.sequence === s.input) {
@@ -738,6 +828,10 @@ export function registerStudio(
       if(history)history.submitted=true
     } else write()
     return { sequence: s.input, placed:s.placed, submitted:s.submitted }
+  }
+  app.post('/api/studio/input', async (req) => {
+    pc(req)
+    return inputEntry(send.parse(req.body))
   })
   app.post('/api/studio/resize', async (req) => {
     pc(req)
@@ -754,4 +848,30 @@ export function registerStudio(
     await release(s)
     return { ok: true }
   })
+
+  // Private factory for trusted native workbench windows only. No synthetic
+  // browser headers, network endpoint, CLI arguments or terminal credentials.
+  return () => {
+    if (!engine || closing || requiresLocalInference()) throw new Problem(403,'STUDIO_PC_ONLY')
+    return new NativeTerminal(engine, {
+      closing:()=>closing,
+      entries:()=>pool.values(),
+      current:id=>pool.get(id),
+      independent:(request,lease)=>lease?
+        resumeDirect(start.extend({lease:id}).parse({...request,lease}),true):startDirect(start.parse(request)),
+      attach:(owner,target,cols,rows,claudePermission)=>attachEntry(attach.parse({owner,target,cols,rows,claudePermission})),
+      resume:(owner,target,lease,cols,rows)=>resumeEntry(reattach.parse({owner,target,lease,cols,rows}),true),
+      park:parkEntry,
+      preview:s=>linked(s).preview(),
+      place:placeEntry,
+      adopt:(s,text)=>adoptEntry(s,adopt.shape.text.parse(text)),
+      input:(s,sequence,data)=>inputEntry(send.parse({owner:s.owner,id:s.id,sequence,data})),
+      page(s,after) {
+        const {cursor,state,more,skipped,data}=frame(s,after)
+        if(skipped) mark(s,'gap')
+        return {after,cursor,state,more,skipped,data}
+      },
+      release,
+    })
+  }
 }

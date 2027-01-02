@@ -81,14 +81,28 @@ async function fixture(t: TestContext, prepare?: (o: PtyOptions) => Promise<void
   }
   const read = (...cursors: ReturnType<typeof cursor>[]) => post('read', { cursors })
   async function running(role = 'code') {
-    const { id } = await post('start', { ...start, role })
-    await t.waitFor(async () => assert.equal((await post('start', { ...start, role })).state, 'running'))
+    const request = { ...start, role, ...(role === 'test' ? { claudePermission: true } : {}) }
+    const { id } = await post('start', request)
+    await t.waitFor(async () => assert.equal((await post('start', request)).state, 'running'))
     const proc = calls.find((o) => o.args[0] === role)!
     assert.ok(proc)
     return { id, proc }
   }
   return { app, post, read, running, calls, sizes, writes, home }
 }
+
+test('a Claude console requires a fresh product permission distinct from history consent', async t => {
+  const { post, calls, running } = await fixture(t)
+  const body = { ...start, role: 'test' }
+  for (const request of [body, { ...body, conversation: { mode: 'new', consent: true } }])
+    assert.equal((await post('start', request, 403)).error, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
+  await post('start', { ...body, claudePermission: 'yes' }, 400)
+  assert.equal(calls.length, 0)
+  const { id } = await running('test')
+  await post('close', { id })
+  await post('start', body, 403)
+  assert.equal(calls.length, 1)
+})
 
 test('each console operation rejects other origins and recorded requests before processing any fields', async (t) => {
   const { post, calls } = await fixture(t)
@@ -259,14 +273,35 @@ test('exited parked sessions free the eight-console limit without waiting for th
 test('output retention reports gaps and paginates queued chunks without duplication', async (t) => {
   const { running, read } = await fixture(t)
   const { id, proc } = await running()
-  proc.onData(Buffer.alloc(1024 * 1024 + 1, 65))
-  const [tail] = await read(cursor(id))
+  // Each 32 KiB block gets its own sequence. Evict the first block, then
+  // drain the remaining pages before exercising the 256-block limit.
+  const block = 32 * 1024
+  const output = Buffer.alloc(1024 * 1024 + 1)
+  for (let i = 0; i < output.length; i += block) output.fill(i / block, i, Math.min(i + block, output.length))
+  proc.onData(output)
+  let [tail] = await read(cursor(id))
   assert.equal(tail.skipped, true)
-  assert.ok(decode(tail).length <= 1024 * 1024)
+  assert.equal(decode(tail).length, 128 * 1024)
+  const pages = [decode(tail)]
+  while (tail.more) {
+    const [next] = await read(cursor(id, tail.cursor))
+    assert.equal(next.skipped, false)
+    assert.ok(next.cursor > tail.cursor && next.cursor <= 33)
+    const bytes = decode(next)
+    assert.ok(bytes.length > 0 && bytes.length <= 128 * 1024)
+    pages.push(bytes)
+    tail = next
+  }
+  assert.equal(tail.cursor, 33)
+  assert.deepEqual(Buffer.concat(pages), output.subarray(block))
   for (let n = 0; n < 260; n++) proc.onData(Buffer.from([n % 256]))
   const [first] = await read(cursor(id, tail.cursor))
   const [last] = await read(cursor(id, first.cursor))
   assert.equal(first.skipped, false)
+  assert.equal(first.more, true)
+  assert.equal(first.cursor, tail.cursor + 256)
+  assert.equal(last.skipped, false)
+  assert.equal(last.more, false)
   assert.equal(last.cursor, tail.cursor + 260)
   assert.deepEqual(
     Buffer.concat([decode(first), decode(last)]),
@@ -303,7 +338,7 @@ test('startup failures are redacted and cancellation during startup drains the s
   assert.equal(frame.reason, 'PTY_START_FAILED')
   assert.doesNotMatch(JSON.stringify(frame), /private path/)
   await post('close', { id: failed.id })
-  const { id } = await post('start', { ...start, role: 'test' })
+  const { id } = await post('start', { ...start, role: 'test', claudePermission:true })
   await t.waitFor(() => assert.equal(calls.length, 2))
   await post('close', { id })
   assert.equal(calls[1].signal?.aborted, true)

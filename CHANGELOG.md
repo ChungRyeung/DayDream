@@ -1,5 +1,123 @@
 # DayDream 변경 기록
 
+## 1.19.0 · 웹과 네이티브에서 같은 워크플로우 사용 / Shared workflows across editions
+
+[v1.19.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0) · [한국어](README.md) · [English](README.en.md) · [26개 이관 항목 / Feature map](migration/native/WEB-PARITY-1.19.md)
+
+### 한국어
+
+Windows 네이티브, Linux 프리뷰, Windows 웹판을 **v1.19.0**으로 맞췄습니다. 웹에서 만들던 팀과 그래프를 네이티브에서 이어갈 수 있도록 15종의 기본 워크플로우를 대조했습니다. 새 PC에서는 프로젝트 경로와 권한을 다시 지정하세요.
+
+- **작업 준비** · 웹 그래프의 설정 상속, 역할별 자료와 실행 방식을 검토합니다. 스웜에서 하위 팀을 옮기거나 여러 노드를 골라 모델과 작업 범위를 비교할 수 있습니다.
+- **라이브 협업** · 노드와 참여 CLI를 양방향으로 선택합니다. 집중 화면에서 전달 기록과 대기 질문, 검토할 변경을 함께 보고 응답이나 파일 후보를 채택합니다. 프로젝트 보드의 결정은 후속 작업으로 연결됩니다.
+- **검토와 복구** · 목표 테스트 결과, 후보 의존성과 줄별 의견을 확인합니다. 기존 리뷰를 남기고 일부 단계만 다시 실행하거나, 승인 후 적용한 변경을 Undo로 복원할 수 있습니다. 중단된 파일 작업은 단계별로 복구합니다.
+- **다음 작업** · 스킬 버전, 훅, 역할별 기억과 컨텍스트를 관리합니다. 사용량 화면에서 모델과 회차를 추적하고, 개인 봇의 업무함과 일정 및 휴대폰에 공유할 실행을 선택합니다.
+- **터미널과 도구** · 레이아웃을 이름별로 저장하고 독립 세션과 참여 세션을 구분합니다. 네이티브 TUI에서 방향키로 실행과 질문을 선택하고 접수 기록으로 중복 전송을 방지합니다. 격리 검사와 외부 자문은 필요한 환경과 권한이 있을 때 사용합니다.
+- **웹판** · 라이브 화면에서 F7, F9, F10, F11로 참여자 확대, 팀 구조, 상세 패널과 CLI 분리를 제어합니다. 명령 검색에 CLI와 요청 복구 경로를 추가했습니다. Claude Code 대화형 세션을 시작할 때마다 사용 권한을 확인합니다.
+
+**실행 환경** · Windows 네이티브와 Linux는 Rust 앱입니다. 웹 ZIP은 Windows용 소스 패키지이며 Node.js 26.13 이상 26.x x64와 pnpm 11.25.0이 필요합니다. 웹의 분리 창은 브라우저 내부에 표시됩니다. 계정별 사용 조건과 OS에 따라 사용할 수 있는 연결이 다릅니다. 이전 서비스를 종료하고 새 폴더에 압축을 푸세요. 기존 승인, 인증 정보, 터미널 세션은 다른 환경으로 복사하지 않습니다.
+
+### English
+
+Windows Native, Linux Preview and Web for Windows now ship together as **v1.19.0**. We compared 15 built-in workflows from the Web editor with the versions embedded in both native desktops. Rebind project paths and review permissions on each machine.
+
+- **Plan work** · Inspect inherited settings, materials and execution modes by role. Reorganize a swarm, move subteams and compare model choices and file scopes across selected nodes.
+- **Follow a run** · Select a node to find its participating terminal or select the terminal to find its node. Focus view groups handoffs, questions and changes for review. Adopt a response or candidate file and turn project decisions into follow-up tasks.
+- **Review and recover** · Check target test results, candidate dependencies and inline comments. Rerun selected steps while keeping an existing review, undo an approved change or recover an interrupted batch of file operations.
+- **Continue a project** · Manage skill versions, hooks, memory and context by role. Trace usage to a model and attempt. Manage bot inboxes and schedules and choose which runs to share with a phone.
+- **Terminals and tools** · Save named layouts and distinguish independent sessions from participants. Navigate the native TUI with arrow keys and inspect receipts before retrying a request. Isolated checks and external advice require a configured environment and permission.
+- **Web** · F7, F9, F10 and F11 control participant zoom, the swarm, the inspector and the floating CLI in the live workspace. The command palette now includes terminal and request recovery actions. Opening an interactive Claude Code session requires a fresh permission check.
+
+**Requirements** · Windows Native and Linux use Rust. The Web ZIP is a Windows source package requiring Node.js x64 26.13 or later in the 26.x series and pnpm 11.25.0. Web floats terminals inside the browser. Available connections depend on the operating system and account permissions. Stop the previous service and extract to a new folder. Approvals, credentials and active terminals do not move between environments.
+
+## 1.12.0 · 네이티브 작업 화면 개편 / Native workspace refresh
+
+[v1.12.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.12.0) · [한국어 화면 안내](README.md) · [English walkthrough](README.en.md)
+
+### 한국어
+
+- **새 실행에서 캔버스까지** · 최근 실행을 검색하고 작업 폴더, 파일, 목표와 테스트를 지정합니다. 역할별로 모델을 고른 뒤 같은 초안을 캔버스에서 열어 노드와 연결을 조정하고 실행 전에 권한을 검토할 수 있습니다.
+- **캔버스와 참여 CLI** · 노드, 연결선, 미니맵과 팀 구성을 더 쉽게 구분하도록 정리했습니다. 라이브 스튜디오에서 캔버스와 해당 실행의 CLI를 함께 보고 관심 있는 역할로 이동할 수 있습니다.
+- **입력과 관리** · 검색, 선택 목록, 확인 창과 좁은 창의 배치를 다듬었습니다. Ctrl+K로 화면을 찾고 스킬, 프로젝트, 개인 봇과 자동화를 관리할 수 있습니다. 환경 설정에 언어, 테마와 분할 배치를 모았습니다.
+- **사용량** · 한도와 추이, 타임라인, 역할별 토큰, 35일 히트맵, 비용과 시스템 자원 보기를 정리했습니다. 제공사에서 보내지 않은 사용량은 미상으로 표시합니다.
+
+### English
+
+- **From a new run to the canvas** · Search recent runs, choose a folder and files, describe the task and tests, then assign models by role. Open the same draft on the canvas to edit connections and review permissions before starting.
+- **Canvas and participating CLIs** · Updated nodes, links, the minimap and team view make it easier to follow the workflow. Use Live Studio to view the graph alongside the CLIs for that run and focus on a role.
+- **Controls and management** · Improved search, selection, confirmation dialogs and compact layouts. Use Ctrl+K to find screens, manage skills, projects, bots and automations, and choose language, theme and pane layout in preferences.
+- **Usage** · Updated the views for limits, trends, timelines, tokens by role, the 35-day heatmap, costs and system resources. Missing provider data stays unknown.
+
+Windows x64와 Linux x86-64 프리뷰를 제공합니다. Linux는 Windows에서 교차 빌드와 UI 렌더링을 확인했습니다. 실제 Linux 환경 실행은 확인하지 않았습니다.
+
+Available for Windows x64 and as a Linux x86-64 preview. The Linux build was cross-compiled and its UI rendered on Windows. Live Linux testing is pending.
+
+## 1.11.0 · Linux x86-64 프리뷰 / Linux x86-64 Preview
+
+[Linux tar.gz](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-linux-preview-x86_64.tar.gz.sha256) · [한국어](README.md#linux-설치-및-사용) · [English](README.en.md#linux-installation-and-usage)
+
+- v1.11.0의 Rust 엔진에 Linux용 egui 화면, PTY, 프로세스 그룹, SQLite, 파일 적용과 복구 경로를 연결했습니다. [실행 안내와 격리 시험](migration/linux/README.md)을 포함합니다. Linux 실기 확인은 남아 있습니다.
+- Added an x86-64 GNU/Linux preview with an egui desktop, Linux PTYs, process groups, SQLite and file recovery using the shared v1.11.0 engine. See the [build guide and isolated smoke test](migration/linux/README.md). Live Linux testing is pending.
+
+## 1.11.0 · Windows x64 네이티브 / Windows x64 Native
+
+공개판 v1.0.0 이후 데스크톱 화면과 실행 엔진을 Rust로 전환했습니다. [네이티브 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip)은 Node.js 없이 실행되며 이번 빌드는 코드 서명이 없습니다. 기존 브라우저 사용자는 [웹 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)와 [웹 v1.0.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0)을 계속 사용할 수 있습니다. 설치 폴더를 분리하고, 같은 프로필의 서비스를 전환하기 전에 종료하세요.
+
+Since public v1.0.0, the Windows desktop and execution engine have moved to Rust. The [native ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip) runs without Node.js. This build is unsigned. Browser users can keep the [web branch](https://github.com/ChungRyeung/DayDream/tree/web) and [Web v1.0.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0). Use separate folders and stop the service before switching a shared profile.
+
+[18개 항목과 시험 범위](migration/native/PARITY-1.11.md) · [배포 안내](migration/native/RELEASE.md) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.11.0/DayDream-1.11.0-native-windows-x64.zip.sha256)
+
+- 변경된 그래프의 연결 정보를 재사용하고 화면 밖 배선을 건너뜁니다. 서명 옵션, 체크섬을 확인하는 버전 전환·복귀 도구와 한영 사용 안내를 추가했습니다.
+- The renderer reuses connection indexes and skips off-screen wires. Packaging adds optional signing, checksum-verified version switching and rollback. Both guides now show the native UI.
+
+### 1.10.0 · 기기와 자동화 / Devices and automations
+
+- 기기별로 실행과 봇을 선택하고 권한을 철회할 수 있습니다. 이전한 규칙의 조건을 검토하고 다시 승인합니다.
+- Share selected runs and bots with each device, revoke one device independently, and review imported schedules before enabling them.
+
+### 1.9.0 · 확장과 연동 / Extensions and integrations
+
+- 공개 릴리스 수동 조회, 확장별 활성화와 매니페스트 확인, 인증된 PC에서의 HTTP 이벤트 이어받기와 실행 제어를 추가했습니다.
+- Check public releases on demand, review and toggle extensions, resume event streams and control runs through authenticated local routes.
+
+### 1.8.0 · 복구와 사용량 / Recovery and usage
+
+- 중단 지점을 검토하고 재시도를 준비합니다. 폴더 생성과 초안 경로 갱신, 역할별 단가와 정산, 통계 자동 갱신과 간트 이력 탐색을 지원합니다.
+- Inspect interrupted steps before retrying, create folders, relink draft paths, reconcile costs by run, and navigate paged usage history with automatic refresh.
+
+### 1.7.0 · 캔버스와 참여 CLI / Canvas and participating terminals
+
+- HTML판에 맞춰 카드와 배선, 속성 패널을 조정했습니다. 캔버스와 실제 실행 간 역할 선택, 터미널 배치, 스웜 필터와 접기, 언어·테마 저장을 지원합니다.
+- Cards, wires and the inspector follow the HTML layout. Return to the same participating terminal from its node, arrange terminals, filter or collapse teams, and save language and theme preferences.
+
+## 1.6.0 · 로컬 Windows 빌드
+
+- 라이브 실행 그래프 확대·이동, 배선의 입출력 표시, 접은 도구 모음과 역할 목록 페이지 이동을 지원합니다.
+- 사용량, 계정 한도, PC 자원과 역할별 비용 계획을 네이티브 화면에서 확인합니다.
+- 원본 파일 작업과 이동 경로의 승인·Undo를 보완했습니다. PC 전용 HTTP 제어와 플러그인 문서·훅 등록을 추가했습니다.
+- Added zoom and port labels in live workflows, dashboard tabs, Windows metrics, run budgets, paired move review and Undo, and limited PC controls. [Scope and compatibility](migration/native/PARITY-1.6.md)
+
+## 1.5.0 · 로컬 Windows 빌드
+
+- 기존 HTML 편집기의 도구 모음, 테마와 설정 패널에 맞춰 화면을 조정하고, 양방향 포트 연결과 연결선 편집, 다중 선택 복제, 패널 접기를 추가했습니다.
+- 실제 참여 CLI와 실행 전 역할을 같은 화면에 표시합니다. 기존 분기·내장 흐름 가져오기와 로컬 PC의 일부 읽기 전용 조회 경로를 지원합니다.
+- 설치된 스킬 문서 탐색과 승인, 프로젝트별 직접 API 누적 예산, 파일 일괄 이동, 다중 회귀 검사를 추가했습니다.
+- Updated the Windows editor and live terminal grid. Added two-way wiring, multi-select copy, legacy branch imports, skill discovery, optional project API budgets, batch moves and multi-case regression checks. [Scope and limitations](migration/native/PARITY-1.5.md)
+
+## 1.4.0 · 로컬 Windows 빌드
+
+- 웹판의 노드 색상과 포트, 곡선 배선, 미니맵, 상단 도구 모음과 노드 카드 배치를 네이티브 화면에 반영했습니다.
+- 고급 조건, 반복, 병렬 팀, 검사 재시도, 후보 비교와 하위 흐름을 캔버스에서 구성하고 실행할 수 있습니다.
+- 팀 배정과 인계, 같은 실행의 Claude 대화 재개, 프로젝트 바로가기, 설정 버전, 모델 비교, 파일별 검토와 부분 Undo를 추가했습니다.
+- The native desktop now offers a visual workflow editor, reusable subflows and settings, a connected live team view, per-file review and partial Undo. See the [migration notes](migration/native/PARITY-1.4.md) for scope and limits.
+
+## 1.1.0 · Rust 기본 작업실과 Windows 배포본
+
+- 기본 네이티브 캔버스에서 전체 작업실로 프로젝트와 초안을 연결합니다.
+- 기존 사용자 DB와 소유권을 검증하고 백업 후 원래 위치에서 전환합니다.
+- 전체 작업실은 Windows ZIP에 포함된 호환 런타임을 사용합니다.
+- [Changes and migration / 한영 안내](migration/m9/changes.md)
+
 ## 1.0.0 · 캔버스와 참여 CLI, 변경 검토와 복구
 
 [한영 변경 안내와 알려진 제약](docs/release-candidate.md) · [출시 준비표](docs/v1-readiness.md)

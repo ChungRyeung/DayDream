@@ -154,7 +154,8 @@ export async function automationPanel(app, s, open) {
     rules = res.automations
     screen(
       '자동화 트리거',
-      `<div class="row wrap"><b>활성 ${rules.filter((r) => r.enabled).length}개</b>
+      `${res.schedulerActive===false?'<p class="ask">예약·파일 감시·외부 이벤트가 정지되어 있습니다. 데몬 종료 후 DayDream.exe --enable-automation workbench로 시작하세요.</p>':''}
+      <div class="row wrap"><b>${res.schedulerActive===false?'재개 대기':'활성'} ${rules.filter((r) => r.enabled).length}개</b>
   <div class="inline">${btn('list', '새로고침')}${record ? btn('add', '현재 버전에 추가', '', 'primary') : ''}</div></div>
   <div class="row wrap">${btn('pause-all', '캔버스 규칙 모두 중지', '', 'danger')}
   <span>조건 확인 중 ${rules.filter(r=>r.logs[0]?.status==='pending').length}개</span></div>

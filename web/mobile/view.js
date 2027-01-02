@@ -66,7 +66,7 @@ export function welcome(message = '', invite = false, claim = null) {
         ? `<div class="code">${e(claim.code)}</div>
         <p>${locale()==='en' ? 'Allow pairing on the PC only if the code matches and the name is ' + e(claim.name) : 'PC에 같은 숫자와 ‘' + e(claim.name) + '’이 표시되면 PC에서 연결을 허용하세요.'}</p>
         <p class="meta">${locale()==='en' ? 'Expires ' + clock(claim.expiresAt) : clock(claim.expiresAt)+'까지 기다립니다.'}</p>`
-        : `<p>${invite ? t('PC에서 확인할 기기 이름을 입력하세요.') : t('PC의 원격 제어 화면이나 daydream.cmd pair에서 연결용 QR을 만든 뒤 휴대폰 카메라로 스캔하세요.')}</p>
+        : `<p>${invite ? t('PC에서 확인할 기기 이름을 입력하세요.') : t('PC의 원격 제어 화면에서 연결용 QR을 만든 뒤 휴대폰 카메라로 스캔하세요.')}</p>
       <form id="pair" method="post" autocomplete="off">
         ${invite ? '' : `<label>${t('QR 주소를 복사한 경우')}<input type="password" name="link" placeholder="${t('연결용 주소 붙여넣기')}" required autocomplete="off" /></label>`}
         <label>${t('기기 이름')}<input name="name" maxlength="60" required value="${t('내 휴대폰')}" /></label>

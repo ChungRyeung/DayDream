@@ -5,6 +5,8 @@ import { id, looksSecret, Problem } from '../shared/contracts.ts'
 import { z } from '../shared/flow.ts'
 import { sha } from '../shared/local.ts'
 import type { Store } from './store.ts'
+import {m8} from './rust-host.ts'
+import {mobileRule} from './rust-remote.ts'
 
 const deviceKind = 'remote-device'
 export const pendingMobileKind = 'remote-device-unconfirmed'
@@ -59,7 +61,10 @@ function matches(token: unknown, hash?: string) {
   return !!hash && typeof token === 'string' && validSecret.test(token) && equal(sha(token), hash)
 }
 
-function deviceStatus(d: Device) {
+function deviceStatus(d: Device,generation=d.generation) {
+  if(m8)return mobileRule<'active'|'revoked'|'expired'>('device',{
+    revoked:!!d.revokedAt,live:Date.parse(d.expiresAt)>Date.now(),generation:d.generation===generation
+  })
   if (d.revokedAt) return 'revoked'
   return Date.parse(d.expiresAt) > Date.now() ? 'active' : 'expired'
 }
@@ -68,6 +73,7 @@ function deviceStatus(d: Device) {
 // the actual deadline, including when the PC reconciles after a restart.
 export function registered(store: Store, id: string) {
   const d = store.find<Device>(deviceKind, id)
+  if(m8)return d&&deviceStatus(d,store.find<number>('remote-auth','generation')??0)==='active'?d:undefined
   if (
     d &&
     deviceStatus(d) === 'active' &&
@@ -106,6 +112,23 @@ export class RemoteAuth {
 
   private generation() {
     return this.store.find<number>('remote-auth', 'generation') ?? 0
+  }
+
+  // All pairing transitions are synchronous. Delivering credentials still
+  // waits for the device row to commit, so an interrupted save cannot claim
+  // the one-time receiver's code without actually issuing the session.
+  private transition(p:Pair,action:'read'|'approve'|'deny'|'claim'|'complete',matched=true){
+    const result=mobileRule<{state:Pair['status'];failed:number;error:string}>('pair',{
+      phase:p.status,failed:p.failed,expired:!(Date.parse(p.expiresAt)>Date.now()),action,matched,
+    })
+    if(action!=='complete')p.status=result.state
+    p.failed=result.failed
+    if(['denied','expired'].includes(result.state)){
+      delete p.tokenHash
+      delete p.code
+    }
+    if(result.error)throw new Problem(result.error==='PAIR_LIMIT'?429:403,result.error)
+    return result.state
   }
 
   private device(id: string) {
@@ -211,7 +234,8 @@ export class RemoteAuth {
       this.invalidatePair()
       return
     }
-    if (Date.now() >= Date.parse(p.expiresAt) && !['denied', 'complete'].includes(p.status)) {
+    if(m8)this.transition(p,'read')
+    else if (Date.now() >= Date.parse(p.expiresAt) && !['denied', 'complete'].includes(p.status)) {
       p.status = 'expired'
       delete p.tokenHash
       delete p.code
@@ -255,7 +279,7 @@ export class RemoteAuth {
           expiresAt: d.expiresAt,
           lastSeen: d.lastSeen,
           revokedAt: d.revokedAt,
-          status: deviceStatus(d),
+          status: deviceStatus(d,m8?this.generation():d.generation),
         }
       }),
       pairing: p && { id: p.id, name: p.name, code: p.code, expiresAt: p.expiresAt, status: p.status },
@@ -273,17 +297,23 @@ export class RemoteAuth {
       const p = this.pending(param(req))
       if (p.status !== 'awaiting_pc' || !p.code) throw new Problem(409, 'PAIR_NOT_CLAIMED')
       const { code } = approval.parse(req.body)
-      if (!equal(p.code, code)) this.failed(p)
-      p.status = 'approved'
+      if(m8)this.transition(p,'approve',equal(p.code,code))
+      else{
+        if (!equal(p.code, code)) this.failed(p)
+        p.status = 'approved'
+      }
       delete p.code
       return { ok: true }
     })
     pc.post('/api/pairing/:id/deny', async (req) => {
       empty.parse(req.body)
       const p = this.pending(param(req))
-      p.status = 'denied'
-      delete p.tokenHash
-      delete p.code
+      if(m8)this.transition(p,'deny')
+      else{
+        p.status = 'denied'
+        delete p.tokenHash
+        delete p.code
+      }
       return { ok: true }
     })
     pc.post('/api/devices/:id/revoke', async (req) => {
@@ -301,13 +331,14 @@ export class RemoteAuth {
       const p = this.current()
       if (!p || p.status !== 'pending') throw new Problem(410, 'PAIR_EXPIRED')
       const { token, name } = claim.parse(req.body)
-      if (!matches(token, p.tokenHash)) this.failed(p)
+      if(m8)this.transition(p,'claim',matches(token,p.tokenHash))
+      else if (!matches(token, p.tokenHash)) this.failed(p)
       const claimToken = secret()
       delete p.tokenHash
       p.claimHash = sha(claimToken)
       p.code = String(randomInt(1_000_000)).padStart(6, '0')
       p.name = name
-      p.status = 'awaiting_pc'
+      if(!m8)p.status = 'awaiting_pc'
       p.failed = 0
       return { id: p.id, status: p.status, name, code: p.code, expiresAt: p.expiresAt, claimToken }
     })
@@ -318,6 +349,7 @@ export class RemoteAuth {
     remote.post('/api/pairing/:id/complete', async (req, reply) => {
       empty.parse(req.body)
       const p = this.receive(req)
+      const status=m8?this.transition(p,'complete'):'complete'
       if (p.status === 'expired') throw new Problem(410, 'PAIR_EXPIRED')
       if (p.status !== 'approved' || !p.name) throw new Problem(409, 'PAIR_NOT_APPROVED')
       const old = this.identify(req)?.d
@@ -337,7 +369,7 @@ export class RemoteAuth {
         if (old) this.retire(old, iso(now))
         this.store.save(deviceKind, d.id, d)
       })
-      p.status = 'complete'
+      p.status = status
       delete p.claimHash
       if (old) this.onRevoke(old.id)
       reply.header('set-cookie', cookieValue(d.id + '.' + token, lifetime))

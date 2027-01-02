@@ -1,3 +1,4 @@
+import {nodeRuntime} from './rust-host.ts'
 import { attemptRoot } from './attempt-space.ts'
 import { resourceProof, roleProof } from './run-evidence.ts'
 import { hostPlan, planInstruction } from './host-plan.ts'
@@ -907,7 +908,7 @@ export class Sessions {
       preview.root,
       route.identity,
       route.localOnly,
-      process.execPath,
+      nodeRuntime(),
       process.version,
       resources.hooks.map((h) => h.fingerprint),
     ])

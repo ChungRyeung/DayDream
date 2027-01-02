@@ -14,12 +14,18 @@ import { RemoteScope, denied } from './remote-scope.ts'
 import { snapshot, detail } from './remote-view.ts'
 import { startNotifications } from './remote-notify.ts'
 import { RemotePush } from './remote-push.ts'
-import { notificationChanges, notificationView } from '../web/mobile/state.js'
+import { notificationView } from '../web/mobile/state.js'
+import { noticeCategories } from './rust-domain.ts'
 import { RemoteCommands } from './remote-commands.ts'
 import type { BotService } from './bots.ts'
+import { m6,m8 } from './rust-host.ts'
+import { mobile,mobileNow } from './rust-remote.ts'
+import { execution } from './rust-host.ts'
+import { mobileAssets as assets, mobileVersion } from './rust-mobile-shell.ts'
 
 const toggleRoute = '/api/bot-automations/:id/toggle'
 const headers = {
+  'x-daydream-mobile':mobileVersion,
   'cache-control': 'no-store',
   'content-security-policy':
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
@@ -36,19 +42,6 @@ const mime: Record<string, string> = {
   '.png': 'image/png',
   '.webmanifest': 'application/manifest+json',
 }
-const assets = [
-  'index.html',
-  'boot.js',
-  'app.js',
-  'view.js',
-  'language.js',
-  'state.js',
-  'style.css',
-  'sw.js',
-  'manifest.webmanifest',
-  'icon-192.png',
-  'icon-512.png',
-]
 function web(app: FastifyInstance) {
   const root = fileURLToPath(new URL('../web/mobile/', import.meta.url))
   for (const name of assets) {
@@ -129,6 +122,25 @@ export class Remote {
       reply.headers(headers)
       const h = req.headers,
         origin = this.origin
+      if(m8){
+        const route=req.routeOptions.url
+        if(!origin||engine.stopped||!route)denied()
+        const level=await mobile<'asset'|'device'|'bootstrap'>('route',{
+          route,method:req.method,action:(req.params as {action?:string})?.action??'',
+          active:!engine.stopped,host:h.host===new URL(origin).host,
+          static:route==='/'||assets.some(name=>route==='/'+name),
+          query:!req.url.includes('?')||/^\/api\/events\?after=[a-f0-9]{64}$/.test(req.url),
+          pcToken:h['x-canvas']!==undefined,
+          https:h['x-forwarded-proto']===undefined||h['x-forwarded-proto']==='https',
+          origin:h.origin===undefined||h.origin===origin,source:h.origin===origin,
+          sameSite:h['sec-fetch-site']===undefined||h['sec-fetch-site']==='same-origin',
+          json:/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(h['content-type']??'')
+        })
+        if(this.origin!==origin||engine.stopped)denied()
+        if(level==='device')devices.set(req,auth.requireDevice(req))
+        else if(level!=='asset'&&level!=='bootstrap')denied()
+        return
+      }
       if (
         !origin ||
         engine.stopped ||
@@ -153,7 +165,17 @@ export class Remote {
       if (!route.startsWith('/api/pairing/') && route !== '/api/session')
         devices.set(req, auth.requireDevice(req))
     })
-    app.addHook('preValidation', async (req) => {
+    app.addHook('preValidation', async (req,reply) => {
+      if(m8&&req.routeOptions.url?.startsWith('/api/')){
+        const client=req.headers['x-daydream-mobile']
+        // Fetch metadata is optional, including on older embedded browsers.
+        const browserMutation=req.method!=='GET'
+        if(client!==undefined||browserMutation){
+          const verdict=await execution('access.mobile',{current:mobileVersion,browserMutation,
+            client:client===undefined?'':typeof client==='string'&&client.length<=64?client:'invalid'},0)
+          if(verdict!=='ok')return reply.code(412).send({error:'MOBILE_UPDATE_REQUIRED',version:mobileVersion})
+        }
+      }
       if (req.method !== 'GET' && (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)))
         denied()
       if (devices.has(req)) auth.assertActive(device(req))
@@ -218,7 +240,9 @@ export class Remote {
       return this.status()
     })
     pc.post('/api/remote/run', async (req) => {
-      const b = share.parse(req.body)
+      const b = share.extend({shareEpoch:id.optional()}).parse(req.body)
+      if(b.shareEpoch!==undefined&&(!m8||b.shareEpoch!==scope.access().epoch))
+        throw new Problem(409,'STALE_DECISION')
       scope.shareRun(b.id, b.shared)
       this.dropBuffered()
       return this.status()
@@ -229,13 +253,18 @@ export class Remote {
     app.post('/api/events/bookmark', async req => {
       const {cursor}=z.strictObject({cursor:z.string().regex(/^[a-f0-9]{64}$/)}).parse(req.body)
       const d=device(req), mark=this.bookmarks.get(cursor)
-      if(!mark || mark.device!==d || mark.epoch!==scope.access().epoch ||
-         mark.expires<Date.now() || mark.runs.size>1000) return {saved:false}
+      if(!mark||mark.runs.size>1000)return {saved:false}
       const last=scope.store.find<ResumeMark>(markKind,d)
       // A delayed acknowledgement from a previous connection cannot rewind a
       // run already seen on a newer stream.
-      if(last?.epoch===mark.epoch && last.runs.some(([id,v])=>(mark.runs.get(id)??-1)<v))
-        return {saved:false}
+      if(m8){
+        const rows=(runs:[string,number][])=>runs.map(([id,version])=>({id,version}))
+        if(!mobileNow<boolean>('bookmark',{sameDevice:mark.device===d,
+            sameEpoch:mark.epoch===scope.access().epoch,live:mark.expires>=Date.now(),
+            current:rows([...mark.runs]),prior:last?.epoch===mark.epoch?rows(last.runs):[]}))
+          return {saved:false}
+      }else if(mark.device!==d||mark.epoch!==scope.access().epoch||mark.expires<Date.now()||
+          (last?.epoch===mark.epoch && last.runs.some(([id,v])=>(mark.runs.get(id)??-1)<v)))return {saved:false}
       scope.store.save(markKind,d,{cursor,epoch:mark.epoch,expires:Date.now()+7*86400000,
         runs:[...mark.runs]} satisfies ResumeMark)
       return {saved:true}
@@ -300,7 +329,9 @@ export class Remote {
     // acknowledge, start or control any work, even from a service worker.
     app.get('/api/background', async req=>{
       const state=snapshot(scope,device(req),bots.mobileList())
-      const categories=notificationChanges({runs:[],bots:[]},notificationView(state))
+      const epoch=scope.access().epoch
+      const categories=await noticeCategories({runs:[],bots:[]},notificationView(state))
+      if(epoch!==scope.access().epoch)denied()
       const sent=this.push.status(device(req)).topics
       return {categories:categories.filter(k=>k!=='complete'&&!sent.includes(k))}
     })
@@ -386,7 +417,8 @@ export class Remote {
     })
   }
   status() {
-    return { enabled: !!this.origin, origin: this.origin ?? '', port: this.port, ...this.scope.pcList() }
+    return { enabled: !!this.origin, origin: this.origin ?? '', port: this.port, ...this.scope.pcList(),
+      ...(m8?{mobileVersion,shareEpoch:this.scope.access().epoch}:{}) }
   }
   // An idle stream gets a replacement snapshot on its very next tick.
   // Drop lagging streams instead of flushing data under the old scope.
@@ -394,6 +426,7 @@ export class Remote {
     for (const s of this.streams.keys()) if (s.writableLength) s.destroy()
   }
   private disconnect(id?: string) {
+    this.commands.dropPreviews(id)
     this.push.forget(id)
     if (id) this.scope.store.save(markKind,id,null)
     for (const [cursor, mark] of this.bookmarks) if (!id || mark.device === id) this.bookmarks.delete(cursor)
@@ -404,6 +437,7 @@ export class Remote {
       }
   }
   async enable(value: string, port = 8766) {
+    if(m6&&!m8)throw new Problem(403,'REMOTE_DISABLED')
     const origin = normalized(value)
     if (this.changing || this.listener || this.scope.engine.stopped)
       throw new Problem(409, 'REMOTE_ALREADY_ENABLED')
@@ -411,6 +445,8 @@ export class Remote {
       throw new Problem(400, 'REMOTE_PORT_INVALID')
     this.changing = true
     try {
+      if(m8)await mobile('listen',{port,https:new URL(origin).protocol==='https:',
+        canonical:origin===value||origin+'/'===value})
       await this.app.ready()
       const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, this.app.routing)
       await new Promise<void>((resolve, reject) => {

@@ -1,0 +1,76 @@
+{
+  "commit": "746d49d157fb0a409df37ff38ba0c9ed191e698c",
+  "mode": "snapshots",
+  "node": "v26.13.0",
+  "arch": "x64",
+  "logicalCpus": 16,
+  "started": "2026-12-27T03:16:09.062Z",
+  "samples": [
+    {
+      "sample": 1,
+      "workload": "isolated-pc-snapshots",
+      "initialRuns": 1000,
+      "finalRuns": 1005,
+      "cycles": 500,
+      "intervalMs": 0,
+      "idle": 360,
+      "changed": 130,
+      "fallbacks": 10,
+      "fullComparisons": 25,
+      "initialBytes": 797090,
+      "meanIdleBytes": 119,
+      "totalPollBytes": 8157268,
+      "p95Ms": 0.81,
+      "elapsedMs": 709,
+      "rssMiB": [
+        151,
+        334,
+        334
+      ]
+    },
+    {
+      "sample": 2,
+      "workload": "isolated-pc-snapshots",
+      "initialRuns": 1000,
+      "finalRuns": 1005,
+      "cycles": 500,
+      "intervalMs": 0,
+      "idle": 360,
+      "changed": 130,
+      "fallbacks": 10,
+      "fullComparisons": 25,
+      "initialBytes": 797090,
+      "meanIdleBytes": 119,
+      "totalPollBytes": 8157268,
+      "p95Ms": 1.42,
+      "elapsedMs": 1032,
+      "rssMiB": [
+        150,
+        299,
+        298
+      ]
+    },
+    {
+      "sample": 3,
+      "workload": "isolated-pc-snapshots",
+      "initialRuns": 1000,
+      "finalRuns": 1005,
+      "cycles": 500,
+      "intervalMs": 0,
+      "idle": 360,
+      "changed": 130,
+      "fallbacks": 10,
+      "fullComparisons": 25,
+      "initialBytes": 797090,
+      "meanIdleBytes": 119,
+      "totalPollBytes": 8157268,
+      "p95Ms": 1.03,
+      "elapsedMs": 810,
+      "rssMiB": [
+        151,
+        298,
+        297
+      ]
+    }
+  ]
+}

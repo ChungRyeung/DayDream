@@ -1,3 +1,4 @@
+import {pcCommand} from './rust-cli.ts'
 import { isPaid,toolAccess } from '../shared/contracts.ts'
 import { mayAnswer } from '../web/canvas-reply.js'
 import { candidateLock, candidateAuthors } from '../web/candidate-gate.js'
@@ -499,7 +500,7 @@ export function render(s: State, cols: number, height: number, color = true) {
       ? ['팀 · '+liveStatus(s.live).phase,q && ('['+q.role+'] '+q.question+' · '+q.expiresAt),''].filter(x=>x!==undefined).join('\n') : ''
     return r
       ? live + runPanel(s, r, index)
-      : '진행할 항목이 없습니다. .\\daydream.cmd run 또는 PC 캔버스에서 실행을 시작하세요.'
+      : `진행할 항목이 없습니다. ${pcCommand} run 또는 PC 캔버스에서 실행을 시작하세요.`
   }
   const lines = wrap(contents(first), size)
   const other = split ? wrap(contents(first + 1), size) : []

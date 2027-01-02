@@ -1,3 +1,4 @@
+import {nodeRuntime} from './rust-host.ts'
 import {pinnedHook,hookSkipped} from './hook-drift.ts'
 // DEV-14. Inventory and selection are read-only. Only a selected, approved
 // host check can run. Native configuration is evidence of definition, not use.
@@ -714,7 +715,7 @@ export async function invokeHook(
     const started = Date.now()
     const { name, event, target: provider } = current
     const result = await runManaged(
-      process.execPath,
+      nodeRuntime(),
       [
         '--permission',
         '--disable-proto=throw',

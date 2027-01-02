@@ -1,0 +1,23 @@
+[
+  {
+    "synthetic": true,
+    "frames": 40,
+    "inputToFlushP95us": 21114,
+    "splitIntervalP95us": 18591,
+    "recreated": true
+  },
+  {
+    "synthetic": true,
+    "frames": 40,
+    "inputToFlushP95us": 17710,
+    "splitIntervalP95us": 32019,
+    "recreated": true
+  },
+  {
+    "synthetic": true,
+    "frames": 40,
+    "inputToFlushP95us": 17884,
+    "splitIntervalP95us": 18256,
+    "recreated": true
+  }
+]

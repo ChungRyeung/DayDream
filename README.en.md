@@ -2,29 +2,29 @@
   <img src="web/daydream.svg" width="96" height="96" alt="DayDream" />
 </p>
 
-<h1 align="center">DayDream Web · v1.0.0</h1>
+<h1 align="center">DayDream Web · v1.19.0</h1>
 
-<p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="docs/release-candidate.md#english">What's new in v1.0.0</a></p>
+<p align="center"><a href="README.md">한국어</a> · <strong>English</strong> · <a href="CHANGELOG.md">What's new in v1.19.0</a></p>
 <p align="center">A Windows workspace for coding with multiple AI agents, from the first plan to the final review.</p>
-<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0">Windows x64 download</a> · <a href="#installation">Installation</a> · <a href="#your-first-workflow">First workflow</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0">Web download</a> · <a href="#installation">Installation</a> · <a href="#your-first-workflow">First workflow</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">License</a></p>
 
-**DayDream Web** runs a local server on your Windows PC and opens in your browser. Download the [web ZIP and checksum](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0) or clone this branch with the command below. This branch checks the pinned web release v1.0.0. The original ZIP may show native releases when checking for updates. Use a separate folder for the [native Windows edition](https://github.com/ChungRyeung/DayDream/tree/main). Stop the service using the same profile before switching.
+[Web ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-web-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-web-windows-x64.zip.sha256) · [Native Windows and Linux](https://github.com/ChungRyeung/DayDream/tree/main) · [Changes](CHANGELOG.md)
+
+**DayDream Web** uses a local server on your Windows PC. The Web, Linux and Windows native editions share the v1.19.0 release and 15 workflow templates. This branch opens the browser by default. Keep your installation folders and profiles separate. Recheck paths and role permissions when you move a graph.
+
+![Web v1.19.0 showing the project, workflow type and model assigned to each role](docs/screenshots/v119-web-home.png)
+
+### Start with v1.19.0
+
+Use **Alt+3** for Live Studio and **Alt+5** for focus view. In the live workspace use **F7** to zoom in on a participant, **F9** for the team tree, **F10** for the inspector and **F11** for a floating terminal within the browser. If the browser reserves a shortcut, use the matching on-screen button. Use only authorized provider connections. Each interactive Claude Code launch requires a permission check.
+
+The screen above was captured in an isolated Web session. Earlier walkthrough images below show v0.16.0 with example responses and usage.
 
 ```powershell
 git clone --single-branch --branch web https://github.com/ChungRyeung/DayDream.git DayDream-Web
 cd DayDream-Web
 .\install-daydream.cmd --check
 ```
-
-**Suppose your checkout charges shipping once per item.** Ask a local model to plan the fix, have Codex change the calculation, and let Claude Code write the regression tests. Your PC runs the tests, Codex reviews the changes, and you decide whether to apply them to the project.
-
-![Split view showing the selected implementation node on the left, its highlighted Codex terminal in the center, and the shipping policy on the right](docs/screenshots/live-split.png)
-
-Select a node to find its terminal, or select a terminal to jump back to the node. The project panel keeps the team’s decision in view — charge shipping once per order. [Open the full-size screenshot](docs/screenshots/live-split.png)
-
-> **Windows x64 · Personal, non-commercial use only.** Redistribution, hosting for others, organizational use, and commercial use require prior written permission. The screenshots show v0.16.0 with simulated responses and usage. The download link opens Web v1.0.0.
-
-### Getting started with v1.0.0
 
 Compare settings across selected nodes and open the matching CLI attempt from a usage record. When rerunning a workflow that is awaiting approval, choose whether to keep the original review open.
 
@@ -37,7 +37,7 @@ Run `.\install-daydream.cmd --check` in the extracted folder for a dependency re
 
 See the [desktop guide](docs/desktop-24.md), [usage notes](docs/usage-planning.md) and [Windows setup guide](docs/windows-install.md).
 
-The [v1.0.0 release notes](docs/release-candidate.md#english) covers live CLI selection, canvas group editing, partial Undo, phone receipts and Windows version switching. See [acceptance status](docs/v1-readiness.md#english-summary) for outstanding hardware and provider checks and the [v2.4 design comparison in Korean](docs/design-gap-review.md) for implementation priorities.
+The [archived v1.0.0 release notes](docs/release-candidate.md#english) cover live CLI selection, canvas group editing, partial Undo, phone receipts and Windows version switching. See [acceptance status](docs/v1-readiness.md#english-summary) for outstanding hardware and provider checks and the [v2.4 design comparison in Korean](docs/design-gap-review.md) for implementation priorities.
 
 | I want to… | Start here |
 |---|---|
@@ -51,7 +51,7 @@ The [v1.0.0 release notes](docs/release-candidate.md#english) covers live CLI se
 
 ## Installation
 
-Clone the **web** branch or extract the [Windows x64 source ZIP](https://github.com/ChungRyeung/DayDream/releases/tag/v1.0.0) to a regular NTFS folder on a trusted PC. The source package requires a one-time setup.
+Clone the **web** branch or extract the [Web source ZIP](https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0) to a regular NTFS folder on a trusted PC. The source package requires a one-time setup.
 
 | Requirement | Supported setup |
 | --- | --- |

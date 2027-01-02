@@ -26,7 +26,7 @@ import { patchReferences } from '../web/graph.js'
 const channel = 'pc-run-live-v1'
 const revision = z.number().int().nonnegative()
 const role = z.string().min(1).max(64)
-const command = z.discriminatedUnion('action', [
+export const command = z.discriminatedUnion('action', [
   z.strictObject({revision,action:z.literal('reviseCheck'),stateVersion:z.number().int().positive(),
     audience:z.string().length(64),text:z.string().trim().min(1).max(1536)}),
   z.strictObject({revision,action:z.literal('answerRole'),role,attempt:z.uuid(),questionId:z.uuid(),
@@ -244,7 +244,7 @@ export class LiveControl {
     this.events = history(store, run)
     this.rules = loadRules(store,run)
   }
-  private get revision() {
+  get revision() {
     return this.events.at(-1)?.seq ?? 0
   }
   get paused() {

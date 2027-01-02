@@ -49,10 +49,16 @@ test('PWA activation retires earlier DayDream and legacy shell caches only', asy
     removed = []
   const previous = 'daydream-mobile-' + pkg.version
   const legacy = previous + '-mark2'
-  let current
+  let current, announced
   runInNewContext(read('mobile/sw.js'), {
     self: {
-      clients: { claim: async () => {} },
+      clients: {
+        claim: async () => {},
+        matchAll: async ({ type }) => {
+          assert.equal(type, 'window')
+          return [{ postMessage: ({ type, version }) => { announced = { type, version } } }]
+        },
+      },
       addEventListener: (kind, fn) => (handlers[kind] = fn),
       skipWaiting: async () => {},
     },
@@ -78,4 +84,7 @@ test('PWA activation retires earlier DayDream and legacy shell caches only', asy
   })
   await ready
   assert.deepEqual(removed, ['agent-canvas-mobile-0.9.6', previous, legacy])
+  assert.deepEqual(announced, {
+    type: 'shell-version', version: JSON.parse(read('../shared/mobile-assets.json')).version,
+  })
 })

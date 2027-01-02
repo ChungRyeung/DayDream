@@ -22,12 +22,19 @@ export async function advise(api:Api,run:string,node:string,prompt:(s:string)=>P
   }
   const {questionId,advisor}=gate
   const role=node.startsWith('role:')?node.slice(5):undefined
-  let pending=false
+  let pending=false,lease:string|undefined
+  const releaseNative=async()=>{
+    if(!lease)return
+    await api(path+'/native/release',{lease},randomUUID())
+    lease=undefined
+  }
   const reserveNative=async()=>{
     await guard()
     if(pending){
       pending=false
-      await api(path+'/native',{node,questionId,advisor,agree:true},randomUUID())
+      const admission=await api<{lease:string}>(path+'/native',{node,questionId,advisor,agree:true},randomUUID())
+      if(!admission.lease)throw Error('PROVIDER_BUSY')
+      lease=admission.lease
     }
   }
   const results:string[]=[]
@@ -89,15 +96,18 @@ export async function advise(api:Api,run:string,node:string,prompt:(s:string)=>P
       if(!/^gemini-[a-z0-9][a-z0-9._-]{0,95}$/.test(model))throw Error('GEMINI_MODEL_UNCONFIRMED')
       if(!await confirm('공식 CLI 이용 자격과 조직 프로젝트가 있는 본인 계정인지 확인하셨나요?'))return
       const {geminiConsultation}=await import('../daemon/cloud.ts')
-      await geminiConsultation(model,async turn=>{
-        const input=await ask(turn)
-        if(!input)return
-        console.error(model,input)
-        if(await confirm(turn?'기존 대화 문맥과 함께 보낼까요?':'이번 질문을 공식 CLI로 전송할까요?')){
-          pending=true
-          return input
-        }
-      },reserveNative,display)
+      try{
+        await geminiConsultation(model,async turn=>{
+          await releaseNative()
+          const input=await ask(turn)
+          if(!input)return
+          console.error(model,input)
+          if(await confirm(turn?'기존 대화 문맥과 함께 보낼까요?':'이번 질문을 공식 CLI로 전송할까요?')){
+            pending=true
+            return input
+          }
+        },reserveNative,display)
+      }finally{await releaseNative()}
     }
   }else if(advisor==='antigravity'){
     const input=await ask(0)
@@ -106,8 +116,10 @@ export async function advise(api:Api,run:string,node:string,prompt:(s:string)=>P
       if(!await confirm('사용 권한이 있는 본인의 Antigravity CLI로 위 문구를 전송할까요?'))return
       const {checkAntigravity}=await import('./antigravity.ts')
       pending=true
-      const result=await checkAntigravity(false,confirm,false,{input,guard:reserveNative})
-      if(result)display(result.answer)
+      try{
+        const result=await checkAntigravity(false,confirm,false,{input,guard:reserveNative})
+        if(result)display(result.answer)
+      }finally{await releaseNative()}
     }
   }else throw Error('ADVISOR_PC_REQUIRED')
   await guard()

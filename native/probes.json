@@ -1,0 +1,110 @@
+[
+  {
+    "hidden": true,
+    "panes": 1,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 2813,
+    "privateWorkingSetBytes": 17707008,
+    "renderP95us": 18010,
+    "trial": 1
+  },
+  {
+    "hidden": true,
+    "panes": 4,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 2392,
+    "privateWorkingSetBytes": 18653184,
+    "renderP95us": 18083,
+    "trial": 1
+  },
+  {
+    "hidden": true,
+    "panes": 8,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 1840,
+    "privateWorkingSetBytes": 20930560,
+    "renderP95us": 17977,
+    "trial": 1
+  },
+  {
+    "hidden": true,
+    "panes": 1,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 2813,
+    "privateWorkingSetBytes": 17727488,
+    "renderP95us": 19110,
+    "trial": 2
+  },
+  {
+    "hidden": true,
+    "panes": 4,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 2392,
+    "privateWorkingSetBytes": 18636800,
+    "renderP95us": 19729,
+    "trial": 2
+  },
+  {
+    "hidden": true,
+    "panes": 8,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 1840,
+    "privateWorkingSetBytes": 21094400,
+    "renderP95us": 18867,
+    "trial": 2
+  },
+  {
+    "hidden": true,
+    "panes": 1,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 2813,
+    "privateWorkingSetBytes": 17776640,
+    "renderP95us": 19080,
+    "trial": 3
+  },
+  {
+    "hidden": true,
+    "panes": 4,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 2392,
+    "privateWorkingSetBytes": 18620416,
+    "renderP95us": 18835,
+    "trial": 3
+  },
+  {
+    "hidden": true,
+    "panes": 8,
+    "width": 2018,
+    "height": 1204,
+    "dpi": 144,
+    "steps": 40,
+    "visibleCells": 1840,
+    "privateWorkingSetBytes": 21045248,
+    "renderP95us": 18333,
+    "trial": 3
+  }
+]

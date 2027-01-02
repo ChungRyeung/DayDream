@@ -1,3 +1,4 @@
+import {execution,executionSync,isolateProject,m7,originalWrites} from './rust-host.ts'
 import { randomUUID } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -30,6 +31,9 @@ const selection=z.union([
 type Selection=z.infer<typeof selection>
 type Action='apply'|'undo'|'recover'|'keep'
 type State='pending'|'partial'|'applied'|'undone'|'aborted'|'kept'
+type Decision={reserve:boolean;replace:boolean;steps:number[];end:State;interrupted:State}
+type Order={indices:number[];code:boolean;pending:number[]}
+type Settlement={state:Group['state'];close:boolean;release:boolean;undo:''|'complete'|'stopped'}
 export type Receipt={
   request?:string
   writeStop?:WriteStop
@@ -88,16 +92,31 @@ async function observe(r:Receipt) {
   const p=r.plan
   if(p.kind==='move') {
     const locations=await positions(p.root,p.route)
+    const position=m7?await execution<{index:number;probe:number}>('groups.position',{
+      route:p.route.map(path=>hashBody(path)),locations:locations.map(path=>hashBody(path)),
+    },0):undefined
     requireFile(locations.length===1,'MOVE_CONFLICT')
     const current=locations[0]
-    const index=p.route.indexOf(current)
-    const next=index===0?1:index-1
+    const index=position?.index??p.route.indexOf(current)
+    const next=position?.probe??(index===0?1:index-1)
+    requireFile(p.route[index]===current&&next===(index===0?1:index-1),'MOVE_CONFLICT')
     const {items}=await tree(p.root,current,p.route)
     await relocate(p.root,current,p.route[next],p.parents,items)
     requireFile(hashBody(items)===hashBody(p.items),'DISK_CHANGED')
     return {index,current}
   }
   const actual=signature(await asset(p.root,p.before.path))
+  const verified=(forward:boolean)=>r.history.some(x=>
+    (forward?x.action==='apply':x.action==='undo'||x.action==='recover') &&
+    (x.event==='effect_confirmed'||x.event===(forward?'applied':'undone')))
+  if(m7){
+    const index=await execution<number>('groups.observe',{
+      actual:hashBody(actual),before:hashBody(p.before),after:r.after?hashBody(r.after):'',
+      restored:r.restored?hashBody(r.restored):'',absent:actual.bytes===null,
+      existed:p.before.bytes!==null,confirmed:verified(true),reverted:verified(false),
+    },0)
+    return {index,current:actual}
+  }
   const expected=[p.before,r.after,r.restored]
   const index=expected.findIndex(stamp=>stamp && hashBody(stamp)===hashBody(actual))
   requireFile(index>=0,'DISK_CHANGED')
@@ -106,9 +125,6 @@ async function observe(r:Receipt) {
   // receipts checkpoint the observed effect immediately after the OS call.
   // Completed receipts from earlier builds carry the terminal event instead.
   if(actual.bytes===null) {
-    const verified=(forward:boolean)=>r.history.some(x=>
-      (forward?x.action==='apply':x.action==='undo'||x.action==='recover') &&
-      (x.event==='effect_confirmed'||x.event===(forward?'applied':'undone')))
     if(p.before.bytes!==null)requireFile(verified(true),'FILE_DELETION_UNCONFIRMED')
     else if(r.after||r.restored||verified(true)){
       requireFile(r.restored&&hashBody(r.restored)===hashBody(actual)&&verified(false),'FILE_DELETION_UNCONFIRMED')
@@ -181,6 +197,7 @@ function operations(
     requireFile(!engine.stopped,'ENGINE_STOPPED')
     if(store.recoveryOnly)requireFile(!http&&(input.kind==='recover'||input.kind==='keep'),'DATABASE_RECOVERY_ONLY')
     if(!('id' in input)) {
+      if(m7)isolateProject(input.root)
       await rootId(store,input.root)
       registry.check(input.root,undefined,parent)
       const prepared=await prepare(store,input)
@@ -191,9 +208,11 @@ function operations(
     }
     const receipt=read(input.id)
     const {id,state,epoch,plan,version}=receipt
+    if(m7)isolateProject(plan.root)
     requireFile(!busy.has(id),'WORKSPACE_LOCKED')
     requireFile(id===input.id,'DAMAGED_RECORD')
-    requireFile(input.kind==='undo'?state==='applied':state==='partial'||(store.recoveryOnly&&state==='pending'),'INVALID_RECEIPT_STATE')
+    if(m7)await execution('groups.receipt',{action:input.kind,state,offline:store.recoveryOnly},0)
+    else requireFile(input.kind==='undo'?state==='applied':state==='partial'||(store.recoveryOnly&&state==='pending'),'INVALID_RECEIPT_STATE')
     if(input.kind==='undo') registry.check(plan.root,undefined,parent)
     else registry.assert(id,epoch,plan.root)
     requireFile(await rootId(store,plan.root)===plan.rootId,'ROOT_CHANGED')
@@ -235,6 +254,7 @@ function operations(
     return applyOne(key(req),body)
   })
   async function applyOne(request:string,body:{input:Selection;confirm:string},parent?:GroupLease){
+    originalWrites()
     const replay=store.receipt(request)
     if(replay) {
       requireFile(replay.action==='local-files' && replay.bodyHash===hashBody(body),'REQUEST_KEY_CONFLICT')
@@ -246,15 +266,25 @@ function operations(
     if(parent)writes.guard(parent.id)
     const {view,fingerprint,prepared,receipt,observation}=await draft(body.input,parent)
     if(parent)writes.guard(parent.id)
-    requireFile(body.confirm===fingerprint,'STALE_CONFIRMATION')
     const {registry,busy}=engine.writer
     const {action,plan}=view
+    originalWrites(plan.root)
+    const decision=m7?await execution<Decision>('groups.claim',{
+      action,state:receipt?.state??'new',offline:store.recoveryOnly,kind:plan.kind,
+      expected:fingerprint,confirm:body.confirm,generation:view.generation,current:generation(plan),
+      count:plan.kind==='move'?plan.route.length:0,index:observation?.index??0,
+      undoSeen:!!receipt?.history.some(h=>h.action==='undo'),restored:!!receipt?.restored,
+    },0):undefined
+    // No yielding between rechecking the receipt and reserving ownership.
+    if(parent)writes.guard(parent.id)
+    requireFile(!engine.stopped,'ENGINE_STOPPED')
+    requireFile(body.confirm===fingerprint,'STALE_CONFIRMATION')
     const r:Receipt=receipt??{id:'file-'+randomUUID(),version:0,state:'pending',epoch:'',
       plan,at:now(),history:[],backupHash:hashBody(prepared!.backup)}
     const {id}=r
     requireFile(!busy.has(id) && generation(plan)===view.generation &&
       (!receipt || read(id).version===r.version),'STALE_CONFIRMATION')
-    const reserving=action==='apply'||action==='undo'
+    const reserving=decision?.reserve??(action==='apply'||action==='undo')
     if(action!=='keep')requireWriteSpace(store,registry.dir,plan.root,[fileWriteCost(plan,action)])
     if(reserving) r.epoch=registry.reserve(plan.root,id,parent)
     else registry.assert(id,r.epoch,plan.root)
@@ -340,7 +370,7 @@ function operations(
       if(action==='keep') {
         requireFile('kept' in view && hashBody(await keepObservation(plan))===hashBody(view.kept),'DISK_CHANGED')
         registry.assert(id,r.epoch,plan.root)
-        r.state='kept'
+        r.state=decision?.end??'kept'
       } else {
         writes.begin(id,request,action,parent?.id)
         const originals=backup(r)
@@ -353,9 +383,11 @@ function operations(
           // Case-only renames go through a private intermediate name.
           // Both legs spend the same file deadline and retry allowance.
           const budget=fileBudget()
+          let leg=0
           while(at!==destination) {
             writes.guard(id)
-            const next=at+(forward?1:-1)
+            const next=decision?decision.steps[leg++]:at+(forward?1:-1)
+            requireFile(next===at+(forward?1:-1),'MOVE_CONFLICT')
             const [from,to]=[route[at],route[next]]
             const progress=track(from+' → '+to)
             await relocate(root,from,to,parents,items,async()=>{
@@ -375,10 +407,11 @@ function operations(
           }
           await guard()
           requireFile((await observe(r)).index===destination,'EFFECT_UNKNOWN')
-          r.state=forward?'applied':effect||r.history.some(h=>h.action==='undo')?'undone':'aborted'
+          r.state=decision?.end??(forward?'applied':effect||r.history.some(h=>h.action==='undo')?'undone':'aborted')
         } else {
           const forward=action==='apply'
-          if(!forward && observation!.index!==1) r.state=observation!.index===2||r.restored?'undone':'aborted'
+          if(decision?!decision.replace:!forward&&observation!.index!==1)
+            r.state=decision?.end??(observation!.index===2||r.restored?'undone':'aborted')
           else {
             const before:DiskFile=forward?
               {...plan.before,content:originals[0].data}:await asset(plan.root,plan.before.path)
@@ -402,7 +435,7 @@ function operations(
             await guard()
             const result=await observe(r)
             requireFile(result.index===(forward?1:2) || (!forward&&result.index===0),'EFFECT_UNKNOWN')
-            r.state=forward?'applied':'undone'
+            r.state=decision?.end??(forward?'applied':'undone')
           }
         }
       }
@@ -420,7 +453,7 @@ function operations(
       // compensate over a conflicting edit. Keep the workspace locked for recovery.
       const saved=read(id)
       if(saved.state==='pending') {
-        saved.state=effect||!reserving?'partial':action==='undo'?'applied':'aborted'
+        saved.state=effect?'partial':decision?.interrupted??(!reserving?'partial':action==='undo'?'applied':'aborted')
         saved.problem=reason(error)
         saved.writeStop=writes.stopped(id)
         const latest=saved.fileProgress?.at(-1)
@@ -462,10 +495,19 @@ function operations(
     })
   })
   const prepareGroup=async(input:Batch,parent?:GroupLease)=>{
+    if(m7)isolateProject(input.root)
     const occupied:string[]=[]
+    const units:string[][][]=[]
     const costs:WriteCost[]=[]
     function add(paths:string[]){
       const normalized=paths.map(p=>p.replaceAll('\\','/').normalize('NFC').toUpperCase())
+      if(m7){
+        units.push(normalized.map(p=>{
+          const parts=p.split('/')
+          return parts.map((_,i)=>hashBody(parts.slice(0,i+1)))
+        }))
+        return
+      }
       for(const p of normalized)requireFile(!occupied.some(q=>p===q||p.startsWith(q+'/')||q.startsWith(p+'/')),'OVERLAPPING_WORKSPACE')
       occupied.push(...normalized)
     }
@@ -492,15 +534,27 @@ function operations(
       costs.push(fileWriteCost(view.plan,'apply'))
       plans.push(view)
     }
+    if(m7)await execution('groups.overlap',{units},0)
     if(costs.length)requireWriteSpace(store,engine.writer.registry.dir,input.root,costs)
     return {code,plans,fingerprint:hashBody([input,code,plans])}
+  }
+  function groupOrder(g:Group,view:ReturnType<typeof groupView>,action:'resume'|'undo'|'close'|'offline'){
+    isolateProject(g.root)
+    const code=view.code?engine.writer.receipt(view.code):undefined
+    return execution<Order>('groups.order',{
+      action,hasCode:!!g.run,code:code?.state??'',codeExpired:!!code?.backupExpiredAt,
+      codeClaim:!!g.codeKey&&!!store.receipt(g.codeKey),
+      files:view.files.map(({receipt},i)=>({state:receipt?.state??'',
+        expired:!!receipt?.backupExpiredAt,claimed:!!store.receipt(g.keys[i])})),
+    },0)
   }
   async function reversePlan(group:Group){
     requireFile(!active.has(group.id)&&!engine.stopped&&!store.recoveryOnly,'WORKSPACE_LOCKED')
     const view=groupView(group)
     const steps=[]
     const costs:WriteCost[]=[]
-    for(const {receipt} of [...view.files].reverse()){
+    const order=m7?await groupOrder(group,view,'undo'):undefined
+    for(const {receipt} of order?order.indices.map(i=>view.files[i]):[...view.files].reverse()){
       if(!receipt||['aborted','undone'].includes(receipt.state))continue
       requireFile(receipt.state==='applied'&&!receipt.backupExpiredAt,'SEPARATE_RECOVERY_REQUIRED')
       const {view:plan}=await draft({id:receipt.id,kind:'undo'},group.lease)
@@ -509,7 +563,7 @@ function operations(
       steps.push(plan)
     }
     let code
-    if(view.code){
+    if(view.code&&(!order||order.code)){
       const r=engine.writer.receipt(view.code)
       if(r.state!=='undone'){
         requireFile(['applied','partially_undone'].includes(r.state)&&!r.backupExpiredAt,'SEPARATE_RECOVERY_REQUIRED')
@@ -548,6 +602,7 @@ function operations(
   // Parent acquisition and the first durable claim precede every child. The
   // lock covers the original project even while a child is being prepared.
   function startGroup(g:Group,request:string,action:GroupOp,body:unknown,change:()=>void){
+    originalWrites(g.root)
     const registry=engine.writer.registry
     requireFile(!engine.stopped&&!active.has(g.id)&&!store.recoveryOnly,'WORKSPACE_LOCKED')
     const claim=store.claim(request,action,action==='pc-file-group'?'pc':g.id,body,()=>{
@@ -579,9 +634,17 @@ function operations(
   }
   function settleGroup(g:Group,action:GroupOp,status:'complete'|'closed'|'interrupted'|'stopped',why?:string){
     const request=g.pending!,lease=g.lease!,registry=engine.writer.registry
-    const releasing=status==='complete'||status==='closed'
+    const final=m7?executionSync<Settlement>('groups.settle',{action,status,state:g.state,undo:!!g.undo}):undefined
+    const releasing=final?.release??(status==='complete'||status==='closed')
     if(releasing)registry.assert(lease.id,lease.epoch,g.root)
-    if(action==='pc-group-undo'&&g.undo){
+    if(final){
+      g.state=final.state
+      if(final.close)g.closedAt=now()
+      if(final.undo&&g.undo){
+        g.undo.state=final.undo
+        g.undo.reason=why
+      }else if(action!=='pc-group-stop')g.reason=why
+    }else if(action==='pc-group-undo'&&g.undo){
       g.undo.state=status==='complete'?'complete':'stopped'
       g.undo.reason=why
       if(status==='complete'&&g.state!=='complete'){g.state='closed';g.closedAt=now()}
@@ -610,6 +673,7 @@ function operations(
   async function runGroup(g:Group,action:GroupOp,operation:()=>Promise<void>){
     let error:string|undefined
     try{
+      originalWrites(g.root)
       await operation()
       engine.writer.writes.guard('batch-'+g.id)
       engine.writer.registry.assert(g.lease!.id,g.lease!.epoch,g.root)
@@ -630,6 +694,7 @@ function operations(
     for(const id of store.keys(groups)){
       const g=currentGroup(id)
       if(!g.lease)continue
+      if(m7)isolateProject(g.root)
       if(g.lease.id!=='batch-'+id||!markers.some(m=>m.receipt===g.lease!.id&&m.epoch===g.lease!.epoch&&
         m.owner===engine.writer.registry.owner))throw new Problem(423,'OWNERSHIP_UNCONFIRMED')
       if(g.pending){
@@ -648,7 +713,8 @@ function operations(
       g.keys.length===g.originalPlans.length,'DAMAGED_RECORD')
     engine.writer.registry.assert(g.lease.id,g.lease.epoch,g.root)
     const view=groupView(g)
-    const remaining:number[]=[]
+    const order=m7?await groupOrder(g,view,'resume'):undefined
+    const remaining:number[]=order?.indices??[]
     const completed:{index:number;receipt:string;version:number;observation:string}[]=[]
     if(view.code){
       const inspected=await engine.writer.observe(view.code)
@@ -659,10 +725,10 @@ function operations(
     for(const [index,x] of view.files.entries()){
       if(!x.receipt){
         requireFile(!store.receipt(g.keys[index]),'REQUEST_UNCONFIRMED')
-        remaining.push(index)
+        if(!order)remaining.push(index)
         continue
       }
-      if(x.receipt.state==='aborted'){remaining.push(index);continue}
+      if(x.receipt.state==='aborted'){if(!order)remaining.push(index);continue}
       requireFile(x.receipt.state==='applied'&&!x.receipt.backupExpiredAt,'SEPARATE_RECOVERY_REQUIRED')
       const r=read(x.receipt.id)
       requireFile(hashBody([r.plan,r.backupHash])===g.originalPlans[index],'FILE_PLAN_CHANGED')
@@ -673,7 +739,7 @@ function operations(
       completed.push({index,receipt:r.id,version:r.version,observation:hashBody(observation)})
     }
     if(g.run&&!view.code)requireFile(!store.receipt(g.codeKey!)&&!completed.length,'CODE_RECEIPT_CHANGED')
-    const next=await prepareGroup({root:g.root,run:view.code?undefined:g.run,
+    const next=await prepareGroup({root:g.root,run:(order?order.code:!view.code)?g.run:undefined,
       files:remaining.map(i=>input.files[i])},g.lease)
     if(next.code)requireFile(hashBody(next.code)===g.scopeHash,'STALE_APPROVAL')
     for(const [i,p] of next.plans.entries())
@@ -721,10 +787,11 @@ function operations(
   })
   // Explicitly close a stopped batch without writing files or accepting a
   // partial child's conflict. The shared registry rejects any unsettled child.
-  function closePlan(g:Group){
+  async function closePlan(g:Group){
     requireFile(g.lease&&!active.has(g.id)&&!g.pending,'GROUP_CLOSE_UNAVAILABLE')
     engine.writer.registry.assert(g.lease.id,g.lease.epoch,g.root)
     const view=groupView(g)
+    if(m7)await groupOrder(g,view,'close')
     requireFile(!view.files.some(x=>x.receipt&&['partial','pending'].includes(x.receipt.state)),
       'SEPARATE_RECOVERY_REQUIRED')
     const code=view.code?engine.writer.receipt(view.code):undefined
@@ -741,7 +808,7 @@ function operations(
     const previous=replay(request,'pc-group-stop',b)
     if(previous)return previous
     const g=currentGroup(b.id)
-    requireFile(closePlan(g).fingerprint===b.confirm,'STALE_CONFIRMATION')
+    requireFile((await closePlan(g)).fingerprint===b.confirm,'STALE_CONFIRMATION')
     startGroup(g,request,'pc-group-stop',b,()=>{})
     return runGroup(g,'pc-group-stop',async()=>{})
   })
@@ -785,6 +852,7 @@ function operations(
     return prepareGroup(batch.parse(req.body))
   })
   app?.post('/api/file-groups/apply',async req=>{
+    originalWrites()
     pc(req)
     const b=z.strictObject({input:batch,confirm:z.string().regex(/^[a-f0-9]{64}$/)}).parse(req.body)
     const k=key(req),prior=replay(k,'pc-file-group',b)
@@ -800,6 +868,7 @@ function operations(
   })
 
   async function recoverOffline(id:string,keep:boolean,confirm?:string) {
+    originalWrites()
     requireFile(store.recoveryOnly&&!http,'DATABASE_RECOVERY_ONLY')
     if(!id.startsWith('batch-')) {
       const input={id:keySchema.parse(id),kind:keep?'keep' as const:'recover' as const}
@@ -809,6 +878,7 @@ function operations(
       return applyOne(randomUUID(),{input,confirm})
     }
     const g=currentGroup(z.uuid().parse(id.slice(6)))
+    originalWrites(g.root)
     const lease=g.lease,registry=engine.writer.registry
     requireFile(lease&&lease.id===id&&id==='batch-'+g.id&&(!g.closedAt||g.undo),'GROUP_CLOSE_UNAVAILABLE')
     const prior=g.pending?store.receipt(g.pending):undefined
@@ -817,8 +887,10 @@ function operations(
       (prior.result as {group?:string})?.group===g.id,'REQUEST_KEY_CONFLICT')
     const view=groupView(g)
     const code=view.code?engine.writer.receipt(view.code):undefined
-    const pending=view.files.flatMap(x=>x.receipt&&['partial','pending'].includes(x.receipt.state)?[x.receipt.id]:[])
-    if(code&&['pending','partial','undoing','preparing'].includes(code.state))pending.push(code.id)
+    const order=m7?await groupOrder(g,view,'offline'):undefined
+    const pending=order?order.pending.map(i=>view.files[i].receipt!.id):
+      view.files.flatMap(x=>x.receipt&&['partial','pending'].includes(x.receipt.state)?[x.receipt.id]:[])
+    if(code&&(order?order.code:['pending','partial','undoing','preparing'].includes(code.state)))pending.push(code.id)
     if(pending.length) {
       requireFile(!confirm,'SEPARATE_RECOVERY_REQUIRED')
       return {id,view,code,pending,action:'recover-children-first'}

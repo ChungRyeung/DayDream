@@ -1,0 +1,610 @@
+{
+  "format": 1,
+  "revision": "746d49d157fb0a409df37ff38ba0c9ed191e698c",
+  "runtime": {
+    "node": "26.13.0",
+    "icu": "78.3",
+    "tz": "2026e"
+  },
+  "cases": {
+    "U1": {
+      "input": {
+        "goal": "가😀B",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 3
+          },
+          {
+            "start": 1,
+            "end": 2
+          }
+        ],
+        "serializedSummaryBytes": [
+          24576,
+          24577
+        ]
+      },
+      "expected": {
+        "ranges": [
+          {
+            "value": "😀"
+          },
+          {
+            "error": "INVALID_SOURCE_RANGE",
+            "status": 409
+          }
+        ],
+        "summaries": [
+          {
+            "value": "fixture-run"
+          },
+          {
+            "error": "CONTEXT_LIMIT",
+            "status": 409
+          }
+        ]
+      }
+    },
+    "U2": {
+      "input": [
+        {
+          "provider": "ollama"
+        },
+        {
+          "provider": "ollama",
+          "localCheck": true
+        },
+        {
+          "provider": "ollama",
+          "localCheck": false
+        },
+        {
+          "provider": "ollama",
+          "localCheck": null
+        },
+        {
+          "provider": "ollama",
+          "unexpected": 1
+        },
+        {
+          "provider": "openai-api"
+        }
+      ],
+      "expected": [
+        {
+          "preset": true,
+          "canvas": true
+        },
+        {
+          "preset": true,
+          "canvas": true
+        },
+        {
+          "preset": false,
+          "canvas": false
+        },
+        {
+          "preset": false,
+          "canvas": false
+        },
+        {
+          "preset": false,
+          "canvas": false
+        },
+        {
+          "preset": false,
+          "canvas": true
+        }
+      ]
+    },
+    "U3": {
+      "input": {
+        "limit": 100,
+        "rates": [
+          {
+            "id": "b",
+            "provider": "codex",
+            "model": "fixture",
+            "input": 2,
+            "inputRate": 3,
+            "output": 4,
+            "outputRate": 5
+          },
+          {
+            "id": "a",
+            "provider": "codex",
+            "model": "fixture",
+            "input": 2,
+            "inputRate": 0,
+            "output": 4,
+            "outputRate": 0
+          }
+        ],
+        "invalidChanges": [
+          {
+            "inputRate": 0.5
+          },
+          {
+            "inputRate": 1000001
+          },
+          {
+            "input": 2000001
+          }
+        ]
+      },
+      "expected": {
+        "valid": true,
+        "costs": [
+          26,
+          0
+        ],
+        "ids": [
+          "a",
+          "b"
+        ],
+        "invalidAccepted": [
+          false,
+          false,
+          false
+        ]
+      }
+    },
+    "U4": {
+      "input": {
+        "graph": {
+          "schema": 1,
+          "name": "구현 + 테스트",
+          "scope": "applicable",
+          "localOnly": false,
+          "maxCalls": 12,
+          "timeoutSec": 180,
+          "maxParallel": 4,
+          "nodes": [
+            {
+              "id": "input",
+              "kind": "Input",
+              "label": "요청",
+              "x": 36,
+              "y": 50,
+              "config": {
+                "goal": "배송비를 주문당 한 번만 더하도록 고치고 수량이 여러 개인 주문을 검증해 주세요.",
+                "targets": []
+              }
+            },
+            {
+              "id": "workspace",
+              "kind": "Workspace",
+              "label": "작업 폴더",
+              "x": 36,
+              "y": 400,
+              "config": {
+                "dir": "C:\\M0\\fixture",
+                "base": "current",
+                "files": [
+                  "src/a.ts",
+                  "src/b.ts"
+                ],
+                "tests": [
+                  "total.test.mjs"
+                ]
+              }
+            },
+            {
+              "id": "plan",
+              "kind": "Agent",
+              "label": "계획",
+              "x": 371,
+              "y": 208,
+              "config": {
+                "role": "plan",
+                "provider": "ollama",
+                "skills": [],
+                "hooks": [],
+                "instruction": "",
+                "required": true,
+                "paths": [],
+                "model": "gemma4:12b"
+              }
+            },
+            {
+              "id": "fix",
+              "kind": "Agent",
+              "label": "구현",
+              "x": 706,
+              "y": 50,
+              "config": {
+                "role": "code",
+                "provider": "codex",
+                "skills": [],
+                "hooks": [],
+                "instruction": "기존 인터페이스를 유지하고 요청한 동작에 필요한 소스만 수정하세요. 테스트 파일은 변경하지 마세요.",
+                "required": true,
+                "paths": []
+              }
+            },
+            {
+              "id": "spec",
+              "kind": "Agent",
+              "label": "테스트",
+              "x": 706,
+              "y": 400,
+              "config": {
+                "role": "test",
+                "provider": "ollama",
+                "skills": [],
+                "hooks": [],
+                "instruction": "기존 테스트를 유지하고 요청한 동작을 검증할 구체적인 입력과 기대값으로 독립적인 회귀 테스트를 추가하세요.",
+                "required": true,
+                "paths": [],
+                "model": "gemma4:12b"
+              }
+            },
+            {
+              "id": "check",
+              "kind": "Check",
+              "label": "검사",
+              "x": 1041,
+              "y": 205,
+              "config": {
+                "mode": "integrate",
+                "minSuccess": 1,
+                "requireTest": true
+              }
+            },
+            {
+              "id": "review",
+              "kind": "Agent",
+              "label": "리뷰",
+              "x": 1376,
+              "y": 452,
+              "config": {
+                "role": "review",
+                "provider": "ollama",
+                "skills": [],
+                "hooks": [],
+                "instruction": "검토 대상에서 요청한 동작이 올바른지 확인하세요. 결함이나 회귀 위험이 있다면 재현 조건과 근거를 제시하세요.",
+                "required": true,
+                "paths": [],
+                "model": "gemma4:12b"
+              }
+            },
+            {
+              "id": "approval",
+              "kind": "Approval",
+              "label": "사람 승인",
+              "x": 1376,
+              "y": 60,
+              "config": {}
+            },
+            {
+              "id": "apply",
+              "kind": "Apply",
+              "label": "적용",
+              "x": 1711,
+              "y": 205,
+              "config": {
+                "postTest": true
+              }
+            }
+          ],
+          "edges": [
+            {
+              "from": "input.request",
+              "to": "plan.request"
+            },
+            {
+              "from": "workspace.workspace",
+              "to": "plan.workspace"
+            },
+            {
+              "from": "plan.plan",
+              "to": "fix.plan"
+            },
+            {
+              "from": "workspace.workspace",
+              "to": "fix.workspace"
+            },
+            {
+              "from": "plan.plan",
+              "to": "spec.plan"
+            },
+            {
+              "from": "workspace.workspace",
+              "to": "spec.workspace"
+            },
+            {
+              "from": "fix.patch",
+              "to": "check.patches"
+            },
+            {
+              "from": "spec.patch",
+              "to": "check.patches"
+            },
+            {
+              "from": "check.final",
+              "to": "review.target"
+            },
+            {
+              "from": "check.final",
+              "to": "approval.final"
+            },
+            {
+              "from": "check.finalChecks",
+              "to": "approval.checks"
+            },
+            {
+              "from": "check.final",
+              "to": "apply.final"
+            },
+            {
+              "from": "check.finalChecks",
+              "to": "apply.checks"
+            },
+            {
+              "from": "review.findings",
+              "to": "approval.reviews"
+            },
+            {
+              "from": "approval.approval",
+              "to": "apply.approval"
+            }
+          ]
+        },
+        "duplicates": [
+          "Src/가.ts",
+          "src/가.ts"
+        ]
+      },
+      "expected": {
+        "baseValid": true,
+        "paths": [
+          "Src/가.ts",
+          "src/가.ts"
+        ],
+        "errors": [
+          "DUPLICATE_OR_EXCESS_PATH"
+        ],
+        "movedSame": true,
+        "reorderedSame": false
+      }
+    },
+    "U5": {
+      "input": [
+        {
+          "id": "r2",
+          "attemptId": "a1",
+          "target": "patch",
+          "verdict": "reject",
+          "findings": [
+            {
+              "path": "a.ts",
+              "line": 1,
+              "request": "가  수정",
+              "evidence": "가  근거",
+              "owner": "code",
+              "severity": "high"
+            }
+          ]
+        },
+        {
+          "id": "r1",
+          "attemptId": "a2",
+          "target": "patch",
+          "verdict": "approve",
+          "findings": [
+            {
+              "path": "a.ts",
+              "line": 1,
+              "request": " 가 수정",
+              "evidence": "가 근거 ",
+              "owner": "code",
+              "severity": "low"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "items": [
+          {
+            "target": "patch",
+            "path": "a.ts",
+            "line": 1,
+            "evidence": "가  근거",
+            "request": "가  수정",
+            "sources": [
+              {
+                "id": "r2",
+                "owner": "code",
+                "severity": "high"
+              },
+              {
+                "id": "r1",
+                "owner": "code",
+                "severity": "low"
+              }
+            ]
+          }
+        ],
+        "duplicates": 1,
+        "disputedVerdicts": [
+          {
+            "target": "patch",
+            "verdicts": [
+              "reject",
+              "approve"
+            ]
+          }
+        ],
+        "differentRequests": []
+      }
+    },
+    "U6": {
+      "input": [
+        [
+          "0 9 * * 0",
+          "Asia/Seoul",
+          "2025-01-04T00:00:00Z"
+        ],
+        [
+          "0 9 * * 7",
+          "Asia/Seoul",
+          "2025-01-04T00:00:00Z"
+        ],
+        [
+          "0 0 4 * 0",
+          "UTC",
+          "2025-01-03T00:00:00Z"
+        ],
+        [
+          "0 0 4 * 0",
+          "UTC",
+          "2025-01-04T00:00:00Z"
+        ],
+        [
+          "30 2 * * *",
+          "America/New_York",
+          "2025-03-09T06:59:00Z"
+        ],
+        [
+          "30 1 * * *",
+          "America/New_York",
+          "2025-11-02T05:29:00Z"
+        ],
+        [
+          "30 1 * * *",
+          "America/New_York",
+          "2025-11-02T05:30:00Z"
+        ]
+      ],
+      "expected": [
+        "2025-01-05T00:00:00.000Z",
+        "2025-01-05T00:00:00.000Z",
+        "2025-01-04T00:00:00.000Z",
+        "2025-01-05T00:00:00.000Z",
+        "2025-03-10T06:30:00.000Z",
+        "2025-11-02T05:30:00.000Z",
+        "2025-11-02T06:30:00.000Z"
+      ]
+    },
+    "U7": {
+      "input": [
+        {
+          "runId": "r",
+          "role": "code",
+          "attempt": "a",
+          "purpose": "code",
+          "retried": true
+        },
+        {
+          "runId": "r",
+          "role": "code",
+          "attempt": "a",
+          "purpose": "code",
+          "retried": true,
+          "continuation": true
+        },
+        {
+          "runId": "r",
+          "role": "code",
+          "attempt": "a",
+          "purpose": "code",
+          "retried": true,
+          "state": "unsent"
+        },
+        {
+          "kind": "consult"
+        }
+      ],
+      "expected": {
+        "purposes": {
+          "plan": 0,
+          "code": 2,
+          "test": 0,
+          "review": 0,
+          "synthesis": 0,
+          "consult": 1
+        },
+        "attempts": 1,
+        "retries": 1,
+        "retryCalls": 2,
+        "followups": 1,
+        "unclassified": 0,
+        "totalSent": 3
+      }
+    },
+    "U8": {
+      "input": [
+        "{\"z\":\"한글😀\",\"a\":{\"b\":1,\"a\":true},\"list\":[1,2]}",
+        "{\"a\":{\"a\":true,\"b\":1},\"list\":[1,2],\"z\":\"한글😀\"}",
+        "{\"a\":{\"a\":true,\"b\":1},\"list\":[2,1],\"z\":\"한글😀\"}"
+      ],
+      "expected": [
+        {
+          "raw": "3dec4cce667b55b3a730049921245d2f57256e1e9367b52f7dbf8428303846f4",
+          "normalized": "fd29df51bab85f16bfbdf876633c478c6617d3894a376bd7077e96d8e3d0a58e"
+        },
+        {
+          "raw": "fd29df51bab85f16bfbdf876633c478c6617d3894a376bd7077e96d8e3d0a58e",
+          "normalized": "fd29df51bab85f16bfbdf876633c478c6617d3894a376bd7077e96d8e3d0a58e"
+        },
+        {
+          "raw": "2540ad3b1463057e322cae0ef905175cced390b3823689fdb525c0dc97c42409",
+          "normalized": "2540ad3b1463057e322cae0ef905175cced390b3823689fdb525c0dc97c42409"
+        }
+      ]
+    },
+    "U9": {
+      "input": {
+        "pty": {
+          "text": "한글",
+          "splitAt": 1,
+          "input": [
+            {
+              "sequence": 1,
+              "data": "가"
+            },
+            {
+              "sequence": 1,
+              "data": "가"
+            }
+          ]
+        },
+        "apply": {
+          "key": "fixture-key",
+          "runId": "fixture-run",
+          "body": {
+            "generation": 1
+          }
+        }
+      },
+      "expected": {
+        "epochs": [
+          "received-2"
+        ],
+        "frames": {
+          "chunks": [
+            "",
+            "한글"
+          ],
+          "ready": [
+            2
+          ],
+          "sequence": [
+            1,
+            1
+          ],
+          "writes": [
+            "가"
+          ]
+        },
+        "receipt": {
+          "status": "applied",
+          "replayStatus": "applied",
+          "fresh": false,
+          "starts": 1
+        }
+      }
+    }
+  }
+}

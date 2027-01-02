@@ -4,6 +4,7 @@ import { basename, delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { clean, looksSecret } from '../shared/contracts.ts'
 import { runManaged } from './runner.ts'
+import {m6,toolIdentity} from './rust-host.ts'
 import { providerProgress } from './provider-progress.ts'
 import { approvedPath } from './workspace.ts'
 import { parseRole, restrictEdits, roleInput } from './role-output.ts'
@@ -11,9 +12,10 @@ import type { ProviderRequest } from './provider-types.ts'
 
 type FileText = { path: string; content: string }
 type Request = ProviderRequest & {
-  expectedProfile?: { version: string | null; executable?: string | null; nativeSession?: boolean; nativeStamp?: string }
+  expectedProfile?: { version: string | null; executable?: string | null; nativeSession?: boolean; nativeStamp?: string; fingerprint?:string }
 }
 type Diagnosis = {
+  fingerprint?:string
   profileId: string
   available: boolean
   executable: string | null
@@ -206,6 +208,7 @@ export async function inspectCodex(
     result.reasons.push('CODEX_HOME_UNSUPPORTED')
   }
   if (!executable || result.reasons.length) return result
+  if(m6&&run===runManaged)result.fingerprint=toolIdentity(executable)
   const probe = (args: string[]) =>
     run(executable, args, {
       cwd,
@@ -312,6 +315,7 @@ export async function inspectCodex(
     result.reasons.push(code === 'JOB_FAILED' ? code : 'CODEX_PROBE_FAILED')
   }
   result.available = result.reasons.length === 0
+  if(result.fingerprint&&toolIdentity(executable)!==result.fingerprint)throw failure('PROFILE_CHANGED')
   return result
 }
 
@@ -516,6 +520,7 @@ export async function requestCodex(request: Request) {
   if (
     request.expectedProfile &&
     (request.expectedProfile.version !== profile.version ||
+      (m6&&request.expectedProfile.fingerprint!==profile.fingerprint) ||
       request.expectedProfile.executable !== profile.executable)
   )
     throw failure('CODEX_PROFILE_CHANGED')
@@ -530,6 +535,7 @@ export async function requestCodex(request: Request) {
       const native = request.native
       const reply = await liveCodex({
         executable: profile.executable,
+        fingerprint: profile.fingerprint,
         cwd,
         env: restrictedEnv(process.env),
         featureArgs,
@@ -584,7 +590,9 @@ export async function requestCodex(request: Request) {
         env: restrictedEnv(process.env),
         input,
         beforeStart: async () => {
+          if(m6&&toolIdentity(profile.executable!)!==profile.fingerprint)throw failure('PROFILE_CHANGED')
           await request.beforeSend?.()
+          if(m6&&toolIdentity(profile.executable!)!==profile.fingerprint)throw failure('PROFILE_CHANGED')
           progress.start()
         },
         onJsonLine: progress.onJsonLine,

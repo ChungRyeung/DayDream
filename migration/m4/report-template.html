@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DayDream · M4 Windows 작업실</title>
+<style>
+*{box-sizing:border-box}body{background:#10151d;color:#eaf0fc;margin:0;font:16px/1.7 system-ui,sans-serif;word-break:keep-all}main{max-width:950px;margin:auto;padding:6vw 4vw}h1{font-size:clamp(27px,4vw,43px);line-height:1.3;margin:15px 0}h2{font-size:21px;margin-top:2em}small,b{color:#93bbff;letter-spacing:.05em}p,li{color:#c2cee1}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}article{padding:20px;border:1px solid #334258;background:#1a2330;border-radius:10px}strong{display:block;color:#80e2c3;font-size:31px;line-height:1.5;font-variant-numeric:tabular-nums}progress{width:100%;height:7px;accent-color:#74dfbf}details{border-top:1px solid #35435a;padding:12px 0}summary{cursor:pointer;color:#b1ceff}code{overflow-wrap:anywhere;color:#a4b9d4}footer{border-top:1px solid #35435a;margin-top:2em;padding-top:1em;font-size:13px}
+</style>
+<main>
+<small>DAYDREAM　/　WINDOWS x64　/　M4</small>
+<h1>초안에서 참여 CLI까지 이어지는 작업실</h1>
+<p>네이티브 편집기에서 포트를 연결하고 사용량에서 원래 회차로 이동합니다. 분리 창은 같은 터미널을 보여 주며, 직접 입력에는 주 창의 입력권이 필요합니다. 웹 복귀는 현재 데몬의 일회용 연결을 사용합니다.</p>
+<h2>최종 시험별 통과 건수</h2><section id="checks"></section>
+<p>각 묶음의 마지막 결과만 표시합니다. Windows 시험은 별도 옵션으로 실행했습니다. 통과율은 코드 커버리지와 별개입니다.</p>
+<h2>무엇을 확인했나</h2>
+<details open><summary>편집과 실행</summary><p>웹과 네이티브의 템플릿 18종을 비교했습니다. 그래프, 좌표, 연결이 일치했습니다. 편집기와 독립 CLI를 거쳐 돌아온 뒤에도 같은 세션이며 이전 화면의 키는 거절됩니다.</p></details>
+<details open><summary>실제 Windows 창과 파일</summary><p>F11 분리, F12 고정 및 선택, 캔버스 버튼을 격리 창에서 확인했습니다. 로컬 ConPTY의 입력과 재접속, 코드 두 파일 승인·적용과 Undo를 확인했습니다. 파일 이동과 바이너리 교체도 묶음으로 적용한 뒤 복원했습니다.</p></details>
+<details><summary>배포와 복귀</summary><p>전환 ZIP을 별도 폴더에 풀고 해시, 네이티브 창과 웹 화면의 인증, 일회용 코드 재사용 거부를 확인했습니다. 사용자 프로필을 변경하지 않았습니다.</p></details>
+<h2>남은 인수 조건</h2>
+<p>실제 Ollama·Codex·Claude Code 협업, 물리 입력기와 장시간 부하 확인이 남았습니다. 외부 계정과 과금 API는 호출하지 않았습니다. 전체 앱의 속도·메모리 비교, PGO와 분기 커버리지 측정은 이번 결과에 포함하지 않았습니다.</p>
+<footer>Windows 개발판 · SHA-256<br><code id="hash"></code></footer>
+</main>
+<script>
+const report="__TELEMETRY_JSON_PLACEHOLDER__";
+const labels=["CLI · 웹 · 데몬","Rust · 문서 시험","실제 Windows 창 · PTY"];
+report.runs.forEach(([pass,total],i)=>{
+ const card=document.createElement("article"),stat=document.createElement("strong"),bar=document.createElement("progress");
+ stat.textContent=pass+" / "+total;bar.max=total;bar.value=pass;bar.setAttribute("aria-label",labels[i]);
+ card.append(labels[i],stat,bar);document.getElementById("checks").append(card);
+});
+document.getElementById("hash").textContent=report.hash;
+</script></html>

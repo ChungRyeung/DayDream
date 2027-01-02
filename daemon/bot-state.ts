@@ -1,4 +1,6 @@
 import { protectedWorkRoot } from './attempt-space.ts'
+import { m8,decide,notify } from './rust-automation.ts'
+import { isolateProject } from './rust-host.ts'
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { relative, isAbsolute } from 'node:path'
@@ -128,6 +130,7 @@ export type Entry = {
   definition?: number
 }
 export type Rule = {
+  tzdb?:string
   id: string
   botId: string
   config: Config
@@ -170,8 +173,14 @@ export const items = (s: Store, botId: string) =>
     .map((k) => s.read<Item>(itemKind, k))
     .filter((i) => i.botId === botId)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-export const saveRule = (s: Store, r: Rule) => s.save(ruleKind, r.id, r)
-export const saveBot = (s: Store, b: Bot) => s.save(botKind, b.id, b)
+export function saveRule(s: Store,r: Rule){
+  s.save(ruleKind,r.id,r)
+  if(m8)notify(s,'bot')
+}
+export function saveBot(s: Store,b: Bot){
+  s.save(botKind,b.id,b)
+  if(m8)notify(s,'bot')
+}
 export function saveItem(s: Store, i: Item, conversation = false) {
   if (conversation) {
     const b = bot(s, i.botId)
@@ -181,6 +190,7 @@ export function saveItem(s: Store, i: Item, conversation = false) {
   }
   i.version++
   s.save(itemKind, i.id, i)
+  if(m8)notify(s,'bot')
   return i
 }
 export function newItem(
@@ -200,6 +210,7 @@ export function newItem(
 }
 export function projectPin(path: string) {
   ensure(!protectedWorkRoot(path),'BOT_PROJECT_PRIVATE',403)
+  if(m8)isolateProject(path)
   const st = lstatSync(path, { bigint: true })
   ensure(st.isDirectory() && !st.isSymbolicLink(), 'BOT_PROJECT_CHANGED')
   return hashBody([path, st.dev.toString(), st.ino.toString(), st.birthtimeNs.toString()])
@@ -208,6 +219,7 @@ export async function projectRoot(home: string, path: string) {
   ensure(isAbsolute(path), 'BOT_PROJECT_REQUIRED', 400)
   const root = await checkedDirectory(path)
   ensure(!protectedWorkRoot(root),'BOT_PROJECT_PRIVATE',403)
+  if(m8)isolateProject(root)
   for (const rel of [
     relative(home, root),
     relative(root, home),
@@ -229,7 +241,13 @@ export function assertRuleModels(s: Store, b: Bot, c: Config) {
 }
 export function assertBot(s: Store, botId: string, generation: number, ruleId?: string, version?: number) {
   const b = bot(s, botId)
-  ensure(!b.paused && b.generation === generation, 'BOT_PAUSED')
+  if(m8){
+    // Re-read both records at every barrier, including after awaited model
+    // work. The pure decision key includes the generation and both revisions.
+    const r=ruleId?rule(s,ruleId):undefined
+    decide('access',{bot:botId,paused:b.paused,generation:b.generation,expected:generation,
+      rule:r&&{bot:r.botId,version:r.version,expected:version,enabled:r.enabled}},true)
+  }else ensure(!b.paused && b.generation === generation, 'BOT_PAUSED')
   requireLocalModel(b.provider, b.model)
   ensure(projectPin(b.dir) === b.project, 'BOT_PROJECT_CHANGED')
   if (ruleId) {

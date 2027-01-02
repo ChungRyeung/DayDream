@@ -79,7 +79,7 @@ test('V38 · SQLite FULL rolls back claim, partial proposal and event together; 
     assert.ok(Number.isSafeInteger(pages) && pages > 0)
     store.db.exec('PRAGMA max_page_count=' + pages)
     const large = 'x'.repeat(128 * 1024)
-    const full = { code: 'ERR_SQLITE_ERROR', errcode: 13 }
+    const full = { status: 507, message: 'PROFILE_NO_SPACE' }
     assert.throws(
       () =>
         store.claim(failed, 'run', project, input, () => {

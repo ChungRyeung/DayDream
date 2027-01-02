@@ -1,0 +1,13 @@
+[workspace]
+members = ["desktop", "terminal", "observer", "xterm-width", "rules", "platform-win", "engine", "job", "pty", "owner", "storage", "effects", "control", "client", "host"]
+resolver = "3"
+
+# vt100 only. Keep the existing JS terminal's Unicode 6 column widths.
+# widths.mjs checks the sole consumer and regenerates the MIT width table.
+[patch.crates-io]
+unicode-width = { path = "xterm-width" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

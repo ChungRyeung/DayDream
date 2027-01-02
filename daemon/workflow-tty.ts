@@ -1,4 +1,5 @@
 import {beginRoleLink,roleLinks,type ArchiveContext} from './codex-role.ts'
+import { m6, quarantineExecution, quarantined } from './rust-host.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -62,6 +63,24 @@ function allowedModel(profile: Profile, model?: string) {
   if (profile.provider === 'ollama') requireVerifiedLocal(profile, model)
 }
 
+// Trusted PC launch only. Explicit choices are scoped to the execution being
+// constructed, never written into a reusable graph, receipt or provider profile.
+export function withPcCanvasRoles<T>(plan: import('./flow-plan.ts').CanvasPlan, roles: string[], start: () => T): T {
+  if (requiresLocalInference(plan.input) || plan.input.automation || plan.automation)
+    throw new Problem(403, 'STUDIO_PC_ONLY')
+  if (roles.length > 32 || new Set(roles).size !== roles.length)
+    throw new Problem(400, 'TTY_SELECTION_INVALID')
+  for (const id of roles) {
+    const role = plan.summary.roles.find(r=>r.id===id)
+    const choice = plan.choices[id]
+    if (!roleId.safeParse(id).success || !role || role.reason || !choice || !supported(role.provider) ||
+        choice.profile.provider!==role.provider || role.localSteps || role.outputTokens ||
+        (plan.input.localOnly && role.provider!=='ollama')) throw new Problem(409, 'TTY_SELECTION_INVALID')
+    allowedModel(choice.profile,role.model)
+  }
+  return steerSelection.run(new Map(), () => selected.run([...roles], start))
+}
+
 export class Reissue extends Error {
   edit = false
   text: string
@@ -96,7 +115,7 @@ type Turn = {
   change?: Reissue
   canRepeatNow: (interactive: boolean) => boolean
   claimed?: string
-  detach?: () => void
+  detach?: () => void | Promise<void>
   prompt?: string
   placed: boolean
   submitted?: boolean
@@ -163,6 +182,7 @@ export class WorkflowTTY {
   private armed = new Map<string, string>()
   private turns = new Map<string, Turn>()
   private revision = 0
+  get version() { return this.revision }
   private recent = new Map<string, Line[]>()
   private closed = false
   planned(r: AgentRole) {
@@ -447,11 +467,22 @@ export class WorkflowTTY {
         request.native = undefined
       }
       t.finished = true
-      t.detach?.()
-      if (!this.closed && !interactive && !t.change) this.recent.set(t.role, t.lines.slice(-6))
-      this.turns.delete(role.id)
-      this.revision++
+      try {
+        if (m6 && t.detach) await this.drain(t.detach, parent, !!t.change)
+        else t.detach?.()
+      } finally {
+        if (!this.closed && !interactive && !t.change) this.recent.set(t.role, t.lines.slice(-6))
+        this.turns.delete(role.id)
+        this.revision++
+      }
     }
+  }
+  // Keep the turn claimed until Studio confirms that the entire job has
+  // stopped. A delayed shutdown must not race a replacement or slot reuse.
+  private async drain(detach: () => void | Promise<void>, parent: AbortSignal, replacing: boolean) {
+    try { await detach() } catch { quarantineExecution() }
+    if (quarantined()) throw new Problem(409, 'JOB_UNKNOWN')
+    if (replacing) parent.throwIfAborted()
   }
   async collectEdit(b:Binding,offline?:{
     image:string;instructionHash:string;results:{path:string;before:string;after:string}[];guard:()=>void
@@ -546,9 +577,13 @@ export class WorkflowTTY {
       original:t.request.files.map(f=>({path:f.path,hash:sha(f.content)})),
       writable:files.filter(p=>!t.request.readOnly?.includes(p))}
   }
-  bind(b: Binding, session: string, detach: () => void): Connection {
+  bind(b: Binding, session: string, detach: () => void | Promise<void>, claudePermission?: true): Connection {
     const t = this.get(b)
     if (!t.interactive || t.claimed) throw new Problem(409, 'TTY_IN_USE')
+    // A custom role name or a conversation-history choice cannot authorize a launch.
+    // Check the live provider before claiming the session, never a client-supplied label.
+    if (t.profile.provider === 'claude' && !claudePermission)
+      throw new Problem(403, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
     const prompt = interactivePrompt(t.request)
     t.claimed = session
     t.detach = detach
@@ -728,6 +763,13 @@ export function registerWorkflowTTY(app: FastifyInstance, engine: Engine) {
     const pending = new Map(picks.map(({ role, ...choice }) => [role, choice] as const))
     steerSelection.run(pending, () => selected.run(roles, done))
   })
+  app.post('/api/runs/:id/console', { bodyLimit: 16384 }, async (req) => {
+    if (!ownedByPC(req) || req.headers['x-canvas-recorded']) throw new Problem(403, 'STUDIO_PC_ONLY')
+    const runId = id.parse((req.params as { id: string }).id)
+    return operatorCommand(engine,runId,req.body)
+  })
+}
+export async function operatorCommand(engine: Engine, runId: string, input: unknown) {
   const request = z.discriminatedUnion('action', [
     z.strictObject({
       action: z.literal('steer'),
@@ -758,10 +800,7 @@ export function registerWorkflowTTY(app: FastifyInstance, engine: Engine) {
     z.strictObject({action:z.literal('excerpt'),role:roleId,attempt:id,call:id,requestId:id,
       fingerprint:z.string().regex(/^[a-f0-9]{64}$/),allow:z.boolean()}),
   ])
-  app.post('/api/runs/:id/console', { bodyLimit: 16384 }, async (req) => {
-    if (!ownedByPC(req) || req.headers['x-canvas-recorded']) throw new Problem(403, 'STUDIO_PC_ONLY')
-    const runId = id.parse((req.params as { id: string }).id)
-    const body = request.parse(req.body)
+    const body = request.parse(input)
     if(body.action==='disconnectQuestion'){
       const live=getOperator(engine,runId)
       const r=engine.store.get(runId)
@@ -820,5 +859,4 @@ export function registerWorkflowTTY(app: FastifyInstance, engine: Engine) {
       live.tty.rearm(r, body.interactive)
     } else live.tty.restart({ ...body, runId }, body.text, body.interactive)
     return { ok: true }
-  })
 }

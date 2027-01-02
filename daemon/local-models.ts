@@ -11,6 +11,8 @@ import { clean, looksSecret, Problem } from '../shared/contracts.ts'
 import { hashBody, sha } from '../shared/local.ts'
 import type { Profile, ProviderRequest, Proposal } from './provider-types.ts'
 import { runManaged } from './runner.ts'
+import { m6 } from './rust-host.ts'
+import { linkImage, nativeOwner, type LocalRequest } from './rust-local.ts'
 import { providerProgress, safeAssistantFragment } from './provider-progress.ts'
 import { approvedPath, checkedDirectory, textFile, type TextFile } from './workspace.ts'
 import { parseRole, restrictEdits, roleInput } from './role-output.ts'
@@ -19,7 +21,7 @@ import {reserveLocalMemory,localEstimate} from './local-memory.ts'
 
 type Local = 'ollama' | 'lmstudio'
 type Json = Record<string, unknown>
-type Owner = { executable: string; version: string | null; identity: string; linkDisabled?: boolean }
+type Owner = { executable: string; version: string | null; identity: string; linkDisabled?: boolean; linkImage?: string }
 type Model = { name: string; size: number; digest: string; context: number; researchOnly?: true }
 const ports = { ollama: 11434, lmstudio: 1234 }
 const host = '127.0.0.1'
@@ -84,13 +86,25 @@ export function linkDisabled(status: unknown) {
     (status.peers === undefined || (Array.isArray(status.peers) && !status.peers.length))
   )
 }
-async function checkLink(signal: AbortSignal) {
+async function checkLink(signal: AbortSignal): Promise<Pick<Owner,'linkDisabled'|'linkImage'>> {
   try {
     const exe = join(homedir(), '.lmstudio', 'bin', 'lms.exe')
-    if (!(await lstat(exe)).isFile() || (await realpath(exe)).toLowerCase() !== exe.toLowerCase())
-      return false
+    const pin = async () => {
+      const stat = await lstat(exe,{bigint:true})
+      check(stat.isFile() && (await realpath(exe)).toLowerCase() === exe.toLowerCase(), 'LOCAL_LINK_UNVERIFIED')
+      return [stat.dev,stat.ino,stat.size,stat.mode,stat.mtimeNs,stat.ctimeNs].join(':')
+    }
+    const identity = await pin()
+    const image = await linkImage(exe, signal)
+    const recheck = async () => check(await pin() === identity, 'LOCAL_LINK_UNVERIFIED')
+    if (m6) {
+      check(image, 'LOCAL_LINK_UNVERIFIED')
+      await mkdir(bin, {recursive:true})
+      await checkedDirectory(bin)
+    }
     const result = await runManaged(exe, ['link', 'status', '--json'], {
       cwd: bin,
+      beforeStart: recheck,
       env: {
         ...env,
         USERPROFILE: homedir(),
@@ -101,12 +115,21 @@ async function checkLink(signal: AbortSignal) {
       timeoutMs: 6_000,
       maxBytes: 65536,
     })
-    return result.code === 0 && linkDisabled(parse(result.stdout))
+    await recheck()
+    return {
+      linkDisabled: result.code === 0 && linkDisabled(parse(result.stdout)),
+      ...(image ? { linkImage: hashBody([identity,image]) } : {}),
+    }
   } catch {
-    return false
+    return { linkDisabled:false }
   }
 }
 async function verifyOwner(provider: Local, peer: number, signal: AbortSignal): Promise<Owner> {
+  if(m6){
+    const owner=await nativeOwner(provider,peer,signal)
+    check(owner,'LOCAL_OWNER_UNVERIFIED')
+    return provider==='lmstudio' ? {...owner,...await checkLink(signal)} : owner
+  }
   compiled ??= buildOwner().catch((error) => {
     compiled = undefined
     throw error
@@ -124,8 +147,20 @@ async function verifyOwner(provider: Local, peer: number, signal: AbortSignal): 
     executable,
     version: version || null,
     identity: hashBody({ executable, pid, started }),
-    ...(provider === 'lmstudio' ? { linkDisabled: await checkLink(signal) } : {}),
+    ...(provider === 'lmstudio' ? await checkLink(signal) : {}),
   }
+}
+
+// LM Link changes do not require the server to restart. Re-read the signed
+// status command before every LM Studio prompt, then check the actual TCP pair.
+async function authorize(provider: Local, peer: number, signal: AbortSignal, owner: Owner, op: LocalRequest) {
+  if(provider==='lmstudio' && op.method==='POST'){
+    const link=await checkLink(signal)
+    check(owner.linkDisabled && link.linkDisabled && link.linkImage && owner.linkImage===link.linkImage,
+      'LOCAL_LINK_UNVERIFIED')
+  }
+  const live=await nativeOwner(provider,peer,signal,op)
+  check(live && owner.identity===live.identity,'LOCAL_CONNECTION_CHANGED')
 }
 
 // /api/show describes a local GGUF with a concrete content-addressed FROM.
@@ -143,8 +178,8 @@ async function localWeights(path: string, size: number) {
   }
 }
 
-type Endpoint = { port: number; owner: typeof verifyOwner; weights: typeof localWeights }
-type Call = (path: string, body?: Json, received?: (bytes: number) => void, overflow?:(text:string)=>void) => Promise<Json>
+type Endpoint = { port: number; owner: typeof verifyOwner; weights: typeof localWeights; authorize?: typeof authorize }
+type Call = (path: string, body?: Json, received?: (bytes: number) => void, overflow?:(text:string)=>void, ready?:()=>void) => Promise<Json>
 
 // Reassemble the same final message used by the single-response validator.
 // Do not surface partial text, which may include a split secret or reasoning.
@@ -239,15 +274,23 @@ async function session<T>(
     const peer = socket.localPort
     const inspectOwner = () => endpoint.owner(provider, peer, signal)
     const owner = await inspectOwner()
-    const call: Call = async (path, body, received, overflow) => {
+    const call: Call = async (path, body, received, overflow, ready) => {
       check(!signal.aborted, 'CANCELLED')
+      const method=body ? 'POST' : 'GET'
+      if(endpoint.authorize){
+        await endpoint.authorize(provider,peer,signal,owner,{method,path})
+        check(!signal.aborted,'CANCELLED')
+        check(!socket.destroyed && socket.writable && socket.remoteAddress===host && socket.remotePort===port &&
+          socket.localPort===peer && socket.localAddress===host,'LOCAL_CONNECTION_CHANGED')
+        ready?.()
+      }
       const bytes = body ? Buffer.from(JSON.stringify(body)) : undefined
       const req = request({
         host,
         port,
         agent,
         path,
-        method: bytes ? 'POST' : 'GET',
+        method,
         signal,
         headers: bytes ? { 'Content-Type': 'application/json', 'Content-Length': bytes.length } : {},
       })
@@ -1110,6 +1153,7 @@ export function localAdapter(provider: Local, endpoint: Endpoint) {
             body,
             progress.received,
             text=>truncated(input,text,'transport_limit'),
+            checkInput,
           )
           check(!signal.aborted, 'CANCELLED')
           const { proposal, usage } = turn(provider, response, model, limit, context,input)
@@ -1135,7 +1179,8 @@ export function localAdapter(provider: Local, endpoint: Endpoint) {
 }
 function installed(provider: Local) {
   check(provider === 'ollama' || provider === 'lmstudio', 'LOCAL_PROFILE_CHANGED')
-  return localAdapter(provider, { port: ports[provider], owner: verifyOwner, weights: localWeights })
+  return localAdapter(provider, { port: ports[provider], owner: verifyOwner, weights: localWeights,
+    authorize: m6 ? authorize : undefined })
 }
 export async function probeLocal(provider: Local): Promise<Profile> {
   return installed(provider).probe()

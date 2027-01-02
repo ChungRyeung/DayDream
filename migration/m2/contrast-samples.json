@@ -1,0 +1,243 @@
+{
+  "baseline": "746d49d157fb0a409df37ff38ba0c9ed191e698c",
+  "nativeSha256": "5bc8abd08efd555f5e9f7f514c9e52ed4cd7c2047ff67be82c9c23af25fa340a",
+  "protocol": 2,
+  "machine": {
+    "arch": "x64",
+    "windows": "10.0.26300",
+    "cpus": 16,
+    "node": "v26.13.0",
+    "playwright": "1.66.1",
+    "chrome": "159.0.8154.113"
+  },
+  "workload": {
+    "viewport": {
+      "width": 1360,
+      "height": 840
+    },
+    "cols": 54,
+    "rows": 11,
+    "rounds": 18,
+    "blocksPerPane": 36,
+    "bytesPerPane": 1836,
+    "sha256PerPane": "a8c90073854459164f6fb39a5a32ed9b4002374a2938dd04b065b6bb57066cb9",
+    "nodesPerPane": 2,
+    "edgesPerPane": 1,
+    "selectionChanges": "round modulo pane count"
+  },
+  "scope": [
+    "Paired independent processes. One new headless Chrome tree with pinned web canvas and xterm versus one hidden --observe-check child rendering via Q. No daemon or PTY included.",
+    "Private bytes are committed allocations, not resident memory. Aggregate Chrome includes the browser, renderers and GPU. No empty-browser subtraction.",
+    "Replay times have different completion boundaries: xterm writes + animation frame vs NativeWire pipe + render acknowledgement. Not input latency, FPS, or a like-for-like speed ratio.",
+    "Idle samples are short and include background effects. No claim about the whole product, steady-state usage or a visible desktop."
+  ],
+  "samples": [
+    {
+      "repeat": 1,
+      "panes": 1,
+      "order": [
+        "native",
+        "web"
+      ],
+      "idleMs": 1189.316,
+      "web": {
+        "count": 7,
+        "privateBytes": 299581440,
+        "handles": 3315,
+        "idleCpuMs": 0,
+        "replayMs": 326.2
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 68329472,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 483.603
+      }
+    },
+    {
+      "repeat": 1,
+      "panes": 4,
+      "order": [
+        "web",
+        "native"
+      ],
+      "idleMs": 1179.177,
+      "web": {
+        "count": 7,
+        "privateBytes": 342155264,
+        "handles": 3267,
+        "idleCpuMs": 0,
+        "replayMs": 570.9
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 67469312,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 521.512
+      }
+    },
+    {
+      "repeat": 1,
+      "panes": 8,
+      "order": [
+        "web",
+        "native"
+      ],
+      "idleMs": 1232.953,
+      "web": {
+        "count": 7,
+        "privateBytes": 365051904,
+        "handles": 3321,
+        "idleCpuMs": 31.25,
+        "replayMs": 732.3
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 67260416,
+        "handles": 373,
+        "idleCpuMs": 0,
+        "replayMs": 573.977
+      }
+    },
+    {
+      "repeat": 2,
+      "panes": 8,
+      "order": [
+        "native",
+        "web"
+      ],
+      "idleMs": 1180.592,
+      "web": {
+        "count": 7,
+        "privateBytes": 368906240,
+        "handles": 3323,
+        "idleCpuMs": 0,
+        "replayMs": 875.3
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 67473408,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 1183.459
+      }
+    },
+    {
+      "repeat": 2,
+      "panes": 1,
+      "order": [
+        "web",
+        "native"
+      ],
+      "idleMs": 1216.689,
+      "web": {
+        "count": 7,
+        "privateBytes": 297598976,
+        "handles": 3316,
+        "idleCpuMs": 0,
+        "replayMs": 627.6
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 67158016,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 658.193
+      }
+    },
+    {
+      "repeat": 2,
+      "panes": 4,
+      "order": [
+        "native",
+        "web"
+      ],
+      "idleMs": 1206.468,
+      "web": {
+        "count": 7,
+        "privateBytes": 344907776,
+        "handles": 3290,
+        "idleCpuMs": 31.25,
+        "replayMs": 492.2
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 67321856,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 1260.405
+      }
+    },
+    {
+      "repeat": 3,
+      "panes": 4,
+      "order": [
+        "web",
+        "native"
+      ],
+      "idleMs": 1200.634,
+      "web": {
+        "count": 7,
+        "privateBytes": 341458944,
+        "handles": 3291,
+        "idleCpuMs": 0,
+        "replayMs": 543
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 67743744,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 713.777
+      }
+    },
+    {
+      "repeat": 3,
+      "panes": 8,
+      "order": [
+        "web",
+        "native"
+      ],
+      "idleMs": 1188.8,
+      "web": {
+        "count": 7,
+        "privateBytes": 370442240,
+        "handles": 3335,
+        "idleCpuMs": 0,
+        "replayMs": 901.1
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 68546560,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 630.558
+      }
+    },
+    {
+      "repeat": 3,
+      "panes": 1,
+      "order": [
+        "native",
+        "web"
+      ],
+      "idleMs": 1166.491,
+      "web": {
+        "count": 7,
+        "privateBytes": 300023808,
+        "handles": 3297,
+        "idleCpuMs": 0,
+        "replayMs": 325.2
+      },
+      "native": {
+        "count": 1,
+        "privateBytes": 68222976,
+        "handles": 371,
+        "idleCpuMs": 0,
+        "replayMs": 509.934
+      }
+    }
+  ]
+}

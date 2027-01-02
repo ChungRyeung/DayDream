@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { host, port, version } from '../shared/contracts.ts'
 import { challenge, hashBody, home, sha, tokenPath } from '../shared/local.ts'
 import { enableRemote, type RemoteOptions } from './remote.ts'
+import {m8} from '../daemon/rust-host.ts'
+import {automationEnabled,m9} from '../daemon/native-cutover.ts'
+import {policy,reconcile,retryPermitted,routeTemplate,type ApiPlan} from './rust-cli.ts'
 
 const origin = 'http://' + host + ':' + port + '/api'
 const journal = join(home, 'outbox')
@@ -23,6 +26,17 @@ export async function connect() {
   const proof = await hello.json().catch(() => null)
   if (!/^[0-9a-f]{64}$/.test(token) || proof?.proof !== challenge(token, nonce))
     throw new Error('WRONG_DAEMON')
+  const policies=new Map<string,ApiPlan>()
+  async function plan(path:string,post:boolean){
+    const key=(post?'POST ':'GET ')+routeTemplate(path)
+    let value=policies.get(key)
+    if(!value){
+      value=await policy(path,post)
+      if(policies.size>=128)policies.clear()
+      policies.set(key,value)
+    }
+    return value
+  }
   async function api<T>(path: string, body?: object, key?: string, recorded?:{nonce?:string}): Promise<T> {
     const headers: Record<string, string> = { 'X-Canvas': token }
     if (body) headers['Content-Type'] = 'application/json'
@@ -33,7 +47,7 @@ export async function connect() {
       method: body ? 'POST' : 'GET',
       body: body ? JSON.stringify(body) : undefined,
       headers,
-      signal:
+      signal:m8?AbortSignal.timeout((await plan(path,!!body)).timeout):
         /^\/(?:providers|flows\/(?:plan|run)$|runs$|runs\/[^/]+\/(?:prepare|retry|withdraw)|bots\/[^/]+\/resume$|bot-automations\/[^/]+\/toggle$|plan|sessions|questions|preview)/.test(
           path,
         )
@@ -51,6 +65,7 @@ export async function connect() {
   async function send<T>(path: string, body: object, onJournal?: (key: string) => void,
     consentRetry?:(message:string)=>Promise<boolean>): Promise<T> {
     const key = randomUUID()
+    const route=m8?await plan(path,true):undefined
     mkdirSync(journal, { recursive: true })
     const entry = { key, owner: 'pc', path, hash: hashBody(body), time: new Date().toISOString() }
     const receipt = join(journal, key)
@@ -59,17 +74,25 @@ export async function connect() {
     else console.error('요청 키 ' + key)
     const raw=JSON.stringify(body)
     const intent={key,path,hash:sha(raw)}
-    const record=!!consentRetry && /^\/(runs|sessions\/[a-f0-9-]+\/messages|runs\/[a-f0-9-]+\/retry)$/.test(path)
+    const record=!!consentRetry && (route?route.record:/^\/(runs|sessions\/[a-f0-9-]+\/messages|runs\/[a-f0-9-]+\/retry)$/.test(path))
       && (await api<{features:string[]}>('/health')).features.includes('web_outbox')
     if(record)await api('/ui/outbox',intent)
     const ack=async()=>{if(record)await api('/ui/outbox/ack',{key,hash:intent.hash}).catch(()=>{})}
     const deliver=async()=>{
       try{return await api<T>(path,JSON.parse(raw),key,record?{}:undefined)}
       catch(error){
+        const status=(error as {status?:number}).status
+        if(route?.action&&(!status||status>=500)){
+          const settled=await reconcile<T>(api,path,key,entry.hash).catch(()=>undefined)
+          if(settled!==undefined)return settled
+          // Keep the local request key outstanding. No blind retransmission.
+          throw error
+        }
         if(!record||!consentRetry||(error as {status?:number}).status)throw error
         const rows=await api<{key:string;path:string;hash:string;unreceived?:boolean}[]>('/ui/outbox')
         if(!rows.some(r=>r.key===key&&r.hash===intent.hash&&r.path===path&&r.unreceived)||
           !await consentRetry('데몬에 미접수된 요청입니다. 같은 키와 내용으로 한 번만 다시 전송할까요?\n'+key+' · '+path+' · '+intent.hash))throw error
+        if(m8&&!await retryPermitted(path,record,true,rows,intent))throw error
         const {nonce}=await api<{nonce:string}>('/ui/outbox/retry',{...intent,confirm:true})
         return api<T>(path,JSON.parse(raw),key,{nonce})
       }
@@ -99,8 +122,9 @@ export function acknowledge(key: string) {
 export async function up(remote?: RemoteOptions) {
   try {
     const { api } = await connect()
-    const info = await api<{ version: string }>('/health')
-    if (info.version !== version) throw new Error('VERSION_MISMATCH')
+    const info = await api<{ version: string;engine?:string;schedulerActive?:boolean }>('/health')
+    if (info.version !== version||m9&&info.engine!=='M9') throw new Error('VERSION_MISMATCH')
+    if(m9&&automationEnabled&&!info.schedulerActive)throw new Error('M9_SCHEDULER_RESTART')
     if (remote) await enableRemote(api, remote)
     return remote ? { ...info, remote } : info
   } catch (e) {
