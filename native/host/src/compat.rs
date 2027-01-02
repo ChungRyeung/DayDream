@@ -156,12 +156,28 @@ fn read(core: &Core, target: &str, snapshot_epoch: &str) -> Result<Value> {
     let now = chrono::Utc::now().timestamp_millis();
     let path = target.split_once('?').map_or(target, |(path, _)| path);
     match path {
-        "/api/health" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"engine":"Rust",
+        "/api/capabilities" => Ok(json!({
+            "version":env!("CARGO_PKG_VERSION"),"engine":"Rust","auth":"PC bearer",
+            "get":["/api/capabilities","/api/health","/api/providers","/api/lifecycle","/api/ui/questions",
+                "/api/flows","/api/flows/{id}","/api/flows/{id}/versions","/api/flows/{id}/versions/1",
+                "/api/subflows","/api/usage/dashboard","/api/runs","/api/runs/snapshot","/api/events",
+                "/api/runs/{id}","/api/runs/{id}/events","/api/runs/{id}/live","/api/runs/{id}/decision-state",
+                "/api/runs/{id}/usage","/api/runs/{id}/diff","/api/runs/{id}/final","/api/runs/{id}/corrections",
+                "/api/runs/{id}/context","/api/runs/{id}/checks","/api/runs/{id}/hooks","/api/requests/{key}"],
+            "preview":["/api/flows/validate","/api/flows/plan","/api/runs/{id}/retry/preview"],
+            "post":["/api/runs/{id}/live","/api/runs/{id}/pause","/api/runs/{id}/resume","/api/runs/{id}/human",
+                "/api/runs/{id}/cancel","/api/runs/{id}/retry"],
+            "controlHeaders":["X-DayDream-Control","Idempotency-Key"],"cliInput":false,"startsModel":false,"apply":false,
+            "recovery":"Review the request receipt before any new action. A missing receipt alone does not prove non-delivery."
+        })),
+        "/api/health" => Ok(
+            json!({"version":env!("CARGO_PKG_VERSION"),"engine":"Rust","capabilities":"/api/capabilities",
             "pid":std::process::id(),"ready":!core.shutdown,"schedulerActive":core.bots.enabled(),
             "scopes":["proposal_only","applicable","read_only"],"edition":"native",
             "features":["canvas","usage","subflows","flow-preview","event-batches","redacted-diff","request-receipts"],"readOnly":true,
             "pcControl":{"epoch":snapshot_epoch,"header":"X-DayDream-Control",
-                "requiresIdempotencyKey":true,"actions":["cancel","human","pause","resume","retry-prepare"]}})),
+                "requiresIdempotencyKey":true,"actions":["cancel","human","pause","resume","retry-prepare"]}}),
+        ),
         "/api/providers" => Ok(json!({"providers":(["codex","claude","ollama"].map(|name|
             json!({"id":name,"available":dd_pty::available(name),"login":null}))),
             "localProbeOnly":true,"redacted":true})),
@@ -400,6 +416,167 @@ mod tests {
             core.call("start", &[&doc.to_string()]).unwrap_err(),
             "RESOURCE_REVIEW_REQUIRED"
         );
+        core.call("session", &["pin", &id, "private design decision", "24"])
+            .unwrap();
+        let pins: Value = serde_json::from_str(
+            &core
+                .call("resource", &["pins", repo.to_str().unwrap()])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pins[0]["text"], "private design decision");
+        assert_eq!(
+            core.call("resource", &["pins", root.to_str().unwrap()])
+                .unwrap(),
+            "[]"
+        );
+        let pin = &pins[0]["id"];
+        doc["nodes"][2]["config"]["nodes"][0]["config"]["memoryIds"] = json!([pin]);
+        doc["nodes"].as_array_mut().unwrap().push(
+            json!({"id":"audit","kind":"Agent","config":{"role":"review","provider":"codex"}}),
+        );
+        doc["edges"].as_array_mut().unwrap().extend([
+            edge("check.final", "audit.target"),
+            edge("ws.workspace", "audit.workspace"),
+            edge("audit.findings", "ok.reviews"),
+        ]);
+        let mixed = core.call("start", &[&doc.to_string()]).unwrap();
+        crate::decisions::exercise(&core, &repo, &mixed);
+        let hook = home.join("review.py");
+        fs::write(&hook, "print('review only')").unwrap();
+        let hook = hook.to_str().unwrap();
+        let info = core.call("resource", &["inspect", hook]).unwrap();
+        let key = core
+            .call(
+                "resource",
+                &["add", "hook", "review", hook, info.lines().next().unwrap()],
+            )
+            .unwrap();
+        let mut with_hooks = doc.clone();
+        with_hooks["nodes"][2]["config"]["nodes"][0]["config"]["hooks"] = json!([key]);
+        let hooked = core.call("start", &[&with_hooks.to_string()]).unwrap();
+        let args = [
+            "policy",
+            &hooked,
+            "part__edit",
+            &key,
+            "",
+            "beforeModel",
+            "10",
+            "once",
+        ];
+        let policy: Value = serde_json::from_str(&core.call("hook", &args).unwrap()).unwrap();
+        assert_eq!(policy["eligible"], true);
+        let ticket = core
+            .call("hook", &["preview", &hooked, "part__edit", &key])
+            .unwrap();
+        assert!(ticket.contains("beforeModel"));
+        core.call(
+            "hook",
+            &[
+                "policy",
+                &hooked,
+                "part__edit",
+                &key,
+                policy["rule"]["revision"].as_str().unwrap(),
+                "beforeModel",
+                "10",
+                "revoked",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            core.call(
+                "hook",
+                &[
+                    "run",
+                    &hooked,
+                    "part__edit",
+                    &key,
+                    ticket.lines().next().unwrap()
+                ]
+            )
+            .unwrap_err(),
+            "HOOK_REVOKED"
+        );
+        assert!(!core.runs[&mixed].shareable());
+        let key = core.runs[&mixed].attempt("part__edit").unwrap().to_owned();
+        let local = core.call("task", &[&mixed, "part__edit", &key]).unwrap();
+        assert!(
+            local.contains("private design decision")
+                && local.contains("private sample instructions")
+        );
+        let flow = core.runs[&mixed].flow();
+        let base = core.runs[&mixed].folder().parent().unwrap();
+        crate::resources::guard_handoff(base, flow, "approved summary").unwrap();
+        assert_eq!(
+            crate::resources::guard_handoff(base, flow, "summary private design decision")
+                .unwrap_err(),
+            "LOCAL_MATERIAL_IN_HANDOFF"
+        );
+        // Validate before reaching the terminal. This fixture opens no
+        // provider or process, so an ordinary manual message reaches
+        // TERMINAL_CLOSED while protected text cannot reach that boundary.
+        let audit = core.runs[&mixed].attempt("audit").unwrap().to_owned();
+        let protected = "private design decision";
+        for (op, args) in [
+            ("input", vec!["audit", protected, audit.as_str()]),
+            ("team", vec!["place", "audit", protected, audit.as_str()]),
+            (
+                "team",
+                vec!["post", "part__edit", "audit", protected, &key, &audit],
+            ),
+            (
+                "team",
+                vec!["relay", "part__edit", "audit", protected, &key, &audit],
+            ),
+        ] {
+            let mut fields = vec![mixed.as_str()];
+            fields.extend(args);
+            assert_eq!(
+                core.call(op, &fields).unwrap_err(),
+                "LOCAL_MATERIAL_IN_HANDOFF"
+            );
+        }
+        assert_eq!(
+            core.call(
+                "team",
+                &[
+                    &mixed,
+                    "relay",
+                    "part__edit",
+                    "audit",
+                    "summary",
+                    &key,
+                    &audit
+                ]
+            )
+            .unwrap_err(),
+            "LOCAL_RELAY_REVIEW_REQUIRED"
+        );
+        assert_eq!(
+            core.call("input", &[&mixed, "audit", "safe message", &audit])
+                .unwrap_err(),
+            "TERMINAL_CLOSED"
+        );
+        assert_eq!(
+            core.call("input", &[&mixed, "part__edit", protected, &key])
+                .unwrap_err(),
+            "TERMINAL_CLOSED"
+        );
+        doc["nodes"][6]["config"]["memoryIds"] = json!([pin]);
+        assert!(
+            core.call("start", &[&doc.to_string()])
+                .unwrap_err()
+                .starts_with("LOCAL_RESOURCE_ONLY")
+        );
+        core.call("session", &["unpin", &id, pins[0]["pin"].as_str().unwrap()])
+            .unwrap();
+        assert_eq!(
+            core.call("task", &[&mixed, "part__edit", &key])
+                .unwrap_err(),
+            "REVIEW_MEMORY"
+        );
         fs::write(file, "modified").unwrap();
         assert_eq!(
             core.call("task", &[&id, "part__edit", &attempt])
@@ -408,6 +585,46 @@ mod tests {
         );
     }
     fn exercise_controls(core: &mut Core, doc: &Value) {
+        // Use the same wire boundary as both desktops, including the new
+        // drill-down filters. Calling usage::command directly misses this.
+        let mut query = Request {
+            method: "POST".into(),
+            target: "/rpc".into(),
+            headers: HashMap::new(),
+            body: serde_json::to_vec(&(
+                "usage",
+                [
+                    "desk", "overview", "7d", "tokens", "*", "*", "*", "all", "", "", "", "0", "*",
+                    "",
+                ],
+            ))
+            .unwrap(),
+        };
+        let dashboard = rpc(&query, |op, fields| core.call(op, fields));
+        let (ok, body): (bool, String) = serde_json::from_slice(&dashboard.body).unwrap();
+        assert!(ok && body.starts_with('{'), "{body}");
+        query.body = serde_json::to_vec(&("start", [""; 14])).unwrap();
+        let blocked = rpc(&query, |_, _| panic!("too many fields"));
+        assert_eq!(
+            serde_json::from_slice::<(bool, String)>(&blocked.body)
+                .unwrap()
+                .1,
+            "INVALID_RPC"
+        );
+        let stale = core.call("outbox", &["reserve", "start", ""]).unwrap();
+        let result = core.call("outbox", &["inspect", &stale]).unwrap();
+        assert!(result.contains("not_received"));
+        assert!(outbox::deliver(core, Some(&stale), "start", |_| panic!("late delivery")).is_err());
+        let delivered = core.call("outbox", &["reserve", "answer", ""]).unwrap();
+        let lost = outbox::deliver(core, Some(&delivered), "answer", |_| {
+            Ok("private answer".into())
+        })
+        .unwrap();
+        assert_eq!(lost, "private answer");
+        assert!(outbox::deliver(core, Some(&delivered), "answer", |_| panic!("replay")).is_err());
+        let receipt = core.call("request", &[&delivered]).unwrap();
+        assert!(receipt.contains("completed") && !receipt.contains("private answer"));
+        assert!(read(core, "/api/capabilities", "new").unwrap()["post"].is_array());
         let mut controls = control::Controls::default();
         let mut req = Request {
             method: "POST".into(),
@@ -437,6 +654,10 @@ mod tests {
         assert_eq!(before, core.runs.len());
 
         let id = core.call("start", &[&doc.to_string()]).unwrap();
+        let decision: Value =
+            serde_json::from_str(&core.call("decision", &[&id]).unwrap()).unwrap();
+        assert_eq!(decision["state"], core.runs[&id].state());
+        assert_eq!(decision["generation"], 0);
         let live_url = format!("/api/runs/{id}/live");
         let rev = core.runs[&id].live_revision();
         req.target = live_url.clone();
@@ -476,6 +697,20 @@ mod tests {
         req.body = json!({"action":"resume","revision":live["revision"]})
             .to_string()
             .into_bytes();
+        // Even failed deliveries have receipts. A corrected payload must use
+        // a new key and may not overwrite a prior outcome across restarts.
+        controls = control::Controls::load(core).unwrap();
+        assert_eq!(
+            controls.dispatch(core, &req, "new").body,
+            b"IDEMPOTENCY_CONFLICT"
+        );
+        assert_eq!(
+            controls
+                .receipt(core, &req.headers["idempotency-key"])
+                .unwrap()["receipt"]["status"],
+            "error"
+        );
+        set_key(&mut req, 20);
         assert_eq!(controls.dispatch(core, &req, "new").status, 200);
         assert!(!core.runs[&id].team_paused());
         let node = "part__edit";
@@ -529,6 +764,7 @@ mod tests {
         req.body = json!({"role":node,"stateVersion":version,"planHash":preview["planHash"]})
             .to_string()
             .into_bytes();
+        set_key(&mut req, 21);
         for _ in 0..2 {
             assert_eq!(controls.dispatch(core, &req, "new").status, 200);
         }
@@ -583,6 +819,7 @@ mod tests {
         req.body = answer("stale");
         assert_eq!(controls.dispatch(core, &req, "new").status, 409);
         req.body = answer(question);
+        set_key(&mut req, 22);
         let reply = controls.dispatch(core, &req, "new");
         assert_eq!(reply.status, 200);
         assert!(
@@ -599,6 +836,7 @@ mod tests {
         req.body = json!({"stateVersion":core.runs[&id].live_revision()})
             .to_string()
             .into_bytes();
+        set_key(&mut req, 23);
         assert_eq!(controls.dispatch(core, &req, "new").status, 200);
         assert_eq!(core.runs[&id].state(), "cancelled");
         req.headers

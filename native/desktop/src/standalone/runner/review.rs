@@ -1,5 +1,7 @@
 //! File-level review and reversible staging in the current workflow inspector.
+mod batch;
 mod files;
+mod lines;
 mod retention;
 use super::*;
 use crate::standalone::ui::Page;
@@ -13,6 +15,9 @@ impl State {
     ) -> Reply<()> {
         if cmd.starts_with("rt.rv_project_files") {
             return self.file_operation(cmd, args);
+        }
+        if cmd.starts_with("rt.rv_project_batch") {
+            return self.batch_action(cmd, args);
         }
         let folder = &self.project.dir;
         let key = || self.runner.field(args);
@@ -165,6 +170,8 @@ impl Runner {
 
 #[derive(Default)]
 pub(super) struct Review {
+    batch: batch::Batch,
+    side: &'static str,
     retention: serde_json::Value,
     page: &'static str,
     stamp: String,
@@ -220,6 +227,9 @@ impl Runner {
         Ok(body)
     }
     pub(super) fn review_action(&mut self, cmd: &str, args: &[String]) -> Reply<String> {
+        if cmd.starts_with("rt.rv_line") {
+            return self.line_action(cmd, args);
+        }
         if cmd.starts_with("rt.rv_ret") {
             return self.retention_action(cmd, args);
         }
@@ -295,6 +305,21 @@ impl Runner {
                 }
             }
             "rt.rv_plan" if page == "changes" => {
+                let mut reason = String::new();
+                if self.snap.state == "review" && !self.review.selected.is_empty() {
+                    let reply = call(
+                        "review",
+                        &[
+                            "required",
+                            id,
+                            &self.review.stamp,
+                            &self.review.selected.join("\n"),
+                        ],
+                    )?;
+                    let (files, notes) = super::desk::requirements(&reply)?;
+                    reason = notes;
+                    self.review.selected = files;
+                }
                 let changes = self.selected_diff()?;
                 let undo = self.snap.state == "applied";
                 if !undo && self.review.selected.len() == self.review.rows.len() {
@@ -305,7 +330,7 @@ impl Runner {
                 } else {
                     "선택한 변경만 작업 사본에 남기고 검사를 다시 진행합니다. 선택 전 파일은 체크포인트로 보존합니다."
                 };
-                self.data = displayable(format!("{message}\n\n{changes}"))?;
+                self.data = displayable(format!("{message}\n{reason}\n\n{changes}"))?;
                 self.review.page = if undo { "undo" } else { "select" };
             }
             "rt.rv_confirm" if matches!(page, "undo" | "select") => {
@@ -454,6 +479,12 @@ impl Runner {
         Ok(String::new())
     }
     pub(super) fn review_page(&self) -> Page {
+        if self.review.page.starts_with("batch") {
+            return self.batch_page();
+        }
+        if self.review.page == "lines" {
+            return self.line_page();
+        }
         let r = &self.review;
         if r.is_retention() {
             return self.retention_page();
@@ -514,11 +545,10 @@ impl Runner {
                         q.btn("누적 비교", "rt.rv_report")
                     } else {
                         q.btn("파일 차이", "rt.rv_view");
+                        q.btn("줄별 코드 리뷰", "rt.rv_lines");
                         if self.snap.state == "review" {
                             q.btn("수정 요청", "rt.rv_revise");
-                            if !self.snap.competing {
-                                q.btn("선택 변경 검토", "rt.rv_plan")
-                            }
+                            q.btn("선택 변경 검토", "rt.rv_plan")
                         }
                         if self.snap.state == "applied" {
                             q.btn("선택 복원 검토", "rt.rv_plan")

@@ -83,12 +83,13 @@ impl Live {
         self.tiles = Tiles::decode(&data, key(&graph.run), keys);
         serde_json::from_str::<serde_json::Value>(&data).ok()?["split"]
             .as_u64()
-            .filter(|n| (28..=67).contains(n))
+            .filter(|n| (28..=70).contains(n))
             .map(|n| n as f32 / 100.)
     }
     pub(crate) fn persist(&self, split: f32) {
         if self.control && self.tiles.run != 0 && !cfg!(test) {
             crate::prefs::save("terminals", &self.tiles.encode(split));
+            crate::layouts::resized((split * 100.).round() as u8, self.tile_mode());
         }
     }
     pub(crate) fn pinned(&self, i: usize) -> bool {

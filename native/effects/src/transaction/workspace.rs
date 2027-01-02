@@ -72,6 +72,15 @@ impl TestCopy {
     }
 }
 impl Workspace {
+    /// Read a selected file for PC policy review using the exact pinning,
+    /// reparse point, UTF-8 and stream checks used to create a workspace.
+    /// Missing files are reported separately from empty files.
+    pub fn policy_image(root: &Path, relative: &str) -> Result<Option<Vec<u8>>> {
+        let (_, _pins) = folder(root)?;
+        let (image, _parents) = inspect(&root.join(valid_path(relative)?))?;
+        Ok(image.exists().then_some(image.bytes))
+    }
+
     /// Create a single-use selection, including proposed new text files.
     pub fn create(root: &Path, run_dir: &Path, files: &[String]) -> Result<Self> {
         let (_, _home) = folder(run_dir)?;
@@ -220,6 +229,19 @@ impl Workspace {
     /// post-apply mode compare disk evidence with the committed receipt first.
     pub fn test_copy(&self, target: &Path, committed: bool) -> Result<TestCopy> {
         self.check_copy(target, committed, None)
+    }
+    /// Derive a private checker slot for this workspace, including a
+    /// competing candidate's own log parent.
+    pub fn folder_for_check(&self, nonce: &str) -> Result<PathBuf> {
+        require(
+            nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+            UNSAFE,
+        )?;
+        Ok(self
+            .log
+            .parent()
+            .ok_or(UNSAFE)?
+            .join(format!("verify-{nonce}")))
     }
     /// Build the baseline with only the explicitly verified test replacements.
     pub fn proof_copy(&self, target: &Path, red: &[String], digest: &str) -> Result<TestCopy> {

@@ -27,7 +27,8 @@ const roles = { plan: 'ollama', code: 'codex', test: 'claude', review: 'codex' }
 type Role = keyof typeof roles
 const dims = { cols: z.number().int().min(20).max(420), rows: z.number().int().min(6).max(190) }
 const base = z.strictObject({ owner: id })
-const start = base.extend({ role: z.enum(['plan', 'code', 'test', 'review']), ...dims,
+const permission = { claudePermission: z.literal(true).optional() }
+const start = base.extend({ role: z.enum(['plan', 'code', 'test', 'review']), ...dims, ...permission,
   conversation:z.discriminatedUnion('mode',[
     z.strictObject({mode:z.literal('new'),consent:z.literal(true)}),
     z.strictObject({mode:z.literal('resume'),ref:id,consent:z.literal(true)}),
@@ -38,7 +39,7 @@ type Conversation={session:string;identity:string;expires:number;submitted?:bool
 const handle = base.extend({ id })
 const transfer = handle.extend({ destination: z.literal('native'), target: binding })
 const reattach = base.extend({ target: binding, lease: id, ...dims })
-const attach = base.extend({ target: binding, ...dims, conversation:start.shape.conversation, ticket:id.optional() })
+const attach = base.extend({ target: binding, ...dims, ...permission, conversation:start.shape.conversation, ticket:id.optional() })
 const adopt = handle.extend({
   text: z
     .string()
@@ -630,7 +631,9 @@ export function registerStudio(
     pc(req)
     return describe(startDirect(start.parse(req.body)))
   })
-  function startDirect(b:z.infer<typeof start>){
+  function startDirect({claudePermission, ...b}: z.infer<typeof start>){
+    if (roles[b.role] === 'claude' && !claudePermission)
+      throw new Problem(403, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
     if(b.conversation&&(!engine||b.role!=='test'||b.conversation.mode==='carry'))throw new Problem(403,'STUDIO_PC_ONLY')
     const ref=b.conversation?.mode==='resume'?b.conversation.ref:b.conversation?randomUUID():undefined
     if(ref&&[...pool.values()].some(s=>s.conversationRef===ref&&live(s)))throw new Problem(409,'PROVIDER_BUSY')
@@ -655,7 +658,7 @@ export function registerStudio(
     s.done = run(s)
     return s
   }
-  function attachEntry(b:z.infer<typeof attach>) {
+  function attachEntry({claudePermission, ...b}: z.infer<typeof attach>) {
     if (!engine) throw new Problem(403, 'LIVE_CONTROL_DENIED')
     if(b.ticket&&b.conversation?.mode!=='resume')throw new Problem(409,'CLAUDE_RESUME_CHANGED')
     const ref=b.conversation&&b.conversation.mode!=='new'?b.conversation.ref:b.conversation?randomUUID():undefined
@@ -673,6 +676,8 @@ export function registerStudio(
         existing.target?.attempt !== b.target.attempt
       )
         throw new Problem(409, 'TTY_CALL_CHANGED')
+      if (existing.connection?.profile.provider === 'claude' && !claudePermission)
+        throw new Problem(403, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
       return existing
     }
     if (pool.size >= 8) throw new Problem(409, 'TERMINAL_LIMIT')
@@ -693,7 +698,7 @@ export function registerStudio(
     s.connection = getOperator(engine, b.target.runId).tty.bind(b.target, s.id, () => {
       stop(s)
       if (m6) return s.done
-    })
+    }, claudePermission)
     s.role =
       s.connection.profile.provider === 'ollama'
         ? 'plan'
@@ -854,7 +859,7 @@ export function registerStudio(
       current:id=>pool.get(id),
       independent:(request,lease)=>lease?
         resumeDirect(start.extend({lease:id}).parse({...request,lease}),true):startDirect(start.parse(request)),
-      attach:(owner,target,cols,rows)=>attachEntry(attach.parse({owner,target,cols,rows})),
+      attach:(owner,target,cols,rows,claudePermission)=>attachEntry(attach.parse({owner,target,cols,rows,claudePermission})),
       resume:(owner,target,lease,cols,rows)=>resumeEntry(reattach.parse({owner,target,lease,cols,rows}),true),
       park:parkEntry,
       preview:s=>linked(s).preview(),

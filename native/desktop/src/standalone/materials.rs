@@ -8,10 +8,111 @@ use super::{
 };
 use crate::prefs::{english, label};
 use dd_client::call;
+mod versions;
 const ERR: &str = "등록할 자료, 파일 경로와 연결할 AI 노드를 확인하세요.";
 const LABELS: [&str; 3] = ["스킬", "컨텍스트", "훅 · 실행 전 확인"];
+impl graph::Draft {
+    /// Mirror the host's effective Settings recipients before allowing a
+    /// binding. The host checks again after expanding embedded workflows.
+    pub(super) fn can_bind_material(&self, index: usize, kind: usize) -> bool {
+        let local =
+            |n: &graph::Node| n.agent() && matches!(n.provider.as_str(), "ollama" | "lmstudio");
+        let Some(source) = self.nodes.get(index) else {
+            return false;
+        };
+        if !self.local_only
+            && !self
+                .nodes
+                .iter()
+                .any(|n| n.agent() && !local(n) || n.kind == "subflow")
+        {
+            return false;
+        }
+        if source.kind != "settings" {
+            return local(source);
+        }
+        self.edges
+            .iter()
+            .filter(|e| e.0 == index)
+            .all(|&(_, target)| {
+                let Some(n) = self.nodes.get(target) else {
+                    return false;
+                };
+                if local(n) {
+                    return true;
+                }
+                if !n.agent() || (kind == 2 && source.detail["optionalHooks"] != true) {
+                    return false;
+                }
+                let mode = ["skillsMode", "contextMode", "hooksMode", "memoryIdsMode"][kind];
+                let setting = n.detail[mode]
+                    .as_str()
+                    .filter(|s| !matches!(*s, "" | "default"))
+                    .or_else(|| n.detail["inheritance"].as_str());
+                matches!(setting, Some("empty" | "replace"))
+            })
+    }
+    pub(super) fn material_disclosure(&self) -> String {
+        let en = english();
+        let mut lines = Vec::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            let counts = [
+                node.refs[0].len(),
+                node.refs[1].len(),
+                node.refs[2].len(),
+                node.detail["memoryIds"].as_array().map_or(0, Vec::len),
+            ];
+            if counts.iter().all(|&n| n == 0) {
+                continue;
+            }
+            let recipients = if node.kind == "settings" {
+                self.edges
+                    .iter()
+                    .filter(|e| e.0 == index)
+                    .filter_map(|e| self.nodes.get(e.1))
+                    .filter(|n| matches!(n.provider.as_str(), "ollama" | "lmstudio"))
+                    .map(|n| format!("{} ({})", n.name, n.provider))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                node.provider.clone()
+            };
+            let names = if en {
+                ["skill", "context", "PC hook", "memory"]
+            } else {
+                ["스킬", "맥락", "PC 훅", "기억"]
+            };
+            let summary = counts
+                .iter()
+                .zip(names)
+                .filter(|(n, _)| **n > 0)
+                .map(|(n, name)| format!("{name} {n}"))
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+            lines.push(format!("{} → {}   {summary}", node.name, recipients));
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        let title = if en {
+            "Private PC bindings · local recipients only · remote sharing disabled"
+        } else {
+            "PC 등록 자료 · 로컬 역할 한정 · 원격 공유 차단"
+        };
+        let note = if self.local_only {
+            ""
+        } else if en {
+            "External roles can see shared instructions, files and approved results. Review those for sensitive excerpts and summaries before handing off. Mixed continuations omit previous answers and automatic pins."
+        } else {
+            "외부 역할은 공통 지시문, 선택 파일과 승인한 결과를 읽을 수 있습니다. 인계 전 민감한 발췌·요약까지 확인하세요. 이어서 실행할 때 이전 답변과 핀은 자동 공유하지 않습니다."
+        };
+        format!("{title}\n{}\n{note}\n\n", lines.join("\n"))
+    }
+}
 #[derive(Default)]
 pub(super) struct Materials {
+    version: Option<serde_json::Value>,
+    roots: Option<Vec<(String, String)>>,
     list: Vec<Item>,
     selected: usize,
     preview: Option<Preview>,
@@ -188,6 +289,9 @@ impl State {
     }
     pub(super) fn material_page(&self) -> Page {
         let m = &self.materials;
+        if let Some(q) = m.version_page() {
+            return q;
+        }
         if let Some(p) = &m.preview {
             let mut q = Page::new(
                 "자료 검토",
@@ -330,6 +434,14 @@ impl State {
                 q.btn("내용 확인", "res.found_preview");
             }
             q.btn("다시 찾기", "res.discover");
+            q.btn(
+                if english() {
+                    "Search roots"
+                } else {
+                    "검색 폴더"
+                },
+                "res.roots",
+            );
             q.btn("자료 목록", "res.list");
             return q;
         }
@@ -361,7 +473,7 @@ impl State {
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.agent() || n.kind == "settings")
+            .filter(|(i, _)| (0..3).any(|kind| self.draft.can_bind_material(*i, kind)))
             .map(|(i, n)| {
                 (
                     format!("{} · {}   {}", n.name, n.provider, self.draft.node_id(i)),
@@ -377,7 +489,7 @@ impl State {
                 if self.draft.local_only {
                     "로컬 전용 · Ollama / LM Studio"
                 } else {
-                    "연결하려면 모든 AI 노드를 로컬 모델로 지정하고 로컬 전용을 켜세요."
+                    "혼합 팀에서는 Ollama·LM Studio 역할 또는 해당 역할의 설정에 연결하세요. 외부 역할에는 등록 자료를 보내지 않습니다. 전부 로컬이면 로컬 전용을 켜세요."
                 },
                 m.list.len(),
                 refs.len(),
@@ -390,11 +502,11 @@ impl State {
         if english() {
             q.body = format!(
                 "{}\n\nReview and register a file, then bind it to a local AI node. Changes require reapproval. Scripts require separate approval in Sessions · Git · Hooks. Hook configuration is read-only.\n\n{} registered  ·  {} bindings\n{}",
-                label(if self.draft.local_only {
-                    "로컬 전용 · Ollama / LM Studio"
+                if self.draft.local_only {
+                    "Local only · Ollama / LM Studio"
                 } else {
-                    "연결하려면 모든 AI 노드를 로컬 모델로 지정하고 로컬 전용을 켜세요."
-                }),
+                    "In a mixed team bind only to Ollama, LM Studio or their settings. External roles do not receive registered materials. Enable local only for fully local teams."
+                },
                 m.list.len(),
                 refs.len(),
                 refs.iter()
@@ -434,14 +546,25 @@ impl State {
                     .collect::<Vec<_>>(),
             );
             q.btn("내용 보기", "res.show");
-            if !roles.is_empty() && self.draft.local_only {
+            if m.list.iter().any(|item| item.kind == 0) {
+                q.btn(
+                    if english() {
+                        "Skill versions"
+                    } else {
+                        "스킬 버전 비교"
+                    },
+                    "res.versions",
+                );
+            }
+            if !roles.is_empty() {
                 q.choice(
                     "연결할 노드",
                     &self
                         .selection
                         .first()
+                        .filter(|i| roles.iter().any(|r| r.1 == i.to_string()))
                         .map(usize::to_string)
-                        .unwrap_or_default(),
+                        .unwrap_or_else(|| roles[0].1.clone()),
                     &roles,
                 );
                 q.confirm("노드에 연결","res.bind","검토한 버전을 이 노드에 연결할까요? 스킬과 컨텍스트는 로컬 모델의 작업 내용에 포함됩니다.");
@@ -500,7 +623,17 @@ impl State {
                     .position(|i| i.kind == kind && i.key == key)
                     .ok_or(ERR)?;
             }
-            "res.discover" => self.materials.discover(&self.project.dir)?,
+            "res.discover" => {
+                self.materials.roots = None;
+                self.materials.discover(&self.project.dir)?;
+            }
+            "res.versions"
+            | "res.version-select"
+            | "res.roots"
+            | "res.root-add"
+            | "res.root-remove"
+            | "res.approve-current"
+            | "res.restore" => self.materials.version_action(cmd, args)?,
             "res.found" if self.materials.discovery.is_some() => self.materials.preview = None,
             "res.inspect" | "res.found_preview" => {
                 let (kind, name, path) = if cmd == "res.found_preview" {
@@ -623,6 +756,9 @@ impl State {
                             return Err("이 자료만으로 로컬 요청 한도 16 KiB를 초과합니다. 필요한 부분을 별도 파일로 등록하세요.".into());
                         }
                         let i = field(1)?.parse::<usize>().map_err(|_| ERR)?;
+                        if !self.draft.can_bind_material(i, kind) {
+                            return Err("외부 역할이 상속할 수 있는 설정입니다. 로컬 역할에 직접 연결하거나 설정 연결을 분리하세요.".into());
+                        }
                         let mut next = self.draft.clone();
                         let refs = &mut next.nodes.get_mut(i).ok_or(ERR)?.refs[kind];
                         if refs.contains(&item.key) {

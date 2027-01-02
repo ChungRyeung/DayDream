@@ -182,7 +182,7 @@ impl Runner {
                 }
                 if !mine && peer.state != "skipped" {
                     let item = (member(peer), peer.id.clone());
-                    if peer.local() && peer.mode.is_empty() {
+                    if peer.generates() && peer.mode.is_empty() {
                         panel.local.push(item.clone())
                     }
                     panel.peers.push(item)
@@ -278,6 +278,7 @@ impl Runner {
             !now.steps.iter().any(|cur| {
                 cur.id == item.id
                     && cur.attempt == item.attempt
+                    && cur.lease == item.lease
                     && cur.mode == item.mode
                     && cur.provider == item.provider
                     && cur.state == item.state
@@ -300,18 +301,19 @@ impl Runner {
                 &[run, "consult", &s.id, &path, &stage.text, &s.attempt],
             )
         } else {
-            call(
-                "team",
-                &[
-                    run,
-                    stage.action,
-                    &s.id,
-                    &t.id,
-                    &stage.text,
-                    &s.attempt,
-                    &t.attempt,
-                ],
-            )
+            let mut fields = vec![
+                run.as_str(),
+                stage.action,
+                &s.id,
+                &t.id,
+                &stage.text,
+                &s.attempt,
+                &t.attempt,
+            ];
+            if stage.action == "relay" && !t.lease.is_empty() {
+                fields.push(&t.lease)
+            }
+            call("team", &fields)
         };
         if let Err(err) = result {
             self.team.page = if stage.action == "consult" {
@@ -609,7 +611,7 @@ impl Runner {
                 let mut options = vec![("생략".into(), "-".into())];
                 options.extend(panel.local.clone());
                 if let Ok(step) = self.step()
-                    && step.local()
+                    && step.generates()
                     && step.mode.is_empty()
                 {
                     options.push((format!("{} · 원래 담당", step.id), step.id.clone()))

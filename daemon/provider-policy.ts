@@ -33,7 +33,7 @@ export function guardClaudeWorkspace(
   ]
   if (
     files.some((file) =>
-      /^(?:(?:cli|daemon|web|shared)\/|(?:tools|test)\/[^/]+$|package\.json$|(?:ac|daydream|live|setup)\.cmd$)/i.test(
+      /^(?:(?:cli|daemon|web|shared|native|migration|tools|test)\/|package\.json$|(?:ac|daydream(?:-[a-z0-9]+)?|live|setup|install-daydream)\.cmd$)/i.test(
         relative(appRoot, resolve(input.dir, file)).split(sep).join('/'),
       ),
     )

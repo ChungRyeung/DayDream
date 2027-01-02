@@ -16,6 +16,8 @@ struct Memo {
     result: Checked<Value>,
 }
 pub(super) struct Grant {
+    pub(super) version: String,
+    rejected: String,
     pub run: String,
     pub scope: String,
     pub(super) controllable: bool,
@@ -47,6 +49,7 @@ struct Snapshot<'a> {
     state: &'a str,
     digest: &'a str,
     nodes: Vec<Value>,
+    tokens: Option<(u64, u64)>,
     question: Option<(&'a str, &'a str, &'a str)>,
 }
 impl Snapshot<'_> {
@@ -74,7 +77,16 @@ fn snapshot(raw: &str) -> Checked<Snapshot<'_>> {
     let state = head.next().filter(|s| valid(s)).ok_or(STALE)?;
     let digest = head.next().ok_or(STALE)?;
     let message = head.next().unwrap_or("");
-    let pc_approval = head.any(|v| v == "pc-approval");
+    let mut pc_approval = false;
+    let mut tokens = None;
+    for flag in head {
+        if flag == "pc-approval" {
+            pc_approval = true;
+        }
+        if let Some((i, o)) = flag.strip_prefix("tokens=").and_then(|v| v.split_once(',')) {
+            tokens = i.parse::<u64>().ok().zip(o.parse().ok());
+        }
+    }
     let mut nodes = vec![];
     let mut question = None;
     let mut local = true;
@@ -87,7 +99,22 @@ fn snapshot(raw: &str) -> Checked<Snapshot<'_>> {
         let provider = fields.next().ok_or(STALE)?;
         let label = fields.next().ok_or(STALE)?;
         let kind = fields.next().ok_or(STALE)?;
-        let attempt = fields.nth(3).ok_or(STALE)?;
+        let parents = fields
+            .nth(2)
+            .ok_or(STALE)?
+            .split(',')
+            .filter(|p| crate::valid_id(p) && !sensitive(p))
+            .collect::<Vec<_>>();
+        let attempt = fields.next().ok_or(STALE)?;
+        let model = fields
+            .next()
+            .filter(|p| {
+                p.len() <= 96
+                    && !sensitive(p)
+                    && p.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
+            })
+            .unwrap_or("");
         if sensitive(id) || sensitive(provider) {
             return Err((403, "PC_REQUIRED"));
         }
@@ -103,12 +130,16 @@ fn snapshot(raw: &str) -> Checked<Snapshot<'_>> {
         }
         if state == "question" && phase == "question" && first_question {
             first_question = false;
-            if valid(attempt) && matches!(provider, "ollama" | "lmstudio") {
+            if valid(attempt)
+                && (matches!(provider, "ollama" | "lmstudio")
+                    || (kind == "human" && provider.is_empty()))
+            {
                 question = Some((id, attempt, message));
             }
         }
         let title = if sensitive(label) { id } else { label };
-        nodes.push(json!({"id":id,"state":phase,"provider":provider,"label":title}));
+        nodes.push(json!({"id":id,"state":phase,"provider":provider,"label":title,"role":kind,"parents":parents,"model":model,
+            "branch":agent || kind=="check"}));
     }
     if !local || sensitive(message) {
         question = None
@@ -119,6 +150,7 @@ fn snapshot(raw: &str) -> Checked<Snapshot<'_>> {
         state,
         digest,
         nodes,
+        tokens,
         question,
     })
 }
@@ -126,7 +158,15 @@ impl Grant {
     pub fn new(run: &str, scope: &str) -> Result<Self, String> {
         if !matches!(
             scope,
-            "view" | "answer" | "review" | "approve" | "undo" | "full" | "control"
+            "view"
+                | "answer"
+                | "review"
+                | "approve"
+                | "undo"
+                | "full"
+                | "control"
+                | "workflow"
+                | "decide"
         ) {
             return Err("INVALID_MOBILE_SCOPE".into());
         }
@@ -134,6 +174,8 @@ impl Grant {
             run: run.into(),
             scope: scope.into(),
             controllable: false,
+            version: String::new(),
+            rejected: String::new(),
             epoch: secret().map_err(|e| e.1)?,
             ticket: None,
             done: VecDeque::new(),
@@ -149,13 +191,19 @@ impl Grant {
         true
     }
     fn allowed(&self, op: &str) -> bool {
+        if matches!(op, "branch" | "new" | "plan") {
+            return self.scope == "workflow" && self.controllable && !self.version.is_empty();
+        }
+        if matches!(op, "reject" | "withdraw" | "annotate") {
+            return self.scope == "decide";
+        }
         if matches!(op, "start-local" | "cancel" | "restage") {
             return self.controllable && matches!(self.scope.as_str(), "control" | "full");
         }
         self.scope == "full"
             || (self.scope == "control" && op == "answer")
             || self.scope == op
-            || (op == "review" && matches!(self.scope.as_str(), "approve" | "undo"))
+            || (op == "review" && matches!(self.scope.as_str(), "approve" | "undo" | "decide"))
     }
     pub fn state(
         &mut self,
@@ -173,7 +221,9 @@ impl Grant {
             .filter(|_| self.allowed("answer"))
             .map(|(id, attempt, text)| json!({"node":id,"attempt":attempt,"text":text}));
         Ok(json!({"run":self.run,"scope":self.scope,"epoch":self.epoch,
-            "state":s.state,"question":question,"nodes":s.nodes,
+            "version":self.version,"canCreate":self.allowed("new"),
+            "canWithdraw":self.allowed("withdraw")&&s.state=="reject_pending"&&s.digest==self.rejected,
+            "state":s.state,"question":question,"nodes":s.nodes,"tokens":s.tokens,
             "canStart":self.allowed("start-local") && s.permits("start-local"),
             "canCancel":self.allowed("cancel") && s.permits("cancel"),
             "canRestage":self.allowed("restage") && s.permits("restage"),
@@ -198,10 +248,25 @@ impl Grant {
             "/api/mobile/answer" => "answer",
             "/api/mobile/apply" => "approve",
             "/api/mobile/undo" => "undo",
+            "/api/mobile/new" => "new",
+            "/api/mobile/branch-plan" => "plan",
+            "/api/mobile/branch" => "branch",
+            "/api/mobile/reject" => "reject",
+            "/api/mobile/withdraw" => "withdraw",
+            "/api/mobile/annotate" => "annotate",
             _ => return Err(DENY),
         };
         if !self.allowed(op) {
             return Err(DENY);
+        }
+        if op == "plan" {
+            if !crate::valid_id(&a.node) || self.version != a.digest {
+                return Err(BAD);
+            }
+            return serde_json::from_str(
+                &call("mobile-plan", &[&self.run, &self.version, &a.node]).map_err(|_| STALE)?,
+            )
+            .map_err(|_| STALE);
         }
         if op == "review" {
             let raw = call("status", &[&self.run]).map_err(|_| STALE)?;
@@ -223,6 +288,7 @@ impl Grant {
             }
             let key = secret()?;
             let result = json!({"state":s.state,"digest":digest,"diff":diff,"ticket":key,
+                "canDecide":self.allowed("reject") && s.state=="review" && !s.pc_approval,
                 "canApply":s.state=="review"&&!s.pc_approval&&self.allowed("approve"),
                 "pcApproval":s.state=="review"&&s.pc_approval,
                 "canUndo":s.state=="applied"&&self.allowed("undo")});
@@ -230,7 +296,7 @@ impl Grant {
                 key,
                 digest: digest.into(),
                 state: s.state.into(),
-                expires: Instant::now() + PAIR,
+                expires: Instant::now() + REVIEW_TICKET,
             });
             return Ok(result);
         }
@@ -270,6 +336,74 @@ impl Grant {
         let raw = call("status", &[&self.run]).map_err(|_| STALE)?;
         let s = snapshot(&raw)?;
         match op {
+            "new" | "branch" => {
+                if a.digest != self.version
+                    || (op == "branch"
+                        && (!crate::valid_id(&a.node)
+                            || a.ticket.len() != 64
+                            || !a.ticket.bytes().all(|c| c.is_ascii_hexdigit())))
+                {
+                    return Err(STALE);
+                }
+                self.epoch = secret()?;
+                let id = if op == "new" {
+                    call("mobile-new", &[&self.run, &self.version])
+                } else {
+                    call(
+                        "mobile-branch",
+                        &[&self.run, &self.version, &a.node, &a.ticket],
+                    )
+                }
+                .map_err(|_| STALE)?;
+                if !valid(&id) {
+                    return Err(STALE);
+                }
+                return Ok(json!({"done":true,"child":id,"request":a.request}));
+            }
+            "reject" | "annotate" => {
+                let t = self.ticket.take().ok_or(STALE)?;
+                if s.pc_approval
+                    || s.state != "review"
+                    || t.state != s.state
+                    || t.digest != s.digest
+                    || t.digest != a.digest
+                    || !matches(&t.key, &a.ticket)
+                    || t.expires <= Instant::now()
+                {
+                    return Err(STALE);
+                }
+                if op == "reject" {
+                    let raw = call("reject", &[&self.run, &a.digest]).map_err(|_| STALE)?;
+                    self.rejected =
+                        serde_json::from_str::<Value>(&raw).map_err(|_| STALE)?["digest"]
+                            .as_str()
+                            .ok_or(STALE)?
+                            .into();
+                } else {
+                    if a.text.is_empty()
+                        || a.text.len() > 1500
+                        || sensitive(&a.text)
+                        || a.node.len() > 512
+                    {
+                        return Err(BAD);
+                    }
+                    call(
+                        "mobile-note",
+                        &[&self.run, &a.digest, &a.node, &a.attempt, &a.text],
+                    )
+                    .map_err(|_| STALE)?;
+                }
+            }
+            "withdraw" => {
+                if self.rejected.is_empty()
+                    || s.state != "reject_pending"
+                    || s.digest != self.rejected
+                {
+                    return Err(STALE);
+                }
+                call("withdraw", &[&self.run, &self.rejected]).map_err(|_| STALE)?;
+                self.rejected.clear();
+            }
             "start-local" | "cancel" | "restage" => {
                 if !s.permits(op) {
                     return Err(STALE);

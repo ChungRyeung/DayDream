@@ -1,11 +1,13 @@
 use super::{INVALID, Reply, Runner, Tab, displayable};
 use crate::standalone::ui::Page;
 use dd_client::call;
+mod inbox;
 
 #[derive(Default)]
 pub(super) enum Panel {
     #[default]
     Main,
+    Inbox(Box<inbox::Desk>),
     Automation,
     Schedule,
     Device,
@@ -26,6 +28,9 @@ impl Runner {
         }
         if self.tab != Tab::Bots {
             return Err(INVALID.into());
+        }
+        if cmd.starts_with("rt.bot.") {
+            return self.inbox(cmd, args);
         }
         if cmd == "rt.bot_legacy" {
             let rows = displayable(call("bot", &["legacy", "list"])?)?;
@@ -143,7 +148,7 @@ impl Runner {
             "rt.bot_cron" => call("bot", &["cron", name, value(2)?, value(3)?])?,
             "rt.bot_pause" => call("bot", &["pause", name])?,
             "rt.bot_remove" => call("bot", &["remove", name])?,
-            "rt.bot_memory" => call("bot", &["memory", name, value(4)?])?,
+            "rt.bot_memory" => return self.inbox("rt.bot.replace", args),
             _ => return Err(INVALID.into()),
         };
         self.bot("rt.bots", &[])?;
@@ -165,6 +170,7 @@ impl Runner {
     }
     pub(super) fn bot_page(&self) -> Page {
         match &self.settings_panel {
+            Panel::Inbox(inbox) => return inbox.page(&self.bot_name),
             Panel::Legacy => {
                 let mut q = Page::new(
                     "개인 봇 · 이전 자료",
@@ -208,7 +214,7 @@ impl Runner {
                 let mut q = Page::new(
                     "봇 · 자동화 설정",
                     format!(
-                        "{}\n\n예약과 웹훅은 한 번에 하나만 사용합니다. 웹훅은 HTTPS 프록시와 PC 환경 변수 설정이 필요합니다. 로컬 자동 진행은 PC 전용 로컬 워크플로우에서만 사용할 수 있습니다.",
+                        "{}\n\n기본 예약과 웹훅 중 하나를 선택합니다. 업무함에서 추가 규칙을 함께 사용할 수 있습니다. 웹훅은 HTTPS 프록시와 PC 환경 변수 설정이 필요합니다. 로컬 자동 진행은 PC 전용 로컬 워크플로우에서만 사용할 수 있습니다.",
                         self.bot_summary()
                     ),
                 );
@@ -290,6 +296,7 @@ impl Runner {
         q.entry("Cron", 'e', "0 9 * * 1-5");
         q.entry("시간대", 'e', "Asia/Seoul");
         q.entry("새 기억", 'm', "");
+        q.btn("업무함 · 목표 · 규칙", "rt.bot.desk");
         q.confirm(
             "한 번 실행",
             "rt.bot_run",
@@ -305,12 +312,12 @@ impl Runner {
             "rt.bot_cron",
             "입력한 Cron과 시간대로 일정을 시작할까요? 이전 자료에서 가져온 봇은 저장 후 별도 승인이 필요합니다.",
         );
-        q.confirm("예약 중지", "rt.bot_pause", "이 봇의 예약 실행을 멈출까요?");
         q.confirm(
-            "기억 교체",
-            "rt.bot_memory",
-            "이 봇의 기억을 입력한 내용으로 바꿀까요?",
+            "전체 예약 중지",
+            "rt.bot_pause",
+            "기본 예약과 추가 규칙을 모두 멈출까요?",
         );
+        q.btn("기억 교체 검토", "rt.bot_memory");
         q.confirm(
             "봇 삭제",
             "rt.bot_remove",

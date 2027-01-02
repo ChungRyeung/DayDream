@@ -45,7 +45,167 @@ fn act(r: &mut Run, op: &str, id: &str, values: &[&str]) -> Result<String> {
     args.push(&key);
     r.call(Path::new(""), op, &args)
 }
+#[test]
+fn role_routes_are_pinned_and_manual_blocks_all_model_invocations() {
+    let tmp = Fixture::new();
+    let mut doc = tmp.graph();
+    doc["nodes"][2]["config"]["model"] = json!("example");
+    let mut flow = crate::expand::expand(&doc.to_string()).unwrap();
+    for bad in [
+        json!([]),
+        json!([["another", "ollama", "example", "manual"]]),
+        json!([["write", "ollama", "different", "manual"]]),
+        json!([["write", "ollama", "example", "paid"]]),
+    ] {
+        assert!(flow.select_routes(&bad.to_string()).is_err());
+    }
+    flow.select_routes(&json!([["write", "ollama", "example", "manual"]]).to_string())
+        .unwrap();
+    let mut r = Run::create(tmp.0.join("run"), flow, String::new()).unwrap();
+    r.arm_routes();
+    assert!(r.armed_routes.is_empty() && r.status(true).contains("route=manual"));
+    for op in ["generate", "launch"] {
+        assert_eq!(
+            act(&mut r, op, "write", &[]).unwrap_err(),
+            "ROLE_ROUTE_BLOCKED"
+        );
+    }
+    assert!(act(&mut r, "task", "write", &[]).unwrap().contains("Edit"));
+}
+#[test]
+fn role_routes_reject_pty_limit_bypass_and_unarmed_replay() {
+    let tmp = Fixture::new();
+    let mut doc = tmp.graph();
+    let cfg = &mut doc["nodes"][2]["config"];
+    cfg["model"] = json!("example");
+    cfg["outputTokens"] = json!(1024);
+    let mut r = tmp.create(&doc);
+    assert_eq!(
+        act(&mut r, "launch", "write", &[]).unwrap_err(),
+        "ROLE_ROUTE_BLOCKED"
+    );
+    doc["nodes"][2]["config"]["executionMode"] = json!("interactive");
+    assert!(crate::expand::expand(&doc.to_string()).is_err());
+    doc["nodes"][2]["config"]["executionMode"] = json!("auto");
+    let flow = crate::expand::expand(&doc.to_string()).unwrap();
+    let mut r = Run::create(tmp.0.join("another"), flow, String::new()).unwrap();
+    assert!(r.armed_routes.is_empty());
+    r.arm_routes();
+    assert_eq!(r.armed_routes.len(), 1);
+    let path = r.dir.clone();
+    drop(r);
+    let r = Run::load(path).unwrap();
+    assert!(r.armed_routes.is_empty() && r.status(true).contains("route=local"));
+}
 
+#[test]
+fn expired_review_and_rejection_rotate_every_capability() {
+    let tmp = Fixture::new();
+    let mut r = tmp.create(&tmp.graph());
+    act(&mut r, "edit", "write", &["example.txt", "one"]).unwrap();
+    act(&mut r, "complete", "write", &["one"]).unwrap();
+    act(&mut r, "complete", "check", &["manual inspection"]).unwrap();
+    let root = Path::new("");
+    let old = r.key().to_owned();
+    r.record.decision.issued = 1;
+    assert_eq!(
+        r.call(root, "apply", &[&old]).unwrap_err(),
+        "APPROVAL_EXPIRED"
+    );
+    r.call(root, "renew", &[&old]).unwrap();
+    let current = r.key().to_owned();
+    assert_ne!(old, current);
+    assert!(r.call(root, "apply", &[&old]).is_err());
+    r.call(root, "reject", &[&current]).unwrap();
+    let pending = r.key().to_owned();
+    assert!(r.call(root, "apply", &[&pending]).is_err());
+    assert!(r.call(root, "withdraw", &[&current]).is_err());
+    r.call(root, "withdraw", &[&pending]).unwrap();
+    assert_eq!(r.state(), "review");
+    let next = r.key().to_owned();
+    r.call(root, "reject", &[&next]).unwrap();
+    let expired = r.key().to_owned();
+    r.record.decision.pending = 1;
+    assert!(r.call(root, "withdraw", &[&expired]).is_err());
+    assert_eq!(r.state(), "rejected");
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("project/example.txt")).unwrap(),
+        "base"
+    );
+}
+#[test]
+fn projected_output_cannot_reach_apply_and_replays_have_fresh_receipts() {
+    let tmp = Fixture::new();
+    let raw = tmp.graph().to_string();
+    for endpoint in ["write", "check", "ok"] {
+        let output = crate::expand::project_output(&raw, endpoint).unwrap();
+        let flow = crate::expand::expand(&output).unwrap();
+        assert_eq!(flow.stop_at.as_deref(), Some(endpoint));
+        assert_eq!(flow.scope, "proposal_only");
+        assert!(flow.idx("apply").is_err());
+        assert!(Run::create(tmp.0.join("bot"), flow.clone(), "bot".into()).is_err());
+        let mut r = Run::create(tmp.0.join(endpoint), flow, String::new()).unwrap();
+        assert!(!r.shareable());
+        act(&mut r, "edit", "write", &["example.txt", "first"]).unwrap();
+        act(&mut r, "complete", "write", &["changed"]).unwrap();
+        if endpoint != "write" {
+            act(&mut r, "complete", "check", &["manual"]).unwrap();
+        }
+        assert_eq!(r.state(), "completed");
+        assert!(r.key().is_empty());
+        assert!(r.call(Path::new(""), "apply", &[""]).is_err());
+    }
+    let mut invalid = tmp.graph();
+    invalid["stopAt"] = json!("write");
+    assert!(crate::expand::expand(&invalid.to_string()).is_err());
+    let mut r = tmp.create(&tmp.graph());
+    act(&mut r, "edit", "write", &["example.txt", "first"]).unwrap();
+    act(&mut r, "complete", "write", &["changed"]).unwrap();
+    act(&mut r, "complete", "check", &["manual"]).unwrap();
+    let approval = r.key().to_owned();
+    super::replay::check_replay(&r, &tmp.0);
+    assert_eq!(r.key(), approval);
+    assert_eq!(r.state(), "review");
+}
+#[test]
+fn optional_reviews_are_visible_and_skip_does_not_bypass_mandatory_reviews() {
+    for required in [false, true] {
+        let tmp = Fixture::new();
+        let mut doc = tmp.graph();
+        let mut reviewer = agent("reviewer", "review");
+        reviewer["config"]["required"] = json!(required);
+        doc["nodes"].as_array_mut().unwrap().push(reviewer);
+        doc["edges"].as_array_mut().unwrap().extend([
+            wire("check.final", "reviewer.target"),
+            wire("folder.workspace", "reviewer.workspace"),
+            wire("reviewer.findings", "ok.reviews"),
+        ]);
+        let mut r = tmp.create(&doc);
+        let status = r.status(true);
+        let row = status
+            .lines()
+            .find(|l| l.starts_with("reviewer\t"))
+            .unwrap();
+        assert_eq!(row.ends_with("\tadvisory"), !required);
+        assert!(act(&mut r, "skip-review", "reviewer", &[]).is_err());
+        act(&mut r, "edit", "write", &["example.txt", "first"]).unwrap();
+        act(&mut r, "complete", "write", &["A changed"]).unwrap();
+        act(&mut r, "complete", "check", &["manual inspection"]).unwrap();
+        let attempt = r.attempt("reviewer").unwrap().to_owned();
+        assert_eq!(
+            act(&mut r, "skip-review", "reviewer", &[]).is_ok(),
+            !required
+        );
+        if required {
+            assert_ne!(r.state(), "review");
+            act(&mut r, "complete", "reviewer", &["looks good"]).unwrap();
+        } else {
+            assert_ne!(r.attempt("reviewer").unwrap(), attempt);
+            assert_eq!(r.step_state("reviewer").unwrap(), "skipped");
+        }
+        assert_eq!(r.state(), "review");
+    }
+}
 #[test]
 fn abrupt_restart_preserves_interruption_and_requires_fresh_manual_attempt() {
     let tmp = Fixture::new();
@@ -92,7 +252,7 @@ fn runtime_choice_survives_restart_and_rewind_replaces_only_branch_draft() {
     let tmp = Fixture::new();
     let mut g = tmp.graph();
     g["nodes"].as_array_mut().unwrap().extend([
-        json!({"kind":"Human","id":"choice","config":{"question":"Route","duringRun":true,"choices":["A","B"]}}),
+        json!({"kind":"Human","id":"choice","config":{"question":"Route","duringRun":true,"choices":["A","B"],"advisor":"panel"}}),
         json!({"kind":"Condition","id":"route","config":{"op":"equals","value":"A"}}),
         agent("other","code")
     ]);
@@ -106,6 +266,23 @@ fn runtime_choice_survives_restart_and_rewind_replaces_only_branch_draft() {
     ]);
     let mut r = tmp.create(&g);
     assert_eq!(r.state(), "question");
+    assert!(r.status(true).contains("advisor=panel"));
+    assert_eq!(
+        act(&mut r, "advice-options", "choice", &[]).unwrap_err(),
+        "ADVISOR_PC_REQUIRED"
+    );
+    assert_eq!(
+        act(&mut r, "advice-send", "choice", &["forged", "approve-once"]).unwrap_err(),
+        "STALE_ADVICE"
+    );
+    assert_eq!(r.record.advice_calls, 0);
+    for option in ["antigravity", "gemini", "panel", "off", "other"] {
+        g["nodes"][6]["config"]["advisor"] = json!(option);
+        assert_eq!(
+            crate::validate_canvas(&g.to_string()).is_ok(),
+            option != "other"
+        );
+    }
     assert!(act(&mut r, "answer", "choice", &["X"]).is_err());
     act(&mut r, "answer", "choice", &["A"]).unwrap();
     assert_eq!(r.step_state("other").unwrap(), "skipped");

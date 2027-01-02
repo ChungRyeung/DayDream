@@ -9,10 +9,17 @@ pub fn models(provider: &str) -> Result<Vec<String>, String> {
     dd_pty::local::models(provider)
 }
 
+pub fn output_tokens(node: &crate::flow::Node) -> u64 {
+    node.config
+        .get("outputTokens")
+        .map_or(4096, |value| value.as_u64().unwrap_or(0))
+}
+
 pub fn generate(
     provider: &str,
     model: &str,
     prompt: &str,
+    output_tokens: u64,
     stop: &AtomicBool,
 ) -> Result<(String, u64, u64), String> {
     if stop.load(Ordering::Acquire) {
@@ -20,6 +27,9 @@ pub fn generate(
     }
     if !matches!(provider, "ollama" | "lmstudio") {
         return Err("PROVIDER_UNAVAILABLE".into());
+    }
+    if !(256..=4096).contains(&output_tokens) {
+        return Err("UNSUPPORTED_OUTPUT_LIMIT".into());
     }
     if prompt.trim().is_empty() || prompt.len() > 16384 || prompt.contains('\0') {
         return Err("LOCAL_INPUT_LIMIT".into());
@@ -29,7 +39,9 @@ pub fn generate(
     }
     let verified = dd_pty::local::LocalModel::inspect(provider, model, stop)?;
     let context = verified.context();
-    let limit = context.saturating_sub(512 + prompt.len() as u64).min(4096);
+    let limit = context
+        .saturating_sub(512 + prompt.len() as u64)
+        .min(output_tokens);
     if limit < 256 {
         return Err("LOCAL_CONTEXT_LIMIT".into());
     }
@@ -113,18 +125,24 @@ mod tests {
     fn no_traffic_on_bad_input_or_cancel() {
         let stop = AtomicBool::new(true);
         assert_eq!(
-            generate("ollama", "gemma4", "hello", &stop).unwrap_err(),
+            generate("ollama", "gemma4", "hello", 4096, &stop).unwrap_err(),
             "CANCELLED"
         );
         stop.store(false, Ordering::Release);
         assert_eq!(
-            generate("lmstudio", "test", "api_key=123456789", &stop).unwrap_err(),
+            generate("lmstudio", "test", "api_key=123456789", 4096, &stop).unwrap_err(),
             "SECRET_DETECTED"
         );
         assert_eq!(
-            generate("codex", "codex", "hello", &stop).unwrap_err(),
+            generate("codex", "codex", "hello", 4096, &stop).unwrap_err(),
             "PROVIDER_UNAVAILABLE"
         );
+        for invalid in [0, 255, 4097] {
+            assert_eq!(
+                generate("ollama", "test", "hello", invalid, &stop).unwrap_err(),
+                "UNSUPPORTED_OUTPUT_LIMIT"
+            );
+        }
     }
 
     #[test]

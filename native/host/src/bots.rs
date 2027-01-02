@@ -1,9 +1,11 @@
 //! Manual staging by default. Local-only continuation requires explicit PC opt-in. No background terminal input, provider
 //! billing, scripts or unattended apply. Claim before creating, never replay.
 use super::*;
+mod inbox;
 mod legacy;
 mod migration;
 mod policy;
+pub(crate) mod poll;
 pub(crate) mod webhook;
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
@@ -47,7 +49,9 @@ impl Bots {
         Ok(Self(store))
     }
     pub fn enabled(&self) -> bool {
-        self.0.values().any(|b| b.enabled)
+        self.0
+            .values()
+            .any(|b| b.enabled || b.policy.inbox.active())
     }
     pub fn summary(&self) -> String {
         let mut out = String::new();
@@ -80,6 +84,9 @@ impl Core {
         Ok(())
     }
     pub(super) fn bot_command(&mut self, args: &[&str]) -> Result<String> {
+        self.bot_dispatch(args, None)
+    }
+    fn bot_dispatch(&mut self, args: &[&str], assignment: Option<(&str, &str)>) -> Result<String> {
         let [op, name, fields @ ..] = args else {
             return Err("BOT_NAME".into());
         };
@@ -89,12 +96,18 @@ impl Core {
         if !valid_name(name) {
             return Err("BOT_NAME".into());
         }
+        if *op == "desk" {
+            return self.bot_desk(name, fields);
+        }
         let mut store = self.bots.0.clone();
         if let ("create", [raw]) = (*op, fields) {
             if store.len() >= 64 || store.contains_key(*name) {
                 return Err("BOT_EXISTS_OR_LIMIT".into());
             }
             let mut flow = crate::expand::resolve(&self.dir, &self.profile, raw)?;
+            if flow.pc_output_or_tools() {
+                return Err("PC_ONLY".into());
+            }
             if flow.paid() {
                 return Err("PAID_BLOCKED".into());
             }
@@ -126,10 +139,20 @@ impl Core {
                 // Even reverting a local edit cannot revive an earlier mobile grant.
                 b.policy.id = nonce()?;
                 b.policy.mobile_runs.clear();
+                b.policy.inbox.invalidate();
             }
             match (*op, fields) {
                 ("mode", ["manual"]) => b.auto = false,
-                ("mode", ["local"]) if b.flow.local_only => b.auto = true,
+                ("mode", ["local"])
+                    if b.flow.local_only
+                        && b.flow.nodes.iter().all(|n| {
+                            n.kind != "Agent"
+                                || (n.local_agent() && n.field("executionMode").is_empty())
+                        }) =>
+                {
+                    b.auto = true;
+                    b.enabled = false;
+                }
                 ("webhook", settings) => {
                     b.policy.hook = webhook::Source::parse(settings)?;
                     b.enabled = b.policy.hook.is_some();
@@ -157,6 +180,18 @@ impl Core {
                 ("policy", [precheck, limit, zone]) => b.configure(precheck, limit, zone)?,
                 ("history", []) => return Ok(b.policy.history.join("\n")),
                 ("run", []) | ("timer", []) | ("event", [_]) => {
+                    if b.flow.paid()
+                        || b.flow.pc_output_or_tools()
+                        || (b.auto
+                            && (!b.flow.local_only
+                                || b.flow.nodes.iter().any(|n| {
+                                    n.kind == "Agent"
+                                        && (!n.local_agent()
+                                            || !n.field("executionMode").is_empty())
+                                })))
+                    {
+                        return Err("PC_ONLY".into());
+                    }
                     if *op == "event"
                         && !b.policy.legacy.is_empty()
                         && (!b.enabled || b.policy.hook.is_none())
@@ -182,13 +217,22 @@ impl Core {
                             && (r.count() > 0
                                 || !matches!(
                                     r.state(),
-                                    "cancelled" | "applied" | "undone" | "restored" | "completed"
+                                    "cancelled"
+                                        | "applied"
+                                        | "undone"
+                                        | "restored"
+                                        | "completed"
+                                        | "failed"
+                                        | "rejected"
                                 ))
                     }) {
                         return Err("BOT_BUSY".into());
                     }
                     b.reserve(op)?;
                     let mut flow = b.flow.clone();
+                    if let Some((task, reason)) = assignment {
+                        b.policy.inbox.prepare(&mut flow, task, reason)?;
+                    }
                     if !b.memory.is_empty() {
                         let input = flow
                             .nodes
@@ -223,6 +267,9 @@ impl Core {
                         b.error.clear()
                     }
                     b.last = id.clone();
+                    if let Some((task, reason)) = assignment {
+                        b.policy.inbox.record(task, reason, &id);
+                    }
                     if b.policy.mobile_runs.len() >= 8 {
                         b.policy.mobile_runs.remove(0);
                     }
@@ -232,9 +279,15 @@ impl Core {
                     return Ok(id);
                 }
                 ("memory", [text]) if text.len() <= 16384 && !dd_pty::looks_secret(text) => {
+                    b.policy.inbox.archive(&b.memory)?;
+                    b.enabled = false;
                     b.memory = text.to_string()
                 }
-                ("pause", []) => b.enabled = false,
+                ("pause-main", []) => b.enabled = false,
+                ("pause", []) => {
+                    b.enabled = false;
+                    b.policy.inbox.stop_all();
+                }
                 ("remove", []) => {
                     store.remove(*name);
                     self.persist_bots(store)?;
@@ -277,6 +330,7 @@ impl Core {
         Ok("OK".into())
     }
     pub(super) fn schedules(&mut self) -> Result<()> {
+        self.scheduled_rules()?;
         let now = epoch();
         if !self
             .bots

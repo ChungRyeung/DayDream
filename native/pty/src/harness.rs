@@ -405,23 +405,83 @@ impl Conversation {
         Ok(())
     }
     pub fn open(&mut self, helper: &Path, model: &str) -> Result<Terminal, String> {
-        open_manual(helper, "claude", model, &self.dir.clone(), Some(self))
+        self.open_with_effort(helper, model, "")
+    }
+    pub fn open_with_effort(
+        &mut self,
+        helper: &Path,
+        model: &str,
+        effort: &str,
+    ) -> Result<Terminal, String> {
+        open_manual(
+            helper,
+            "claude",
+            model,
+            effort,
+            &self.dir.clone(),
+            Some(self),
+        )
     }
 }
 /// Open a manual terminal only after PC-side authorization. The caller owns
 /// the empty private working folder. No model input is sent at startup.
 pub fn launch(helper: &Path, provider: &str, model: &str, dir: &Path) -> Result<Terminal, String> {
-    open_manual(helper, provider, model, dir, None)
+    launch_with_effort(helper, provider, model, "", dir)
+}
+pub fn launch_with_effort(
+    helper: &Path,
+    provider: &str,
+    model: &str,
+    effort: &str,
+    dir: &Path,
+) -> Result<Terminal, String> {
+    open_manual(helper, provider, model, effort, dir, None)
+}
+fn configured(provider: &str, model: &str, effort: &str) -> Result<Vec<String>, String> {
+    let mut args = arguments(provider, model)?;
+    if effort.is_empty() {
+        return Ok(args);
+    }
+    if model.is_empty() || !matches!(effort, "low" | "medium" | "high" | "xhigh" | "max") {
+        return Err("UNSUPPORTED_EFFORT".into());
+    }
+    match provider {
+        "codex" if effort != "max" => {
+            args.extend(["-c".into(), format!(r#"model_reasoning_effort="{effort}""#)])
+        }
+        "claude" => args.extend(["--effort".into(), effort.into()]),
+        _ => return Err("UNSUPPORTED_EFFORT".into()),
+    }
+    Ok(args)
+}
+#[test]
+fn effort_is_an_explicit_provider_option() {
+    assert_eq!(
+        configured("claude", "opus", "high")
+            .unwrap()
+            .last()
+            .unwrap(),
+        "high"
+    );
+    assert!(
+        configured("codex", "gpt-5", "medium")
+            .unwrap()
+            .contains(&r#"model_reasoning_effort="medium""#.into())
+    );
+    assert!(configured("codex", "gpt-5", "max").is_err());
+    assert!(configured("claude", "opus", "--tools").is_err());
+    assert!(configured("codex", "", "medium").is_err());
 }
 fn open_manual(
     helper: &Path,
     provider: &str,
     model: &str,
+    effort: &str,
     dir: &Path,
     session: Option<&mut Conversation>,
 ) -> Result<Terminal, String> {
     client::healthy()?;
-    let args = arguments(provider, model)?;
+    let args = configured(provider, model, effort)?;
     empty(dir)?;
     let owner = if provider == "ollama" {
         Some(local::verify(model)?)

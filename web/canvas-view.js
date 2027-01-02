@@ -222,7 +222,7 @@ export function top(s) {
   ${button('bots', '개인 봇', 'bot', 'tiny')}
   ${button('remote', '휴대폰 연결', 'phone', 'tiny')}
   ${ib('theme', s.light ? '어두운 테마' : '밝은 테마', s.light ? 'moon' : 'sun')}
- ${ci('panel', '설정 패널 열기 또는 닫기', 'panel', `aria-expanded="${s.panel}"`)}
+ ${ci('panel', '설정 패널 열기 또는 닫기', 'panel', `aria-expanded="${s.panel}"${s.docked ? '' : ' aria-keyshortcuts="F10"'}`)}
  </div>`
 }
 export function toolbar(s) {

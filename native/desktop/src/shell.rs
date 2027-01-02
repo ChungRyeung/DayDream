@@ -309,7 +309,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
                 }
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED
+            | WM_RBUTTONUP => {
                 with_window(|app| app.mouse(hwnd, msg, l));
                 return LRESULT(0);
             }

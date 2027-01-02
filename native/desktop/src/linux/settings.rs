@@ -266,6 +266,7 @@ impl App {
             {
                 let (split, mode) = LAYOUTS[i];
                 self.view.configure(split, mode);
+                crate::layouts::resized(split, mode);
                 let mut json = prefs::load("terminals")
                     .and_then(|s| {
                         serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).ok()

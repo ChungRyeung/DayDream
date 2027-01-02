@@ -28,9 +28,36 @@ impl Desk {
         let items = &self.form.fields[1].choices;
         let col = (s.w - 32.) / 2.;
         let step = ((s.h - s.foot - 117.) / 9.).min(40.);
+        let matched = self
+            .links
+            .iter()
+            .filter(|(_, _, i)| crate::standalone::command_matches(&items[*i].1, &query))
+            .count();
+        let pages = matched.div_ceil(18).max(1);
+        self.card_size.set(pages);
+        let start = self.card_page.get().min(pages - 1) * 18;
+        for (i, &h) in self.paging.iter().enumerate() {
+            if pages > 1 {
+                place(
+                    h,
+                    font,
+                    scale,
+                    [s.x + s.w - 100. + (i as f32) * 38., s.y + 66., 35., 33.],
+                )
+            } else {
+                hide(h)
+            }
+        }
         let mut count = 0;
         for &(b, _, i) in &self.links {
             if crate::standalone::command_matches(&items[i].1, &query) {
+                let index = count;
+                count += 1;
+                if !(start..start + 18).contains(&index) {
+                    hide(b);
+                    continue;
+                }
+                let count = index - start;
                 place(
                     b,
                     font,
@@ -42,7 +69,6 @@ impl Desk {
                         step - 4.,
                     ],
                 );
-                count += 1;
             } else {
                 hide(b)
             }
@@ -200,7 +226,7 @@ impl Desk {
             hide(self.rows[1].label);
             hide(self.rows[1].input);
             at(self.rows[0].label, x, s.y + 66., 116., 33.);
-            at(self.rows[0].input, x + 119., s.y + 66., width - 119., 33.);
+            at(self.rows[0].input, x + 119., s.y + 66., width - 201., 33.);
             self.filter_commands(w, h, scale, font);
             return;
         }

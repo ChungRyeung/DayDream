@@ -10,6 +10,9 @@ const REBIND: &str = "files_rebind";
 const PREVIEW: &str = "files_preview";
 impl Review {
     pub(in crate::standalone::runner) fn is_file_operation(&self) -> bool {
+        if self.page.starts_with("batch") {
+            return true;
+        }
         matches!(
             self.page,
             FORM | APPLY | HISTORY | INSPECT | REBIND | PREVIEW
@@ -159,6 +162,8 @@ impl Runner {
                 page.entry("원본 · 예) assets/Icons", 'e', "");
                 page.entry("대상 · 예) assets/icons", 'e', "");
                 page.btn("변경 미리보기", "rt.rv_project_files_plan");
+                page.btn("여러 작업과 코드 함께 승인","rt.rv_project_batch");
+                page.btn("묶음 기록 · 복구","rt.rv_project_batch_list");
             }
             REBIND => {
                 page.choice("캔버스 · 최근 저장본","current",&review.rows);

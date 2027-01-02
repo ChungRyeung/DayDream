@@ -98,6 +98,7 @@ impl Profile {
                 | "remote-device"
                 | "session"
                 | "role-resources"
+                | "shared-setting"
                 | "flow"
                 | "flow-version"
                 | "subflow-version"

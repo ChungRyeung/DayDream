@@ -182,7 +182,7 @@ impl Desk {
             keyboard: Keyboard::default(),
             waiting: false,
             wide: false,
-            panel_width: 0.39,
+            panel_width: crate::layouts::active().map_or(0.39, |v| v.panel as f32 / 100.),
             state: "워크플로우를 선택하거나 새 작업을 시작하세요.".into(),
         })
     }
@@ -216,9 +216,42 @@ impl Desk {
     pub(super) fn blocks_canvas(&self) -> bool {
         self.waiting || self.wide
     }
+    pub(super) fn owns_input(&self, h: HWND) -> bool {
+        self.rows.iter().any(|row| row.input == h) || crate::ime::composing(h)
+    }
+    fn discard_prompt(&self) -> &'static str {
+        if self.composing() || self.form.title == "명령 팔레트" {
+            return "";
+        }
+        let dirty = self.values().is_none_or(|values| {
+            values.iter().zip(&self.form.fields).any(|(value, field)| {
+                !matches!(field.kind, 'r' | 't') && value != &field.value.replace("\r\n", "\n")
+            })
+        });
+        if !dirty {
+            ""
+        } else if crate::prefs::english() {
+            "Discard the edited fields and continue?"
+        } else {
+            "입력한 변경을 버리고 이동할까요?"
+        }
+    }
     pub(super) fn nav(&mut self, index: usize) -> bool {
         if self.waiting {
             return true;
+        }
+        if !self.discard_prompt().is_empty() {
+            // SAFETY: defer the modal until the mutable window borrow is
+            // released. No pointer crosses the message queue.
+            return unsafe {
+                PostMessageW(
+                    Some(self.parent),
+                    CONFIRM_NAV,
+                    WPARAM(index),
+                    LPARAM(self.form.revision as isize),
+                )
+                .is_ok()
+            };
         }
         let Some(frame) = self.nav_frame(index) else {
             set(self.status, "입력 길이와 선택 항목을 확인하세요.");
@@ -327,7 +360,8 @@ impl Desk {
             && self.form.fields.len() == 2
             && self.form.actions.len() == 3
         {
-            for (index, (name, _)) in self.form.fields[1].choices.iter().take(18).enumerate() {
+            self.card_page.set(0);
+            for (index, (name, _)) in self.form.fields[1].choices.iter().enumerate() {
                 self.links.push((create(self.parent, 'b', name)?, 1, index));
             }
         }
@@ -419,9 +453,11 @@ impl Desk {
         } else if usage {
             (width * 0.239).clamp(368., 449.)
         } else if live {
-            (width * (self.panel_width - 0.135))
-                .clamp(if self.rows.len() >= 4 { 422. } else { 364. }, 641.)
-                .min(width * 0.43)
+            let ratio = crate::layouts::active()
+                .map_or(self.panel_width - 0.135, |v| f32::from(v.panel) / 100.);
+            (width * ratio)
+                .clamp(if self.rows.len() >= 4 { 422. } else { 364. }, 740.)
+                .min(width * 0.48)
         } else if modern {
             let desired =
                 if self.rows.len() > 4 || (self.actions.len() > 6 && self.cards.is_empty()) {
@@ -429,9 +465,9 @@ impl Desk {
                 } else {
                     354.
                 };
-            (width * (self.panel_width - 0.16))
-                .clamp(desired, 610.)
-                .min(width - 548.)
+            let ratio = crate::layouts::active()
+                .map_or(self.panel_width - 0.16, |v| f32::from(v.panel) / 100.);
+            (width * ratio).clamp(desired, 610.).min(width - 548.)
         } else if self.wide {
             (width - 12.).max(1.)
         } else {
@@ -681,12 +717,22 @@ impl Desk {
             return Some(Intent::Shelf(src));
         }
         if src == self.home {
-            return Some(Intent::Action(rev, String::new(), self.nav_frame(23)?));
+            return Some(Intent::Action(
+                rev,
+                self.discard_prompt().into(),
+                self.nav_frame(23)?,
+            ));
         }
         if let Some((_, field, pick)) = self.links.iter().find(|(h, _, _)| *h == src) {
             let i = match field {
                 1 if self.form.title == "명령 팔레트" => 0,
-                10 => return Some(Intent::Action(rev, String::new(), self.nav_frame(24)?)),
+                10 => {
+                    return Some(Intent::Action(
+                        rev,
+                        self.discard_prompt().into(),
+                        self.nav_frame(24)?,
+                    ));
+                }
                 7 => 3,
                 8 => 4,
                 0 => 7,
@@ -733,7 +779,11 @@ impl Desk {
             ));
         }
         if src == self.monitor {
-            return Some(Intent::Action(rev, String::new(), self.nav_frame(14)?));
+            return Some(Intent::Action(
+                rev,
+                self.discard_prompt().into(),
+                self.nav_frame(14)?,
+            ));
         }
         if let Some(i) = self.nav.iter().position(|&b| b == src) {
             if i == 8 && self.canvas && self.form.title == "로컬 작업실" && self.rows.len() == 3
@@ -747,7 +797,7 @@ impl Desk {
             }
             return Some(Intent::Action(
                 rev,
-                String::new(),
+                self.discard_prompt().into(),
                 self.nav_frame(if i >= 12 { i + 3 } else { i })?,
             ));
         }
@@ -806,6 +856,23 @@ fn folder(hwnd: HWND) -> Result<String> {
         Ok(s?)
     }
 }
+pub(super) const CONFIRM_NAV: u32 = 0x8000 + 127;
+pub(super) fn deferred_nav(hwnd: HWND, index: usize, revision: u64) {
+    let Some(Some(intent)) = with_window(|app| {
+        let d = app.desk.as_ref()?;
+        if d.form.revision != revision || d.waiting {
+            return None;
+        }
+        Some(Intent::Action(
+            revision,
+            d.discard_prompt().into(),
+            d.nav_frame(index)?,
+        ))
+    }) else {
+        return;
+    };
+    execute_intent(hwnd, intent)
+}
 pub(super) fn press(hwnd: HWND, src: HWND) {
     let Some(Some(intent)) = with_window(|app| app.desk.as_ref()?.intent(src)) else {
         return;
@@ -818,6 +885,9 @@ pub(super) fn press(hwnd: HWND, src: HWND) {
     } else {
         intent
     };
+    execute_intent(hwnd, intent)
+}
+fn execute_intent(hwnd: HWND, intent: Intent) {
     match intent {
         Intent::Settings => {}
         Intent::Shelf(button) => {
@@ -834,7 +904,11 @@ pub(super) fn press(hwnd: HWND, src: HWND) {
         Intent::CardPage(next) => {
             with_window(|app| {
                 if let Some(d) = &app.desk {
-                    let pages = d.cards.len().div_ceil(d.card_size.get().max(1)).max(1);
+                    let pages = if d.form.title == "명령 팔레트" {
+                        d.card_size.get().max(1)
+                    } else {
+                        d.cards.len().div_ceil(d.card_size.get().max(1)).max(1)
+                    };
                     d.card_page.set(
                         (d.card_page.get().min(pages - 1) + if next { 1 } else { pages - 1 })
                             % pages,
@@ -847,6 +921,12 @@ pub(super) fn press(hwnd: HWND, src: HWND) {
         Intent::Focus => {
             with_window(|app| {
                 if let Some(d) = app.desk.as_mut() {
+                    if crate::standalone::native_core() {
+                        if !d.nav(26) {
+                            app.end_stream(hwnd, true);
+                        }
+                        return;
+                    }
                     d.folded = !d.folded;
                     set(
                         d.focus,
@@ -979,6 +1059,23 @@ impl Window {
         } else if let Some(raw) = line.strip_prefix("FORM\t") {
             let f = Form::parse(raw)?;
             self.overlay.clear();
+            if let Some(v) = crate::layouts::changed() {
+                self.view.split = v.split as f32 / 100.;
+                d.panel_width = v.panel as f32 / 100.;
+                if let Some(l) = &mut self.view.live {
+                    l.set_tile_layout(v.mode);
+                }
+            } else if let Some(l) = &self.view.live
+                && l.control
+                && d.generation > 0
+            {
+                crate::layouts::remember(
+                    (self.view.split * 100.).round() as u8,
+                    l.tile_mode(),
+                    crate::layouts::active()
+                        .map_or(((d.panel_width - 0.135) * 100.).round() as u8, |v| v.panel),
+                );
+            }
             d.populate(f).ok()?;
             self.view.live.as_mut()?.typing = false;
             self.layout(hwnd).ok()?;

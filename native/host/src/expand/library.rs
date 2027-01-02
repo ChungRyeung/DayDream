@@ -228,6 +228,7 @@ pub fn resolve(base: &Path, profile: &Profile, raw: &str) -> Result<Flow> {
     let mut flow = expand(&serde_json::to_string(&doc).map_err(|_| INVALID)?)?;
     flow.resolved.extend(pins);
     flow.validate()?;
+    super::settings::verify_pins(&flow, profile)?;
     Ok(flow)
 }
 

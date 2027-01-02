@@ -35,7 +35,7 @@ pub(super) struct Repair {
     started: u64,
     timeout: u64,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub(super) struct DraftWrite {
     pub(super) owner: usize,
     pub(super) path: String,
@@ -141,6 +141,7 @@ impl Record {
                         prompt.push_str(&format!(" [{names}]"));
                     }
                     self.steps[i].question = prompt;
+                    self.steps[i].asked_at = crate::epoch();
                     "question"
                 }
             }
@@ -218,17 +219,30 @@ impl Record {
                 "ready"
             }
             "Approval" => {
-                if !self.flow.sources(id, "reviews").is_empty()
-                    && self.active(id, "reviews").is_empty()
+                let required = |j: usize| self.flow.nodes[j].config["required"] != false;
+                if self
+                    .flow
+                    .sources(id, "reviews")
+                    .iter()
+                    .any(|&(j, _)| required(j))
+                    && !self.active(id, "reviews").iter().any(|&j| required(j))
                 {
                     self.blocked(i, "BRANCH_REVIEW_REQUIRED");
                     return Ok(());
                 }
-                "review"
+                if self.flow.stop_at.as_ref() == Some(id) {
+                    "done"
+                } else {
+                    "review"
+                }
             }
             _ => "ready",
         };
-        self.steps[i].set(state);
+        if state == "skipped" && self.flow.stop_at.as_ref() == Some(id) {
+            self.blocked(i, "OUTPUT_NOT_SELECTED");
+        } else {
+            self.steps[i].set(state);
+        }
         Ok(())
     }
     fn helper(&mut self) -> Result<Option<usize>> {

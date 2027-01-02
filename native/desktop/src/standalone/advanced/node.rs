@@ -40,6 +40,8 @@ impl Node {
          q.entry("질문",'e',val(d,"question"));
          q.entry("선택지 · 한 줄에 하나, 빈칸이면 자유 입력",'m',&strings(&d["choices"]));
          q.entry("미리 정할 응답 · 선택 사항",'e',val(d,"answer"));
+         q.choice("실행 중 자문 · 전송마다 PC 승인",d["advisor"].as_str().unwrap_or("off"),&choices(&[
+            ("사용 안 함","off"),("Antigravity ACP","antigravity"),("Gemini CLI · 조직용","gemini"),("전용 API · 별도 과금","panel")]));
       }
       "condition"=>{
          q.body="판정할 입력 하나를 source에 연결하고, 결과에 따라 실행할 노드에 yes 또는 no를 이으세요. 검사 결과에는 통과나 실패만 선택합니다.".into();
@@ -56,7 +58,7 @@ impl Node {
       }
       "merge"=>q.body="입력, 질문, 계획 또는 리뷰 결과를 items에 모아 다음 노드로 보냅니다. 실행하지 않은 분기는 제외합니다.".into(),
       "settings"=>{
-         q.body="settings 포트에 연결된 노드에만 공통 지시를 전달합니다. 등록한 자료 연결은 로컬 전용 캔버스에서 지원합니다.".into();
+         q.body="연결된 노드의 설정 상속 규칙에 따라 공통 지시와 자료를 적용합니다. 전송 범위는 실행 준비에서 확인하세요.".into();
          q.entry("공통 지시",'m',val(d,"context"));
       }
       "fanout"=>{
@@ -107,7 +109,17 @@ impl Node {
         match self.kind.as_str() {
             "human" => {
                 let answer = f(3)?.trim();
+                let advisor = fields.get(4).map(String::as_str).unwrap_or("off");
+                if advisor != "off"
+                    && (!matches!(advisor, "antigravity" | "gemini" | "panel")
+                        || !answer.is_empty())
+                {
+                    return Err("자문을 사용하려면 미리 정할 응답을 비워 주세요.");
+                }
                 *d = json!({"question":f(1)?.trim(),"choices":lines(f(2)?),"duringRun":answer.is_empty()});
+                if advisor != "off" {
+                    d["advisor"] = advisor.into();
+                }
                 if !answer.is_empty() {
                     d["answer"] = answer.into()
                 }
@@ -121,7 +133,15 @@ impl Node {
             }
             "settings" => {
                 if d["context"] != f(1)? {
-                    *d = json!({"context":f(1)?})
+                    if d.get("settingPin").is_some() {
+                        return Err(
+                            "고정된 공통 설정은 세부 사항에서 고정을 해제한 뒤 편집하세요.",
+                        );
+                    }
+                    d["context"] = f(1)?.into();
+                    for k in ["snapshot", "settingPin", "autoDefault", "autoTargets"] {
+                        d.as_object_mut().ok_or(BAD)?.remove(k);
+                    }
                 }
             }
             "retry" => *d = json!({"limit":number(1)?,"role":f(2)?,"timeoutSec":number(3)?}),

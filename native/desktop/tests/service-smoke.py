@@ -4,6 +4,7 @@ external process launcher, actual profile, account, browser, or global input.
 """
 import ctypes as c
 from ctypes import wintypes as w
+import json
 import os
 from pathlib import Path
 import runpy
@@ -137,14 +138,17 @@ def session_controls(app, cli, parent):
     find(app, '작업 이어가기')
     await_text(app, pin)
     click(app, '작업 이어가기')
-    find(app, '연결 내용 확인')
+    find(app, '역할별 연결 내용')
     text(app, 'Continue the disposable example')
-    click(app, '연결 내용 확인')
+    click(app, '역할별 연결 내용')
     find(app, '현재 원본에서 시작')
-    await_text(app, '[Pin] ' + pin)
-    assert 'Fixture answer' in body(app)
+    await_text(app, 'Continue the disposable example')
+    # The selected team contains cloud roles. The project pin is retained
+    # locally, but must not be broadcast as part of the shared instruction.
+    assert '현재 파일' in body(app) and '분기 파일' in body(app)
+    assert pin not in body(app) and 'Fixture answer' not in body(app)
     assert len(cli('list').splitlines()) == 1  # Preview is read-only.
-    click(app, '현재 원본에서 시작')
+    confirm(app, '현재 원본에서 시작')
     find(app, '작업 내용')
     children = {line.split('\t')[0] for line in cli('list').splitlines()} - {parent}
     assert len(children) == 1
@@ -378,7 +382,7 @@ def composer_controls(app, project, cli):
     click(app, '명령  Ctrl+K')
     find(app, '검색')
     text(app, 'canvas')
-    click(app, '워크플로우 캔버스')
+    click(app, '워크플로우 캔버스   Alt+2')
     find(app, '스킬 관리')
     click(app, '새 실행')
     find(app, '실행 검토')
@@ -393,6 +397,31 @@ def composer_controls(app, project, cli):
     await_text(app, 'app.py')
     assert not cli('list').strip(), 'Review unexpectedly started a run'
     print('PASS new run -> command search -> canvas -> retained draft -> review only', flush=True)
+
+
+def request_controls(cli, project):
+    guide = Path(__file__).resolve().parents[2] / 'host' / 'WORKFLOW.md'
+    graph = json.loads(guide.read_text(encoding='utf-8').split('```json', 1)[1].split('```', 1)[0])
+    workspace = next(n['config'] for n in graph['nodes'] if n['kind'] == 'Workspace')
+    workspace['dir'] = str(project)
+    (project / 'example.txt').write_text('example\n', encoding='utf-8')
+    data = json.dumps(graph).encode('utf-8')
+    assert 'Which route?' in cli('flow', 'run', '-', '--preview', payload=data)
+    assert not cli('ls', '--all')
+    run = cli('flow', 'run', '-', payload=data)
+    assert len(run) == 32 and run in cli('ls')
+    assert 'question' in cli('watch', run)
+    rows = [row.split('\t') for row in cli('status', run, 'tui').splitlines()[1:]]
+    question = next(row for row in rows if row[1] == 'question')
+    assert 'Which route?' in question[14] and question[13] == 'Human'
+    assert 'generation' in json.loads(cli('decision', run))
+    assert run in cli('tui', payload=b'ls\nquit\n')
+    cli('answer', run, question[0], 'docs', question[8])
+    receipts = cli('outbox', 'all')
+    assert 'Which route?' not in receipts
+    key = next(r['id'] for r in json.loads(receipts) if r['action'] == 'answer' and r['state'] == 'completed')
+    assert json.loads(cli('request', key))['run'] == run
+    return run, key, cli('outbox', 'reserve', 'cancel', run)
 
 
 def main(launcher):
@@ -411,9 +440,10 @@ def main(launcher):
         project.mkdir()
         target = project / 'app.py'
         target.write_bytes(b'answer = 1\r\n')
-        def cli(*args):
+        def cli(*args, payload=None):
             print('  RPC', args[0], flush=True)
-            result = subprocess.run([launcher, *args], capture_output=True, stdin=subprocess.DEVNULL,
+            result = subprocess.run([launcher, *args], capture_output=True, input=payload,
+                                    stdin=subprocess.DEVNULL if payload is None else None,
                                     cwd=work, env=env, timeout=40)
             assert result.returncode == 0, (args[0], result.returncode, result.stderr[:200])
             return result.stdout.decode('utf-8').rstrip('\n')
@@ -434,6 +464,22 @@ def main(launcher):
                 raise AssertionError(('service', service.communicate()[1][:200]))
             assert endpoint.exists(), 'Temporary service did not start'
             assert not cli('list').strip()
+            if '--requests' in sys.argv:
+                run, key, pending = request_controls(cli, project)
+                cli('down')
+                service.wait(timeout=10)
+                service = subprocess.Popen([launcher, 'serve'], env=env, cwd=work,
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                for _ in range(300):
+                    if endpoint.exists() or service.poll() is not None:
+                        break
+                    time.sleep(.05)
+                assert endpoint.exists() and service.poll() is None
+                assert json.loads(cli('request', key))['state'] == 'completed'
+                assert json.loads(cli('outbox', 'inspect', pending))['state'] == 'not_received'
+                assert run in cli('ls') and not cli('status', run).startswith('cancelled')
+                print('PASS CLI, TUI fallback, restart, receipt recovery without replay', flush=True)
+                return
             print('  Opening packaged renderer', flush=True)
             if '--compose' in sys.argv or '--details' in sys.argv:
                 app = subprocess.Popen([renderer, '--standalone'], env=env, cwd=work,
@@ -454,7 +500,10 @@ def main(launcher):
             click(app, '노드 편집')
             print('  Editing the default input node', flush=True)
             find(app, '변경 반영')
-            text(app, 'Change answer to 2 in app.py')
+            # Name, task, call limit and optional required test IDs.
+            fields = edits(app, True)
+            assert len(fields) == 4
+            assert owned(app, fields[1]) and send(fields[1], 12, 0, c.create_unicode_buffer('Change answer to 2 in app.py'))
             click(app, '변경 반영')
             click(app, '파일 선택')
             click(app, '코드 지정')
@@ -525,6 +574,10 @@ def main(launcher):
             click(app, '개입 · 관리')
             click(app, '자동 · 재실행')
             confirm(app, '여기부터 다시')
+            find(app, '확인 후 진행')
+            assert '기존 승인 무효화' in body(app) and '리뷰 (d6)' in body(app)
+            assert cli('status', run).startswith('review\t'), 'Preview must preserve the current review'
+            confirm(app, '확인 후 진행')
             find(app, '결과 전달')
             after = cli('status', run)
             assert after.startswith('ready\t') and 'd6\tready\t' in after
@@ -549,7 +602,7 @@ def main(launcher):
             click(app, '현황 · Alt+7')
             find(app, '원격 연결')
             click(app, '봇 · 일정')
-            find(app, '예약 중지')
+            find(app, '전체 예약 중지')
             click(app, '현황 · 기록')
             click(app, '원격 연결')
             find(app, '연결 켜기')

@@ -3,6 +3,7 @@ use super::*;
 use crate::standalone::ui::Page;
 #[derive(Default)]
 pub(super) struct Desk {
+    hook_policy: serde_json::Value,
     pub(super) page: &'static str,
     key: String,
     other: String,
@@ -21,6 +22,17 @@ fn list(s: &str) -> Vec<(String, String)> {
         })
         .take(256)
         .collect()
+}
+pub(super) fn requirements(raw: &str) -> Reply<(Vec<String>, String)> {
+    let data: serde_json::Value = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    let map = data["required"].as_object().ok_or(INVALID)?;
+    let paths = map.keys().cloned().collect();
+    let notes = map
+        .iter()
+        .map(|(path, v)| format!("✓ {path} · {}", v.as_str().unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok((paths, notes))
 }
 fn graph(s: &str) -> Reply<String> {
     let p = std::path::Path::new(s.trim());
@@ -259,6 +271,30 @@ impl Runner {
                 self.refresh()?;
                 self.view(Tab::Node);
             }
+            "rt.desk_subset" if page == "candidate" => {
+                let raw = f(0)?.trim();
+                if raw.is_empty() {
+                    return Err("선택할 파일을 한 줄에 하나씩 입력하세요.".into());
+                }
+                let response = call("candidate-plan", &[id, key, &self.desk.other, raw])?;
+                let (files, notes) = requirements(&response)?;
+                let data: serde_json::Value =
+                    serde_json::from_str(&response).map_err(|_| INVALID)?;
+                if data["hash"] != self.desk.other || files.is_empty() {
+                    return Err(INVALID.into());
+                }
+                self.desk.raw = files.join("\n");
+                self.desk.page = "subset";
+                self.data = displayable(format!(
+                    "선택과 필수 파일 · 최종 검사 및 새 승인 필요\n{notes}\n\n전체 후보 비교 · 위 목록만 채택합니다\n{}",
+                    self.data
+                ))?;
+            }
+            "rt.desk_partial" if page == "subset" => {
+                call("choose", &[id, key, &self.desk.other, &self.desk.raw])?;
+                self.refresh()?;
+                self.view(Tab::Node);
+            }
             "rt.desk_group_check" if page == "groups" && step.kind == "check" => {
                 call("check", &[id, node, f(1)?, &selection()?, &step.attempt])?;
                 self.refresh()?;
@@ -308,6 +344,53 @@ impl Runner {
                 self.desk_view("hook",format!("이 노드에 고정된 로컬 스크립트만 실행할 수 있습니다. 설정 JSON은 열람 전용입니다.\n\n{data}"))?;
                 self.choices = list(&data)
             }
+            "rt.desk_rules" | "rt.desk_rules_save" => {
+                let k = if page == "hook" {
+                    selection()?
+                } else {
+                    key.clone()
+                };
+                let data = if cmd == "rt.desk_rules_save" && page == "hook_policy" {
+                    let revision = self.desk.hook_policy["rule"]["revision"]
+                        .as_str()
+                        .ok_or(INVALID)?;
+                    call(
+                        "hook",
+                        &["policy", id, node, &k, revision, f(0)?, f(1)?, f(2)?],
+                    )?
+                } else {
+                    call("hook", &["policy", id, node, &k])?
+                };
+                let v: serde_json::Value = serde_json::from_str(&data).map_err(|_| INVALID)?;
+                let rule = &v["rule"];
+                let mut body = format!(
+                    "{} · {} · {} · {}\n{}\n{}\n\n",
+                    node,
+                    rule["provider"],
+                    rule["model"],
+                    k,
+                    if v["eligible"] == true {
+                        "현재 이벤트에서 실행 승인 가능"
+                    } else {
+                        "이벤트 대기 또는 철회됨"
+                    },
+                    "동일 프로젝트·노드·모델·승인본에만 적용합니다. 신뢰한 버전도 PC에서 내용을 확인하고 매번 실행을 승인해야 합니다. 낮은 순서의 훅이 먼저 통과해야 합니다."
+                );
+                for h in v["history"].as_array().into_iter().flatten() {
+                    body.push_str(&format!(
+                        "{} · {} #{} · {}\n",
+                        h["at"], h["event"], h["order"], h["outcome"]
+                    ));
+                }
+                body.push_str(&format!(
+                    "\n{}\n{}",
+                    v["extension"],
+                    v["source"].as_str().unwrap_or("")
+                ));
+                self.desk_view("hook_policy", body)?;
+                self.desk.key = k;
+                self.desk.hook_policy = v;
+            }
             "rt.desk_script" => {
                 let k = selection()?;
                 let data = call("hook", &["preview", id, node, &k])?;
@@ -342,7 +425,7 @@ impl Runner {
             match p {
                 "archive" | "legacy" => "저장 버전 · 이전 실행",
                 "peek" | "file" | "library" | "resume" => "새 실행 계획",
-                "hook" | "script" => "노드 훅 · 실행 승인",
+                "hook" | "script" | "hook_policy" => "노드 훅 · 실행 승인",
                 "git" | "compare" => "Git · 선택 파일 비교",
                 "memory" => "세션 기억 · 제외 설정",
                 "jobs" => "적용 후 검사 · 훅 기록",
@@ -389,11 +472,13 @@ impl Runner {
          q.choice("후보","",&self.choices);q.choice("검사기","cargo",&["cargo","python","pytest","node","vitest"].map(|k|(k.into(),k.into())));
          q.btn("변경 비교","rt.desk_candidate");q.confirm("후보 검사","rt.desk_group_check","선택 후보의 스크립트를 현재 사용자 계정으로 실행할까요?");
       }
-      "candidate"=>{q.confirm("후보 선택","rt.desk_choose","검사를 통과한 이 후보의 변경을 작업 사본으로 옮길까요? 최종 검사와 승인이 필요합니다.");q.btn("후보 목록","rt.desk_candidates");}
+      "candidate"=>{q.entry("부분 선택 · 한 줄에 한 경로",'m',"");q.btn("의존 파일 검토","rt.desk_subset");q.confirm("후보 전체 선택","rt.desk_choose","검사를 통과한 이 후보의 변경을 작업 사본으로 옮길까요? 최종 검사와 승인이 필요합니다.");q.btn("후보 목록","rt.desk_candidates");}
+      "subset"=>{q.confirm("선택 파일 채택","rt.desk_partial","필수 파일을 포함해 이 목록만 채택하고 검사를 다시 진행할까요?");q.btn("후보 목록","rt.desk_candidates");}
       "log"=>{q.btn("실행 그래프","rt.desk_graph");q.btn("실행 이력","rt.desk_events");if self.data.trim_start().starts_with('{'){q.btn("복사 편집","rt.desk_write");}}
       "turn"=>{
         q.entry("다음 지시 또는 체크포인트 이름",'m',"");
-        q.btn("연결 내용 확인","rt.desk_peek");
+        q.btn("역할별 연결 내용","rt.turn_plan");
+        q.btn("원문 · 기억 첨부","rt.turn_sources");
         q.confirm("지시 대기열","rt.desk_queue","적용과 사후 검사가 끝나면 새 작업 사본을 만들까요? 모델 호출은 직접 시작해야 합니다.");
         q.btn("지점 저장","rt.desk_checkpoint");q.btn("지점 열기","rt.desk_points");
       }
@@ -405,12 +490,24 @@ impl Runner {
          q.confirm("새 실행에 복원","rt.desk_restore","저장한 파일을 새 작업 사본에 복원할까요?");
       }
       "memory"=>{
+         q.btn("원문 · 결정 · 첨부","rt.turn_open");
          q.choice("작업","pin",&[("기억 고정","pin"),("기억 해제 · ID","unpin"),("자료 제외 · 경로, 노드 또는 history","exclude"),("제외 취소","include"),("대기 삭제 · ID","dequeue"),("세션 닫기","close"),("닫은 세션 보관","archive"),("다시 열기","reopen")].map(|(a,b)|(a.into(),b.into())));
          q.entry("내용 · 경로 · ID",'m',"");q.entry("기억 유지 시간",'e',"24");q.btn("설정 반영","rt.desk_set");
       }
       "git" if !self.choices.is_empty()=>{q.choice("비교 원본","",&self.choices);q.choice("파일","",&self.desk.files);q.btn("비교","rt.desk_compare");}
       "compare" if self.data!="identical"=>q.confirm("초안으로 가져오기","rt.desk_take","작업 사본의 이 파일을 비교한 커밋의 내용으로 바꿀까요?"),
-      "hook" if !self.choices.is_empty()=>{q.choice("훅","",&self.choices);q.btn("스크립트 확인","rt.desk_script");}
+      "hook" if !self.choices.is_empty()=>{q.choice("훅","",&self.choices);q.btn("이벤트 · 신뢰 · 이력","rt.desk_rules");q.btn("스크립트 확인","rt.desk_script");}
+      "hook_policy"=>{
+        let rule=&self.desk.hook_policy["rule"];
+        q.choice("대상 이벤트",rule["event"].as_str().unwrap_or("manual"),&[
+            ("수동".into(),"manual".into()),("세션 열림".into(),"sessionOpen".into()),("모델 호출 전".into(),"beforeModel".into()),
+            ("모델 응답 후".into(),"afterModel".into()),("검사 전".into(),"beforeCheck".into()),("검사 후".into(),"afterCheck".into())]);
+        q.entry("실행 순서 · 0~999",'e',&rule["order"].to_string());
+        q.choice("실행 권한",rule["mode"].as_str().unwrap_or("ask"),&[
+            ("매번 검토".into(),"ask".into()),("한 번 허용 후 철회".into(),"once".into()),("이 버전 신뢰 · 실행은 매번 승인".into(),"trusted".into()),("철회".into(),"revoked".into())]);
+        q.confirm("정책 저장","rt.desk_rules_save","이 대상에 표시한 버전의 실행 정책을 저장할까요? 이전 일회 실행 티켓은 무효가 됩니다.");
+        q.btn("훅 목록","rt.desk_hook");
+      }
       "script"=>q.confirm("한 번 실행","rt.desk_run","현재 사용자 계정 권한으로 실행됩니다. 작업 폴더 밖과 네트워크에도 접근할 수 있습니다. 이 스크립트를 신뢰하고 실행할까요?"),
       "jobs"=>{
         if self.data.lines().any(|s|s.starts_with("post  running")||s.starts_with("hook  running")){q.btn("중지","rt.desk_stop");}

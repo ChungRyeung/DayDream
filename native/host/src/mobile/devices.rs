@@ -10,6 +10,18 @@ const COMMANDS: &str = concat!(
 );
 
 impl Device {
+    fn receipt(&mut self, body: &Value, ok: bool) {
+        if let Some(key) = body["request"]
+            .as_str()
+            .filter(|v| v.len() >= 16 && valid(v))
+            && !self.receipts.iter().any(|(k, _)| k == key)
+        {
+            if self.receipts.len() >= 48 {
+                self.receipts.pop_front();
+            }
+            self.receipts.push_back((key.to_owned(), ok));
+        }
+    }
     pub(super) fn read(
         &mut self,
         selected: Option<&str>,
@@ -29,6 +41,12 @@ impl Device {
             json!({"state":"paired"})
         };
         value["device"] = self.id.clone().into();
+        value["receipts"] = json!(self.receipts);
+        value["expiresIn"] = json!(
+            self.expires
+                .saturating_duration_since(Instant::now())
+                .as_secs()
+        );
         value["runs"] = self
             .grants
             .iter()
@@ -198,7 +216,7 @@ impl Mobile {
                     expires: now + PAIR,
                     tries: 0,
                 });
-                Ok(format!("{address}\n{qr}\n120s · mobile confirm <6 digits>"))
+                Ok(format!("{address}\n{qr}\n300s · mobile confirm <6 digits>"))
             }
             ("confirm", [code]) => {
                 let p = self.pair.as_mut().ok_or("PAIR_EXPIRED")?;
@@ -215,6 +233,7 @@ impl Mobile {
                     return Err("DEVICE_ID_COLLISION".into());
                 }
                 self.devices.push(Device {
+                    receipts: Default::default(),
                     id: id.clone(),
                     key: p.secret.clone(),
                     expires: now + SESSION,
@@ -223,7 +242,9 @@ impl Mobile {
                     push: push::Push::new(),
                 });
                 self.pair = None;
-                Ok(format!("Paired · {id} · 8h · mobile share RUN view {id}"))
+                Ok(format!(
+                    "Paired · {id} · up to 30d · mobile share RUN view {id}"
+                ))
             }
             ("share", [run] | [run, _] | [run, _, _]) if valid(run) => {
                 let scope = args.get(1).copied().unwrap_or("view");
@@ -258,6 +279,12 @@ impl Mobile {
         }
         let body: Value = serde_json::from_slice(&req.body).map_err(|_| BAD)?;
         if req.target == "/api/mobile/bot" {
+            if body["request"]
+                .as_str()
+                .is_some_and(|key| d.receipts.iter().any(|(k, _)| k == key))
+            {
+                return Err(STALE);
+            }
             let epoch = body["epoch"].as_str().ok_or(BAD)?;
             let grant = d
                 .bots
@@ -265,7 +292,11 @@ impl Mobile {
                 .find(|g| matches(&g.epoch, epoch))
                 .ok_or(STALE)?;
             let name = grant.name.clone();
-            let result = grant.action(&req.body, call)?;
+            let result = grant.action(&req.body, call);
+            if !matches!(result, Err((400 | 403, _))) {
+                d.receipt(&body, result.is_ok());
+            }
+            let result = result?;
             // A second device must refresh before acting on the old schedule.
             for (i, other) in self.devices.iter_mut().enumerate() {
                 if i != index {
@@ -275,9 +306,35 @@ impl Mobile {
             return Ok(result);
         }
         let run = body["run"].as_str().ok_or(DENY)?;
+        if matches!(
+            req.target.as_str(),
+            "/api/mobile/new" | "/api/mobile/branch"
+        ) && d.grants.len() >= MAX_GRANTS
+        {
+            return Err((409, "RUN_GRANT_LIMIT"));
+        }
         let grant = d.grants.iter_mut().find(|g| g.run == run).ok_or(STALE)?;
-        let result = grant.action(&req.target, &req.body, call)?;
-        if req.target != "/api/mobile/diff" {
+        let result = grant.action(&req.target, &req.body, call);
+        if !matches!(result, Err((400 | 403, _))) {
+            d.receipt(&body, result.is_ok());
+        }
+        let result = result?;
+        if let Some(id) = result
+            .get("child")
+            .and_then(Value::as_str)
+            .filter(|id| valid(id))
+        {
+            if d.grants.len() >= MAX_GRANTS {
+                return Err(STALE);
+            }
+            let mut child = controls::Grant::new(id, "control").map_err(|_| DENY)?;
+            child.controllable = true;
+            d.grants.push(child);
+        }
+        if !matches!(
+            req.target.as_str(),
+            "/api/mobile/diff" | "/api/mobile/branch-plan"
+        ) {
             // A review ticket belongs to one device and one snapshot.
             for (i, other) in self.devices.iter_mut().enumerate() {
                 if i != index {

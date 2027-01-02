@@ -19,6 +19,59 @@ fn strings(v: &Value) -> Result<Vec<String>> {
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
+fn safe(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || "-_. ".contains(*c))
+        .take(50)
+        .collect()
+}
+fn node_hint(node: &Value) -> String {
+    format!(
+        "{} ({})",
+        safe(text(&node["label"])),
+        safe(text(&node["id"]))
+    )
+}
+fn mismatch(out: &Value, src: &Value) -> String {
+    match src {
+        Value::Object(m) => m
+            .iter()
+            .find_map(|(k, v)| {
+                if out.get(k).is_some_and(|a| covers(a, v)) {
+                    return None;
+                }
+                Some(format!(
+                    "{} {}",
+                    safe(k),
+                    if out.get(k).is_some() {
+                        mismatch(&out[k], v)
+                    } else {
+                        String::new()
+                    }
+                ))
+            })
+            .unwrap_or_default(),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| {
+                (!covers(&out[i], v)).then(|| {
+                    format!(
+                        "#{} {} {}",
+                        i + 1,
+                        if v.get("id").is_some() {
+                            node_hint(v)
+                        } else {
+                            String::new()
+                        },
+                        mismatch(&out[i], v)
+                    )
+                })
+            })
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
 fn covers(edited: &Value, source: &Value) -> bool {
     match source {
         Value::Object(obj) => {
@@ -87,6 +140,22 @@ impl Draft {
         raw: &str,
         resolve: impl Fn(&Value) -> Result<Value>,
     ) -> Result<(String, Self)> {
+        Self::convert_document(raw, resolve, &mut String::new())
+    }
+    pub fn import_review(
+        raw: &str,
+        resolve: impl Fn(&Value) -> Result<Value>,
+    ) -> std::result::Result<(String, Self), String> {
+        let mut key = String::new();
+        Self::convert_document(raw,resolve,&mut key).map_err(|e|{
+            if key.is_empty(){e.into()}else{format!("{key} · {e} 실행 결과가 달라질 수 있어 가져오기를 중지했습니다. 원본은 유지됩니다.")}
+        })
+    }
+    fn convert_document(
+        raw: &str,
+        resolve: impl Fn(&Value) -> Result<Value>,
+        key: &mut String,
+    ) -> Result<(String, Self)> {
         if raw.len() > 524_288 {
             return Err("캔버스 파일은 최대 512 KiB입니다.");
         }
@@ -141,6 +210,10 @@ impl Draft {
         }
         let mut draft = Self {
             cost_plan: src["costPlan"].clone(),
+            stop_at: src
+                .get("stopAt")
+                .map(|v| v.as_str().map(str::to_owned).ok_or(LOSS))
+                .transpose()?,
             execution_version: match src.get("executionVersion") {
                 Some(v) if v == 1 => Some(1),
                 Some(v) if v == 2 => Some(2),
@@ -179,6 +252,7 @@ impl Draft {
             .iter()
             .all(|n| ["x", "y"].iter().all(|k| n[*k].as_i64().unwrap_or(0) == 0));
         for item in nodes {
+            *key = node_hint(item);
             let cfg = &item["config"];
             let kind = text(&item["kind"]).to_ascii_lowercase();
             let role = if kind == "agent" {
@@ -211,7 +285,11 @@ impl Draft {
             if node.agent() || role == "settings" {
                 for (i, k) in ["skills", "contexts", "hooks"].into_iter().enumerate() {
                     node.refs[i] = strings(&cfg[k])?;
-                    options.remove(k);
+                    if role != "settings" || cfg.get(k).is_none() {
+                        options.remove(k);
+                    } else {
+                        options.insert(k.into(), json!([]));
+                    }
                 }
             }
             if node.agent() {
@@ -226,23 +304,33 @@ impl Draft {
                         text(&until["value"]),
                     )?;
                 }
-                for key in [
-                    "provider",
-                    "role",
-                    "model",
-                    "instruction",
-                    "repeat",
-                    "required",
-                ] {
+                for key in ["provider", "role", "model", "instruction", "repeat"] {
                     options.remove(key);
+                }
+                if cfg["required"] == true {
+                    options.remove("required");
                 }
                 if cfg["paths"] == json!([]) {
                     options.remove("paths");
                 }
-                if options.keys().any(|k| {
+                if let Some(unknown) = options.keys().find(|k| {
                     !matches!(
                         k.as_str(),
-                        "readOnly"
+                        "required"
+                            | "effort"
+                            | "outputTokens"
+                            | "localSteps"
+                            | "localCheck"
+                            | "localDetail"
+                            | "research"
+                            | "inheritance"
+                            | "contextMode"
+                            | "skillsMode"
+                            | "memoryIdsMode"
+                            | "hooksMode"
+                            | "modelMode"
+                            | "memoryIds"
+                            | "readOnly"
                             | "group"
                             | "groupId"
                             | "groupAttempts"
@@ -254,6 +342,7 @@ impl Draft {
                             | "context"
                     )
                 }) {
+                    key.push_str(&format!(" · config.{}", safe(unknown)));
                     return Err(LOSS);
                 }
                 if !options.is_empty() {
@@ -261,7 +350,12 @@ impl Draft {
                 }
             } else {
                 match role {
-                    "input" => node.task = text(&cfg["goal"]).into(),
+                    "input" => {
+                        node.task = text(&cfg["goal"]).into();
+                        if cfg.get("targets").is_some() && cfg["targets"] != json!([]) {
+                            node.detail = json!({"targets":cfg["targets"]})
+                        }
+                    }
                     "workspace" => {
                         if root.replace(text(&cfg["dir"]).to_string()).is_some() {
                             return Err(LOSS);
@@ -311,7 +405,9 @@ impl Draft {
                                 }
                             }
                             "settings" => {
-                                d.entry("context").or_insert(json!(""));
+                                if !d.contains_key("settingPin") {
+                                    d.entry("context").or_insert(json!(""));
+                                }
                             }
                             "retry" => {
                                 d.entry("role").or_insert(json!("auto"));
@@ -345,9 +441,29 @@ impl Draft {
             if node.agent() && item["config"]["model"] == "" {
                 item["config"].as_object_mut().ok_or(LOSS)?.remove("model");
             }
+            if node.agent() && item["config"]["contexts"] == json!([]) {
+                item["config"]
+                    .as_object_mut()
+                    .ok_or(LOSS)?
+                    .remove("contexts");
+            }
+            if let Err(e) = node.check_web_options() {
+                let relevant = node
+                    .detail
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.keys())
+                    .take(8)
+                    .map(|k| safe(k))
+                    .collect::<Vec<_>>();
+                key.push_str(&format!(" · {}", relevant.join(", ")));
+                return Err(e);
+            }
             draft.nodes.push(node);
         }
+        *key = "Workspace.dir".into();
         let dir = root.ok_or(LOSS)?;
+        *key = "연결 · edges".into();
         let endpoint = |s: &Value| -> Result<(usize, String)> {
             let (id, port) = text(s).split_once('.').ok_or(LOSS)?;
             let idx = draft.nodes.iter().position(|n| n.id == id).ok_or(LOSS)?;
@@ -382,6 +498,7 @@ impl Draft {
         if after != seen {
             return Err(LOSS);
         }
+        *key = "그래프 설정".into();
         let out: Value = serde_json::from_str(&draft.json(&dir)?).map_err(|_| LOSS)?;
         // The checked links may differ only in order when bundled checks were split.
         let obj = src.as_object_mut().ok_or(LOSS)?;
@@ -395,6 +512,7 @@ impl Draft {
             obj.remove("answers");
         }
         if !covers(&out, &src) {
+            *key = mismatch(&out, &src);
             return Err(LOSS);
         }
         if draft.execution_version.is_none() {
@@ -414,6 +532,40 @@ mod tests {
         standalone::{Screen, State},
         work::Form,
     };
+    #[test]
+    fn options_targets_and_optional_review_survive_web_roundtrip() {
+        let docs: Value = serde_json::from_str(include_str!("web-presets.json")).unwrap();
+        let mut src = docs["gemma-team"].clone();
+        src["nodes"][0]["config"]["targets"] = json!(["test_sum"]);
+        let cfg = &mut src["nodes"][3]["config"];
+        cfg["outputTokens"] = json!(1536);
+        cfg["contexts"] = json!([]);
+        cfg["localSteps"] = json!(3);
+        cfg["localCheck"] = json!(true);
+        cfg["localDetail"] = json!(true);
+        cfg["inheritance"] = json!("replace");
+        src["nodes"][6]["config"]["required"] = json!(false);
+        let (dir, d) = Draft::import_review(&src.to_string(), |_| Err(BAD)).unwrap();
+        let after: Value = serde_json::from_str(&d.json(&dir).unwrap()).unwrap();
+        for k in [
+            "outputTokens",
+            "localSteps",
+            "localCheck",
+            "localDetail",
+            "inheritance",
+        ] {
+            assert_eq!(after["nodes"][3]["config"][k], src["nodes"][3]["config"][k]);
+        }
+        assert_eq!(after["nodes"][0]["config"]["targets"], json!(["test_sum"]));
+        assert_eq!(after["nodes"][6]["config"]["required"], false);
+        src["nodes"][3]["config"]["futureFlag"] = json!("private value");
+        let err = Draft::import_review(&src.to_string(), |_| Err(BAD))
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("fix") && err.contains("futureFlag") && !err.contains("private value")
+        );
+    }
     #[test]
     fn legacy_filter_retains_version_answers_and_ports() {
         let mut doc = json!({

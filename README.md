@@ -2,7 +2,7 @@
   <img src="web/daydream.svg" width="96" height="96" alt="DayDream" />
 </p>
 
-<h1 align="center">DayDream</h1>
+<h1 align="center">DayDream · v1.19.0</h1>
 
 <p align="center"><strong>한국어</strong> · <a href="README.en.md">English</a> · <a href="CHANGELOG.md">변경 기록</a></p>
 <p align="center">여러 AI에게 코딩과 테스트, 리뷰를 나눠 맡기고 실제 터미널에서 함께 작업하는 앱</p>
@@ -13,27 +13,37 @@
 
 | 플랫폼 및 버전 | 다운로드 | 실행 방법 |
 |---|---|---|
-| **Windows x64 네이티브 v1.12.0** · [main](https://github.com/ChungRyeung/DayDream/tree/main) | [Windows ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.12.0/DayDream-1.12.0-native-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.12.0/DayDream-1.12.0-native-windows-x64.zip.sha256) | ZIP 전체를 풀고 `DayDream.exe` 실행 |
-| **Linux x86-64 프리뷰 v1.12.0** | [Linux tar.gz](https://github.com/ChungRyeung/DayDream/releases/download/v1.12.0/DayDream-1.12.0-linux-preview-x86_64.tar.gz) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.12.0/DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256) | [해시 확인 및 압축 해제](#linux-설치-및-사용) 후 `./daydream` 실행 |
-| **Windows 웹 v1.0.0** · [web](https://github.com/ChungRyeung/DayDream/tree/web) | [기존 웹 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.0.0/DayDream-1.0.0-windows-x64.zip.sha256) | [설치 안내](https://github.com/ChungRyeung/DayDream/blob/web/README.md#설치)에 따라 Node.js와 pnpm을 준비한 뒤 `daydream.cmd ui` 실행 |
+| **Windows x64 네이티브 v1.19.0** · [main](https://github.com/ChungRyeung/DayDream/tree/main) | [Windows ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-native-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-native-windows-x64.zip.sha256) | ZIP 전체를 풀고 `DayDream.exe` 실행 |
+| **Linux x86-64 프리뷰 v1.19.0** | [Linux tar.gz](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-linux-preview-x86_64.tar.gz) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-linux-preview-x86_64.tar.gz.sha256) | [해시 확인 및 압축 해제](#linux-설치-및-사용) 후 `./daydream` 실행 |
+| **Windows 웹 v1.19.0** · [web](https://github.com/ChungRyeung/DayDream/tree/web) | [웹 ZIP](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-web-windows-x64.zip) · [SHA-256](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-web-windows-x64.zip.sha256) | [설치 안내](https://github.com/ChungRyeung/DayDream/blob/web/README.md#설치)에 따라 Node.js와 pnpm을 준비한 뒤 `daydream.cmd ui` 실행 |
 
-웹판은 PC에서 로컬 서버와 브라우저로 사용합니다. Windows 네이티브판과 웹판은 서로 다른 폴더에 풀고 같은 프로필을 사용하는 이전 서비스를 종료한 뒤 전환하세요. 웹판을 유지하려면 [웹 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)를 선택하세요. 기존 웹 ZIP은 수동 업데이트 확인 시 네이티브 버전도 안내할 수 있습니다.
+세 판은 같은 버전으로 배포하며 웹 워크플로우 템플릿 15종을 공유합니다. 웹판은 Windows PC에서 Node.js 26.13 이상 26.x x64와 pnpm 11.25.0을 사용합니다. Windows와 Linux 네이티브 앱은 Node.js 없이 실행됩니다. 판마다 설치 폴더와 프로필을 분리하고 이전 서비스를 종료한 뒤 전환하세요. 그래프를 옮길 때는 작업 폴더, 모델, 권한을 다시 확인하세요.
 
-## v1.12.0의 새 실행 화면
+## 실행 중인 팀 따라가기
+
+**Alt+3**으로 라이브 스튜디오를 열고 담당 역할을 선택하면 해당 노드와 참여 패널이 함께 강조됩니다. **Alt+5**로 집중 화면을 열면 질문과 검토 순서도 함께 볼 수 있습니다. 아래는 쿠폰 할인 예제에서 계획을 수동으로 전달하고 구현을 시작하기 직전의 모습입니다. 실제 제공사 계정은 사용하지 않았습니다.
+
+![Windows 집중 화면에서 선택한 구현 노드, 역할별 진행 상황과 검토 순서](docs/screenshots/v119-windows-focus.png)
+
+**F7**은 선택한 참여자 확대, **F9**는 팀 구조, **F10**은 상세 패널 확대, **F11**은 CLI 분리입니다. 웹에서는 작업실 안에 CLI가 떠 있는 창으로 열립니다. 브라우저가 기능 키를 먼저 처리하면 화면 버튼을 사용하세요. **Ctrl+K**로 명령을 찾거나 저장한 배치를 불러올 수 있습니다.
+
+[라이브 스튜디오 예시](docs/screenshots/v119-windows-live.png) · [26개 기능의 조작 경로와 소스](migration/native/WEB-PARITY-1.19.md) · [변경 기록](CHANGELOG.md)
+
+## v1.19.0의 새 실행 화면
 
 프로젝트를 지정하지 않고 열면 **새 실행**에서 바로 작업을 준비할 수 있습니다. 왼쪽에서 이전 실행을 찾고, 가운데에 작업 폴더·파일·지시를 입력한 뒤 오른쪽 카드에서 역할별 모델을 정하세요. **캔버스**를 열면 같은 초안의 노드와 연결을 편집할 수 있습니다.
 
-![Windows 새 실행 화면의 최근 실행 목록, 작업 입력란과 역할 카드](docs/screenshots/v112-windows-home.png)
+![Windows 새 실행 화면의 최근 실행 목록, 작업 입력란과 역할 카드](docs/screenshots/v119-windows-home.png)
 
 [첫 워크플로우](#첫-워크플로우) · [캔버스와 참여 CLI](#캔버스와-참여-cli) · [사용량과 예산](#사용량과-예산) · [설정과 관리](#설정과-관리)
 
 ## 시작하기
 
-[v1.12.0 릴리스](https://github.com/ChungRyeung/DayDream/releases/tag/v1.12.0)에서 Windows ZIP과 해당 `.sha256` 파일을 같은 폴더에 받으세요. 이 빌드에는 코드 서명이 없습니다. 다운로드한 폴더에서 PowerShell로 아래 두 값을 비교하세요.
+[v1.19.0 릴리스](https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0)에서 Windows ZIP과 해당 `.sha256` 파일을 같은 폴더에 받으세요. 이 빌드에는 코드 서명이 없습니다. 다운로드한 폴더에서 PowerShell로 아래 두 값을 비교하세요.
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\DayDream-1.12.0-native-windows-x64.zip).Hash
-(Get-Content -LiteralPath .\DayDream-1.12.0-native-windows-x64.zip.sha256).Split(' ')[0]
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\DayDream-1.19.0-native-windows-x64.zip).Hash
+(Get-Content -LiteralPath .\DayDream-1.19.0-native-windows-x64.zip.sha256).Split(' ')[0]
 ```
 
 대소문자를 제외한 두 값이 일치하면 ZIP 전체를 새 폴더에 풀고 **DayDream.exe**를 실행하세요. 앱 자체에는 Node.js, Electron이나 WebView가 필요하지 않습니다. 선택한 제공사 CLI와 외부 검사기는 자체 실행 환경이 필요할 수 있습니다.
@@ -42,12 +52,12 @@
 
 **GNU/Linux x86-64 프리뷰**는 Windows판의 Rust 엔진에 egui 캔버스와 Linux 가상 터미널(PTY)을 연결합니다. 앱 자체에 Node.js나 Rust 개발 도구는 필요하지 않습니다. glibc 2.31 이상을 권장하며 시스템 SQLite 3(JSON 지원), `/proc`, devpts가 필요합니다. 데스크톱은 Wayland 또는 X11과 OpenGL을 사용합니다. ARM64와 musl용 빌드는 제공하지 않습니다.
 
-[Linux 압축 파일](https://github.com/ChungRyeung/DayDream/releases/download/v1.12.0/DayDream-1.12.0-linux-preview-x86_64.tar.gz)과 [체크섬](https://github.com/ChungRyeung/DayDream/releases/download/v1.12.0/DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256)을 **같은 폴더**에 저장하세요. 그 폴더에서 일반 사용자로 아래 명령을 실행하면 해시와 내부 파일을 확인한 뒤 앱이 열립니다. 새 위치에 전체를 풀고 파일을 함께 보관하세요. 이 빌드에는 배포자 서명이 없습니다.
+[Linux 압축 파일](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-linux-preview-x86_64.tar.gz)과 [체크섬](https://github.com/ChungRyeung/DayDream/releases/download/v1.19.0/DayDream-1.19.0-linux-preview-x86_64.tar.gz.sha256)을 **같은 폴더**에 저장하세요. 그 폴더에서 일반 사용자로 아래 명령을 실행하면 해시와 내부 파일을 확인한 뒤 앱이 열립니다. 새 위치에 전체를 풀고 파일을 함께 보관하세요. 이 빌드에는 배포자 서명이 없습니다.
 
 ```sh
-sha256sum -c DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256 &&
-  tar -xzf DayDream-1.12.0-linux-preview-x86_64.tar.gz &&
-  cd DayDream-1.12.0-linux-preview-x86_64 &&
+sha256sum -c DayDream-1.19.0-linux-preview-x86_64.tar.gz.sha256 &&
+  tar -xzf DayDream-1.19.0-linux-preview-x86_64.tar.gz &&
+  cd DayDream-1.19.0-linux-preview-x86_64 &&
   sha256sum -c SHA256SUMS &&
   ./daydream doctor &&
   ./daydream
@@ -60,12 +70,13 @@ sha256sum -c DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256 &&
 [모델 연결, 한글 글꼴, 격리 시험 및 빌드 안내](migration/linux/README.md) · [Linux 소스(main)](https://github.com/ChungRyeung/DayDream/tree/main)
 
 <details>
-<summary>Linux 프리뷰의 새 실행 화면과 스킬 관리 보기</summary>
+<summary>Linux 프리뷰의 새 실행, 집중 화면과 배치 저장 보기</summary>
 
-아래 화면은 예시 데이터로 Windows에서 렌더링한 Linux용 egui 화면입니다. Linux 배포본은 교차 빌드했으며 실제 Linux 환경에서의 실행은 아직 확인하지 않았습니다.
+아래는 예제 데이터로 Windows에서 렌더링한 Linux용 egui 화면입니다. Linux판은 교차 빌드했으며 실제 Linux에서의 실행과 입력기, PTY 동작은 아직 확인하지 않았습니다.
 
-![Linux 프리뷰의 새 실행 화면](docs/screenshots/v112-linux-home.png)
-![Linux 프리뷰의 스킬 검색과 관리 화면](docs/screenshots/v112-linux-skills.png)
+![Linux 프리뷰의 새 실행 화면](docs/screenshots/v119-linux-home.png)
+![Linux의 그래프와 참여 CLI 두 개, 역할 목록을 함께 보는 집중 화면 예시](docs/screenshots/v119-linux-focus.png)
+![배치 이름과 패널 순서, 폭을 지정하는 화면](docs/screenshots/v119-linux-layout.png)
 
 </details>
 
@@ -80,16 +91,17 @@ sha256sum -c DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256 &&
 
 기존 로그인 CLI는 공식 도구에서 직접 인증합니다. DayDream은 구독 인증 정보를 추출하지 않습니다. 로컬 추론은 PC에 준비된 모델을 사용합니다. 직접 API 호출에는 별도 키와 예산, PC 승인이 필요합니다. 검사와 훅은 현재 PC 계정 권한으로 실행되므로 신뢰하는 코드와 도구에만 사용하세요.
 
-<details>
-<summary>Windows에서 작업 방식 선택하기</summary>
+## 웹판 시작하기
 
-![새 캔버스에서 작업에 맞는 템플릿 선택](docs/screenshots/v112-windows-template.png)
+[웹판 설치와 사용법](https://github.com/ChungRyeung/DayDream/blob/web/README.md#설치) · [웹 브랜치](https://github.com/ChungRyeung/DayDream/tree/web)
 
-</details>
+웹 ZIP의 해시를 확인한 뒤 Windows에서 압축을 풉니다. `.\install-daydream.cmd --check`로 준비 상태를 확인하고 사용자별 설치 또는 `.\setup.cmd`를 선택하세요. 설치 후 `.\daydream.cmd ui`로 시작합니다. 로컬 서버를 외부에 직접 공개하지 마세요. 계정 권한, 터미널, 저장소와 모바일 연결은 실행 환경별로 관리합니다. 제공사가 허용한 연결만 사용하고 Claude Code 대화형 세션을 열 때마다 실행 권한을 확인하세요.
+
+![Chrome에서 연 웹판 v1.19.0의 작업 폴더와 역할별 모델 배정](docs/screenshots/v119-web-home.png)
 
 ## 캔버스와 참여 CLI
 
-![Windows에서 역할별 노드와 연결을 편집하는 캔버스](docs/screenshots/v112-windows-canvas.png)
+![Windows에서 역할별 노드와 연결을 편집하는 캔버스](docs/screenshots/v119-windows-canvas.png)
 
 - **선택 동기화** — 라이브 스튜디오에서 노드·터미널·스웜 역할 중 하나를 누르면 같은 참여자를 선택합니다. 현재 창에서 실행을 시작한 초안은 캔버스로 돌아온 후 Ctrl+더블클릭 또는 오른쪽 아래 **CLI**로 다시 연결합니다. 초안의 작업 내용이 달라지면 실행을 직접 선택합니다.
 - **스웜과 개입** — F9로 팀 구조를 열고 분기를 접습니다. 공급자, 실행 중, 개입 대기 등의 조건으로 좁힙니다. 하단에서 배치, 역할별 글꼴과 고정을 조절합니다. F11은 선택한 터미널을 별도 창으로 엽니다. 직접 입력은 해당 실행의 참여자에게만 전달합니다.
@@ -99,7 +111,7 @@ sha256sum -c DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256 &&
 
 ## 사용량과 예산
 
-![Windows 사용량 대시보드의 탭과 한도 표시](docs/screenshots/v112-windows-usage.png)
+[사용량 대시보드 예시 · v1.12.0](docs/screenshots/v112-windows-usage.png)
 
 **사용량**에서 한도, 호출 시간, 역할별 토큰, 35일 히트맵, 비용, 모델 배정과 PC 자원을 확인합니다. 새로 기록한 간트 행은 Ctrl+클릭으로 당시 상태를, 더블클릭으로 현재 실행을 엽니다. 계정 한도는 직접 조회합니다. 제공사가 보고하지 않은 토큰은 미상으로 남습니다. 계정 구독, 실행별 예상 비용과 프로젝트 직접 API 예산은 별도로 관리합니다.
 
@@ -109,13 +121,9 @@ sha256sum -c DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256 &&
 - **⋯ → 환경 설정**에서 한국어·영어와 어두운 테마·밝은 테마·높은 대비 중 원하는 조합을 선택하세요. 라이브 스튜디오에서 여러 터미널을 함께 보려면 **팀과 CLI**, 배선에 집중하려면 **캔버스 중심** 배치를 적용하세요.
 - 스킬·자동화 같은 관리 화면에서는 **목록 검색**으로 항목을 좁히고 카드를 눌러 빠르게 선택합니다. 선택한 항목이 편집기에 반영됩니다. 저장과 실행은 별도 버튼으로 진행합니다.
 
-<details>
-<summary>Windows 환경 설정과 자동화 관리 화면 보기</summary>
+**Alt+1**은 작업 공간, **Alt+2**는 캔버스, **Alt+4**는 사용량, **Alt+6**은 분석과 모델 배정을 엽니다. 배치에 이름을 붙여 최대 9개까지 저장할 수 있습니다. 터미널 입력과 프로젝트 경로는 배치에 저장하지 않습니다.
 
-![언어, 테마와 라이브 스튜디오 분할 배치를 선택하는 환경 설정](docs/screenshots/v112-windows-settings.png)
-![개인 봇의 실행 조건, 시간대와 웹훅을 설정하는 화면](docs/screenshots/v112-windows-automation.png)
-
-</details>
+[Windows 환경 설정 예시 · v1.12.0](docs/screenshots/v112-windows-settings.png) · [자동화 예시 · v1.12.0](docs/screenshots/v112-windows-automation.png)
 
 ## 자주 쓰는 작업
 

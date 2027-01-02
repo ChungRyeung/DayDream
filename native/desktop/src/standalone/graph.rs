@@ -189,6 +189,7 @@ impl Node {
 pub struct Draft {
     /// None keeps older native draft records on automatic version selection.
     pub execution_version: Option<u8>,
+    pub stop_at: Option<String>,
     pub cost_plan: Value,
     pub wires: BTreeMap<(usize, usize), Vec<Wire>>,
     pub parallel: u8,
@@ -234,6 +235,7 @@ impl Default for Draft {
         ];
         Self {
             execution_version: None,
+            stop_at: None,
             cost_plan: Value::Null,
             wires: Default::default(),
             parallel: 4,
@@ -294,6 +296,19 @@ impl Draft {
         key
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(id) = &self.stop_at
+            && (self.scope == "applicable"
+                || id.is_empty()
+                || id.len() > 40
+                || !self.nodes.iter().enumerate().any(|(i, n)| {
+                    self.node_id(i) == *id
+                        && (n.agent() || matches!(n.kind.as_str(), "check" | "merge" | "approval"))
+                }))
+        {
+            return Err(
+                "선택 출력은 승인·적용 없는 실행에서만 열 수 있습니다. 출력 노드와 범위를 확인하세요.",
+            );
+        }
         if !self.cost_plan.is_null() {
             dd_client::cost::rows(&self.cost_plan)?;
         }
@@ -341,10 +356,19 @@ impl Draft {
                     "로컬 전용 실행에는 Ollama와 LM Studio만 연결할 수 있습니다. 모든 AI 노드의 하네스를 먼저 변경하세요.",
                 );
             }
-            for items in &n.refs {
-                if !items.is_empty() && (!self.local_only || !(n.agent() || n.kind == "settings")) {
+            if n.detail["memoryIds"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+                && !self.can_bind_material(index, 3)
+            {
+                return Err(
+                    "프로젝트 기억은 로컬 역할에만 연결하세요. 다른 역할이 설정을 상속하는지 확인하세요.",
+                );
+            }
+            for (kind, items) in n.refs.iter().enumerate() {
+                if !items.is_empty() && !self.can_bind_material(index, kind) {
                     return Err(
-                        "등록 자료는 로컬 전용 AI 노드에만 연결할 수 있습니다. 연결을 먼저 해제하세요.",
+                        "등록 자료는 로컬 AI 역할에만 연결하세요. 외부 역할의 설정 상속을 해제하거나 전부 로컬이면 로컬 전용을 켜세요.",
                     );
                 }
                 if items.len() > 16
@@ -495,7 +519,17 @@ impl Draft {
                 "human" | "condition" | "fanout" | "merge" | "retry" | "settings" | "subflow" => {
                     n.extended()?
                 }
-                "input" => ("Input", format!(r#""goal":{},"targets":[]"#, q(&n.task))),
+                "input" => (
+                    "Input",
+                    format!(
+                        r#""goal":{},"targets":{}"#,
+                        q(&n.task),
+                        n.detail
+                            .get("targets")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!([]))
+                    ),
+                ),
                 "workspace" => (
                     "Workspace",
                     format!(
@@ -550,10 +584,11 @@ impl Draft {
                     (
                         "Agent",
                         format!(
-                            r#""role":{},"provider":{},"skills":[{skills}]{contexts},"hooks":[{hooks}],"instruction":{},"required":true,{options}{model}{repeat}"#,
+                            r#""role":{},"provider":{},"skills":[{skills}]{contexts},"hooks":[{hooks}],"instruction":{},"required":{},{options}{model}{repeat}"#,
                             q(role),
                             q(&n.provider),
-                            q(&n.task)
+                            q(&n.task),
+                            n.detail["required"] != false
                         ),
                     )
                 }
@@ -583,6 +618,9 @@ impl Draft {
             None => String::new(),
             _ => return Err(BAD),
         };
+        if let Some(id) = &self.stop_at {
+            version.push_str(&format!(r#","stopAt":{}"#, q(id)));
+        }
         if !self.cost_plan.is_null() {
             version.push_str(&format!(r#","costPlan":{}"#, self.cost_plan))
         }

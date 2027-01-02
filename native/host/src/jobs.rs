@@ -1,6 +1,7 @@
 //! Executable + argument vectors are fixed by the checker selection. The
 //! helper holds a Windows Job or a Linux process group and subreaper.
 use crate::Result;
+pub(crate) mod offline;
 use std::{
     env,
     io::{Read, Write},
@@ -116,7 +117,7 @@ pub fn check(helper: &Path, cwd: &Path, tool: &str, timeout: u64, stop: &AtomicB
             );
         }
         "vitest" => return vitest(helper, cwd, "", false, timeout, stop),
-        "cargo" => ("cargo.exe", "test --offline --locked"),
+        "cargo" => ("cargo.exe", "test --offline --locked -- --format=pretty"),
         "node" => ("node.exe", "--test"),
         _ => return Err("CHECK_TOOL".into()),
     };
@@ -177,11 +178,46 @@ fn vitest(
         stop,
     )
 }
+#[derive(Default)]
+pub(crate) struct Suite {
+    pub tests: Vec<String>,
+    pub restricted: bool,
+    pub(crate) offline: Option<offline::Plan>,
+}
+pub(super) fn policy_check(
+    helper: &Path,
+    cwd: &Path,
+    tool: &str,
+    selected: &Suite,
+    timeout: u64,
+    stop: &AtomicBool,
+) -> Output {
+    if let Some(plan) = &selected.offline {
+        return plan.execute(helper, cwd, &selected.tests, timeout, stop);
+    }
+    if offline::configured(tool) {
+        return Err("OFFLINE_SUITE_REQUIRED".into());
+    }
+    if selected.tests.is_empty() || tool == "cargo" {
+        check(helper, cwd, tool, timeout, stop)
+    } else {
+        proof(
+            helper,
+            cwd,
+            tool,
+            &selected.tests,
+            selected.restricted,
+            timeout,
+            stop,
+        )
+    }
+}
 pub(super) fn proof(
     helper: &Path,
     cwd: &Path,
     tool: &str,
     tests: &[String],
+    restricted: bool,
     timeout: u64,
     stop: &AtomicBool,
 ) -> Output {
@@ -199,6 +235,10 @@ pub(super) fn proof(
         files.push_str(&format!(" ./{file}"));
     }
     let (exe, args) = match tool {
+        "node" if restricted => (
+            resolve("node.exe")?,
+            "--permission --allow-fs-read=. --test --test-isolation=none --test-reporter=tap",
+        ),
         "node" => (resolve("node.exe")?, "--test --test-reporter=tap"),
         "python" => (
             resolve("python.exe")?,
@@ -216,6 +256,70 @@ pub(super) fn proof(
         _ => return Err("CHECK_TOOL".into()),
     };
     run(helper, cwd, &exe, &format!("{args}{files}"), timeout, stop)
+}
+pub(super) fn syntax(
+    helper: &Path,
+    cwd: &Path,
+    paths: &[String],
+    stop: &AtomicBool,
+) -> Result<String> {
+    let exe = resolve("node.exe")?;
+    let mut results = Vec::new();
+    for file in paths {
+        if !file
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+            || file.split('/').any(|p| p.is_empty() || p.starts_with('.'))
+        {
+            return Err("UNSAFE_TEST_NAME".into());
+        }
+        let verdict = match run(helper, cwd, &exe, &format!("--check ./{file}"), 4, stop) {
+            Ok(_) => "accepted",
+            Err(e) if e.starts_with("CHECK_FAILED 1\n") && e.contains("SyntaxError:") => {
+                "syntax_error"
+            }
+            Err(e) => return Err(e),
+        };
+        results.push(serde_json::json!({"path":file,"syntax":verdict}));
+    }
+    Ok(serde_json::json!(results).to_string())
+}
+pub(super) fn statistics(
+    helper: &Path,
+    cwd: &Path,
+    before: &Path,
+    stop: &AtomicBool,
+) -> Result<String> {
+    let id = before
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("verify-"))
+        .ok_or(FAIL)?;
+    if before.parent() != cwd.parent()
+        || id.len() != 32
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(FAIL.into());
+    }
+    let args = format!(
+        "diff --no-index --no-ext-diff --no-textconv --no-renames --numstat -- ../verify-{id} ."
+    );
+    let Err(result) = run(helper, cwd, &resolve("git.exe")?, &args, 6, stop) else {
+        return Err("EMPTY_CHANGE".into());
+    };
+    let body = result.strip_prefix("CHECK_FAILED 1\n").ok_or(FAIL)?;
+    let (mut files, mut added, mut removed) = (0, 0u64, 0u64);
+    for line in body.lines() {
+        let mut cols = line.split('\t');
+        let n = |v: Option<&str>| v.and_then(|s| s.parse::<u64>().ok()).ok_or(FAIL);
+        added = added.checked_add(n(cols.next())?).ok_or(FAIL)?;
+        removed = removed.checked_add(n(cols.next())?).ok_or(FAIL)?;
+        files += 1;
+    }
+    if files == 0 {
+        return Err(FAIL.into());
+    }
+    Ok(serde_json::json!({"files":files,"added":added,"deleted":removed}).to_string())
 }
 pub fn script(helper: &Path, cwd: &Path, ext: &str, timeout: u64, stop: &AtomicBool) -> Output {
     #[cfg(windows)]
@@ -292,6 +396,21 @@ fn run(
     timeout: u64,
     stop: &AtomicBool,
 ) -> Output {
+    packet(helper, cwd, path, Arguments::Text(args), timeout, stop)
+}
+#[derive(Clone, Copy)]
+enum Arguments<'a> {
+    Text(&'a str),
+    Vector(&'a [&'a str], &'a [u8]),
+}
+fn packet(
+    helper: &Path,
+    cwd: &Path,
+    path: &Path,
+    args: Arguments<'_>,
+    timeout: u64,
+    stop: &AtomicBool,
+) -> Output {
     if !path.is_absolute() || !path.is_file() {
         return Err(FAIL.into());
     }
@@ -300,10 +419,30 @@ fn run(
     let command = {
         use std::os::unix::fs::MetadataExt;
         let meta = path.metadata().map_err(|_| FAIL)?;
-        serde_json::to_string(&(meta.dev(), meta.ino(), linux_args(args)?)).map_err(|_| FAIL)?
+        let argv = match args {
+            Arguments::Text(s) => linux_args(s)?,
+            Arguments::Vector(v, _) => v.to_vec(),
+        };
+        serde_json::to_string(&(meta.dev(), meta.ino(), argv)).map_err(|_| FAIL)?
     };
     #[cfg(windows)]
-    let command = format!("\"{exe}\" {args}");
+    let command = match args {
+        Arguments::Text(s) => format!("\"{exe}\" {s}"),
+        Arguments::Vector(v, _) => {
+            if v.iter()
+                .any(|s| s.contains(['\0', '"']) || s.ends_with('\\'))
+            {
+                return Err(FAIL.into());
+            }
+            format!(
+                "\"{exe}\" {}",
+                v.iter()
+                    .map(|v| format!("\"{v}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        }
+    };
     let mut packet = b"DDJ6".to_vec();
     packet.extend(((timeout.min(300) * 1000) as u32).to_le_bytes());
     wide(&mut packet, exe);
@@ -344,7 +483,12 @@ fn run(
     }
     block.push('\0');
     wide(&mut packet, &block);
-    packet.extend(0u32.to_le_bytes());
+    let payload = match args {
+        Arguments::Text(_) => &[][..],
+        Arguments::Vector(_, bytes) => bytes,
+    };
+    packet.extend((payload.len() as u32).to_le_bytes());
+    packet.extend_from_slice(payload);
     let mut cmd = Command::new(helper);
     #[cfg(windows)]
     {

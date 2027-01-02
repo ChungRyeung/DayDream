@@ -198,6 +198,7 @@ fn vitest(text: &str) -> Result<(Names, Names)> {
     let mut failures = Names::new();
     for suite in data["testResults"].as_array().ok_or(BAD)? {
         let source = suite["name"].as_str().ok_or(BAD)?.replace('\\', "/");
+        let source = source.strip_prefix("/suite/").unwrap_or(&source).to_owned();
         // Resolve the generated verify-<nonce> prefix, keeping the entire
         // selected relative path for cross-file case identity.
         let file = source

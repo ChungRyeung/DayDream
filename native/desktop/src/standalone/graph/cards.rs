@@ -135,7 +135,23 @@ impl Node {
         if !d.is_null() && (!d.is_object() || d.to_string().len() > 128 * 1024) {
             return Err(BAD);
         }
+        self.check_web_options()?;
         match self.kind.as_str() {
+            "input" if !d.is_null() => {
+                let ids = d["targets"].as_array().ok_or(BAD)?;
+                if ids.len() > 128
+                    || ids.iter().enumerate().any(|(i, id)| {
+                        ids[..i].contains(id)
+                            || !id.as_str().is_some_and(|s| {
+                                !s.trim().is_empty()
+                                    && s.chars().count() <= 300
+                                    && !s.chars().any(char::is_control)
+                            })
+                    })
+                {
+                    return Err("목표 테스트는 중복 없이 128개, 이름은 300자까지 지정하세요.");
+                }
+            }
             "human" => {
                 let choices = d["choices"].as_array().ok_or(BAD)?;
                 if !checked(&d["question"], 1024)
@@ -201,7 +217,9 @@ impl Node {
                 }
             }
             "settings" => {
-                if !valid(d["context"].as_str().ok_or(BAD)?, 8192) {
+                if (d.get("context").is_some() || d.get("settingPin").is_none())
+                    && !valid(d["context"].as_str().ok_or(BAD)?, 8192)
+                {
                     return Err(BAD);
                 }
             }
@@ -266,7 +284,7 @@ impl Node {
             }
             _ if self.agent() => {
                 if d.get("groupId")
-                    .is_some_and(|v| !v.as_str().is_some_and(wires::id))
+                    .is_some_and(|v| !v.as_str().is_some_and(|id| id.is_empty() || wires::id(id)))
                 {
                     return Err("후보 그룹 ID에는 영문, 숫자, -, _, : 만 사용하세요.");
                 }
@@ -286,6 +304,7 @@ impl Node {
             return Ok(r#""paths":[]"#.into());
         }
         let mut cfg = self.detail.clone();
+        cfg.as_object_mut().ok_or(BAD)?.remove("required");
         if cfg.get("paths").is_none() {
             cfg["paths"] = json!([])
         }

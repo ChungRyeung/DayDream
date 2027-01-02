@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import type {NativeApi} from './native-api.ts'
 import {button,deny,type Panel,type Values,type Field} from './native-panel.ts'
 import type {NativeTerminal,NativeConsole} from './native-terminal.ts'
-import {keyboard} from './native-input.ts'
+import {claudePermission, keyboard} from './native-input.ts'
 
 const roles=['plan','code','test','review']
 const names=['Ollama · 계획','Codex · 구현','Claude Code · 테스트','Codex · 리뷰']
@@ -41,9 +41,9 @@ export class NativeStudio{
         button('studio.park','보관','이 터미널을 최대 30분 보관할까요?'))
       actions.push(button('studio.close','종료','독립 터미널을 종료할까요? 저장하지 않은 내용은 사라질 수 있습니다.'))
     }else{
-      actions.push(button('studio.launch','CLI 열기',names[roles.indexOf(this.role)]+'의 독립 CLI를 시작할까요?'))
+      actions.push(button('studio.launch','CLI 열기',this.role==='test'?claudePermission:names[roles.indexOf(this.role)]+'의 독립 CLI를 시작할까요?'))
       if(parked.length)actions.push(button('studio.resume','이어받기','보관한 같은 터미널에 다시 연결할까요?'))
-      if(this.role==='test')actions.push(button('studio.record','기록 허용 후 열기','Claude 대화 재개용 참조를 저장하고 시작할까요?'))
+      if(this.role==='test')actions.push(button('studio.record','기록 허용 후 열기',claudePermission+'\nClaude 대화 재개용 참조를 저장하고 시작할까요?'))
     }
     actions.push(button('studio.history','대화 기록'),button('run','현재 실행'),button('desk.home','작업실'))
     return {title:'독립 CLI · '+names[roles.indexOf(this.role)],text:[
@@ -71,17 +71,18 @@ export class NativeStudio{
       const list=rows.filter(x=>!x.busy).slice(0,200)
       return {title:'Claude Code · '+(this.historyKind?'참여':'독립')+' 대화 기록',text:'대화 재개 참조입니다. 이미 연결된 세션은 변경할 수 없습니다.\n'+rows.map(x=>[new Date(x.created).toLocaleString(),x.busy?'사용 중':'',x.source].join(' ')).join('\n'),
         fields:list.length?[{key:'ref',label:'기록',value:list[0].ref,choices:list.map(x=>({value:x.ref,label:new Date(x.created).toLocaleString()+' · '+x.ref.slice(0,8)}))}]:[],
-        actions:[...(list.length?[...(!this.historyKind?[button('studio.recall','이어서 열기','Claude 대화를 재개할까요?')]:[]),button('studio.forget','기록 삭제','선택한 기록의 재개 연결을 지울까요?')]:[]),
+        actions:[...(list.length?[...(!this.historyKind?[button('studio.recall','이어서 열기',claudePermission+'\nClaude 대화를 재개할까요?')]:[]),button('studio.forget','기록 삭제','선택한 기록의 재개 연결을 지울까요?')]:[]),
           button(this.historyKind?'studio.history':'studio.roleHistory',this.historyKind?'독립 기록':'참여 기록'),back]}
     }
     if(a==='studio.forget')await this.api('/studio/history-forget',{owner:this.owner,ref:v.ref,workflow:this.historyKind,consent:true},'POST','studio')
     else if(a==='studio.recall'&&!this.historyKind){
-      this.term.openIndependent('test',100,28,{mode:'resume',ref:v.ref,consent:true})
+      this.term.openIndependent('test',100,28,{mode:'resume',ref:v.ref,consent:true},undefined,true)
       this.role='test'
     }else if(['studio.launch','studio.record','studio.resume'].includes(a)){
       const saved=a==='studio.resume'?this.term.independent().find(x=>x.parked&&x.link.session===v.resume)?.link:undefined
       if(a==='studio.resume'&&!saved)deny()
-      this.term.openIndependent(this.role,Number(v.cols),Number(v.rows),a==='studio.record'?{mode:'new',consent:true}:undefined,saved)
+      this.term.openIndependent(this.role,Number(v.cols),Number(v.rows),a==='studio.record'?{mode:'new',consent:true}:undefined,saved,
+        this.role==='test'&&!saved?true:undefined)
     }else if(!s)deny()
     else if(a==='studio.close')await this.term.endIndependent(s)
     else if(a==='studio.park')this.term.park(s)

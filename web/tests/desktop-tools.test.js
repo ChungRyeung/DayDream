@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanLayout, presets, filterTools } from '../desktop-tools.js'
+import {
+  cleanLayout, presets, filterTools, layoutName, commandKey, moveCommand, surfaceControl, desktopTools,
+} from '../desktop-tools.js'
 import { goalState, ruleHistory, roadmap } from '../bot-roadmap.js'
 import { translateLabel } from '../locale.js'
 import { errorText } from '../ui.js'
@@ -78,6 +80,110 @@ test('layout snapshots preserve only geometry and known views', () => {
     filterTools([{ name: '실행', text: 'Workflow canvas', shortcut: 'Alt+2' }], 'work 실행').length,
     1,
   )
+})
+test('new layout names use the native limit without storing paths or credentials', () => {
+  assert.equal(layoutName('  실험_A-12  '), '실험_A-12')
+  assert.equal(layoutName('팀'.repeat(32)), '팀'.repeat(32))
+  assert.equal(layoutName('팀'.repeat(33)), '')
+  assert.equal(layoutName('Old (1)', true), 'Old (1)')
+  for (const name of ['../dev', 'x\\folder', 'Bearer sample', 'ghp_demo', null, '   ']) {
+    assert.equal(layoutName(name), '')
+    assert.deepEqual(presets(JSON.stringify([{ name }])), [])
+  }
+  const many = Array.from({length: 12}, (_, i) => ({name: 'item ' + i}))
+  assert.equal(presets(JSON.stringify(many)).length, 9)
+})
+test('live shortcuts leave text editing, terminal input, IME and Shift+F10 alone', () => {
+  const event = { target: { closest: () => null } }
+  const menu = { ...event, ctrlKey: true, code: 'KeyK' }
+  assert.equal(commandKey(menu, false), 'menu')
+  for (const digit of '1234567') assert.equal(commandKey({ ...event, altKey: true, key: digit }), 'Alt+' + digit)
+  for (const key of ['F7', 'F9', 'F10', 'F11']) {
+    assert.equal(commandKey({ ...event, key }), key)
+    for (const modifier of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey', 'isComposing', 'defaultPrevented'])
+      assert.equal(commandKey({ ...event, key, [modifier]: true }), undefined)
+    assert.equal(commandKey({ ...event, key }, true), undefined)
+  }
+  for (const field of ['.xterm', 'input', 'select', 'textarea', '[contenteditable]']) {
+    const target = { closest: (selector) => selector.split(',').includes(field) }
+    assert.equal(commandKey({ ...menu, target }), undefined)
+    assert.equal(commandKey({ target, key: 'F11' }), undefined)
+    assert.equal(commandKey({ target, key: '3', altKey: true }), undefined)
+  }
+  assert.equal(commandKey({ ...menu, target: { closest: () => null, isContentEditable: true } }), undefined)
+})
+test('command pages clamp to available tools and arrows still wrap', () => {
+  assert.equal(moveCommand('PageDown', 1, 21, 9), 10)
+  assert.equal(moveCommand('PageDown', 19, 21, 9), 20)
+  assert.equal(moveCommand('PageUp', 2, 21, 9), 0)
+  assert.equal(moveCommand('ArrowUp', 0, 21, 9), 20)
+  assert.equal(moveCommand('ArrowDown', 20, 21, 9), 0)
+  assert.equal(moveCommand('PageDown', 0, 0, 9), undefined)
+})
+test('surface actions never route to hidden, disconnected or unavailable panes', () => {
+  const visible = { closest: () => null, getClientRects: () => [{}] }
+  const first = [
+    { ...visible, disabled: true }, { ...visible, closest: () => ({ inert:true }) },
+    { ...visible, getClientRects: () => [] },
+  ]
+  const doc = { querySelectorAll: (key) => key === 'first' ? first : [visible] }
+  assert.equal(surfaceControl(doc, ['first']), undefined)
+  assert.equal(surfaceControl(doc, ['first', 'second']), visible)
+  const updated = { ...visible }
+  first.push(updated)
+  assert.equal(surfaceControl(doc, ['first', 'second']), updated)
+})
+test('live hotkeys drive visible view buttons and reopening the studio keeps the role', (t) => {
+  const calls = [], noop = () => {}
+  let keydown, available = true, live = true
+  const buttons = new Map([
+    ['#studio [data-part-action="zoom"][aria-keyshortcuts="F7"]', 'zoom'],
+    ['[data-swarm-toggle]', 'swarm'],
+    ['#studio [data-studio="side"]', 'panel'],
+    ['#studio [data-live-tile="float"]', 'float'],
+  ])
+  const fakes = {
+    localStorage: { getItem: () => null, setItem: noop },
+    window: { addEventListener: (name, fn) => { if (name === 'keydown') keydown = fn } },
+    document: {
+      body: { classList: { toggle: noop }, style: { setProperty: noop }, append: noop },
+      documentElement: { lang: 'en' },
+      createElement: () => ({ setAttribute: noop }),
+      addEventListener: noop, querySelector: () => null,
+      querySelectorAll(selector) {
+        const name = buttons.get(selector)
+        return name && live
+          ? [{ closest: () => null, getClientRects: () => [{}], click: () => calls.push(name) }]
+          : []
+      },
+    },
+  }
+  for (const [name, value] of Object.entries(fakes)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { value, configurable: true })
+    t.after(() => {
+      if (before) Object.defineProperty(globalThis, name, before)
+      else delete globalThis[name]
+    })
+  }
+  desktopTools({ addEventListener: noop, close: noop }, {
+    available: () => available, features: new Set(['canvas']), visibleRun: () => ({ team: {} }),
+    visibleRole: () => 'review', studio: { isOpen: () => true, showRole: (role) => calls.push(role) },
+  })
+  const press = (key, extra) => {
+    let taken = false
+    keydown({ key, target: {}, stopPropagation: noop, preventDefault: () => { taken = true }, ...extra })
+    return taken
+  }
+  for (const key of ['F7', 'F9', 'F10', 'F11']) assert.ok(press(key))
+  assert.ok(press('3', { altKey: true }))
+  assert.ok(press('F11', { repeat: true }))
+  available = false
+  assert.equal(press('F10'), false)
+  available = true
+  live = false
+  assert.equal(press('F11'), false)
+  assert.deepEqual(calls, ['zoom', 'swarm', 'panel', 'float', 'review'])
 })
 test('roadmap counts confirmed outcomes, marks missing attempts and escapes user-supplied text', () => {
   const g = { steps: [{ sent: 'a' }, { sent: 'b' }, { title: 'x' }], title: '<img src=x>', criteria: 'y' }

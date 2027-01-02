@@ -17,6 +17,9 @@ mod platform;
 mod platform;
 #[cfg(any(windows, target_os = "linux"))]
 pub use platform::{Console, Session};
+#[cfg(any(windows, target_os = "linux"))]
+#[allow(unsafe_code)]
+pub mod adviser;
 
 #[cfg(any(windows, target_os = "linux"))]
 mod client;
@@ -33,7 +36,7 @@ pub mod quota;
 #[cfg(any(windows, target_os = "linux"))]
 pub use client::Terminal;
 #[cfg(any(windows, target_os = "linux"))]
-pub use harness::{Conversation, available, launch};
+pub use harness::{Conversation, available, launch, launch_with_effort};
 #[cfg(any(windows, target_os = "linux"))]
 pub use local::verify_local;
 

@@ -14,7 +14,9 @@ pub(crate) struct Controls {
     // Do not retain answers or request bodies, even in memory.
     applied: HashMap<String, Receipt>,
 }
+#[derive(serde::Serialize, Deserialize)]
 struct Receipt {
+    status: String,
     digest: String,
     run: String,
     action: String,
@@ -209,12 +211,24 @@ fn execute(core: &mut Core, id: &str, op: &str, req: &Request) -> Result<()> {
     Ok(())
 }
 impl Controls {
-    pub(super) fn receipt(&self, core: &Core, k: &str) -> Result<Value> {
+    pub(crate) fn load(core: &Core) -> Result<Self> {
+        let path = core.dir.join("control-receipts.json");
+        if !path.try_exists().map_err(|_| STALE)? {
+            return Ok(Self::default());
+        }
+        Ok(Self {
+            applied: crate::read_json(&path)?,
+        })
+    }
+    fn persist(&self, core: &Core) -> Result<()> {
+        crate::save(&core.dir.join("control-receipts.json"), &self.applied)
+    }
+    pub(crate) fn receipt(&self, core: &Core, k: &str) -> Result<Value> {
         let receipt = self.applied.get(&k.to_ascii_lowercase()).ok_or(MISSING)?;
         let r = core.runs.get(&receipt.run).ok_or(MISSING)?;
         Ok(
             json!({"receipt":{"runId":receipt.run,"action":receipt.action,"stateVersion":receipt.revision,
-            "status":"completed"},"run":summary(&receipt.run,r,false),"redacted":true}),
+            "status":receipt.status},"run":summary(&receipt.run,r,false),"redacted":true}),
         )
     }
     fn handle(&mut self, core: &mut Core, req: &Request, epoch: &str) -> Result<Value> {
@@ -246,19 +260,27 @@ impl Controls {
         let hash = digest(&[req.target.as_bytes(), b"\0", &req.body].concat())?;
         match self.applied.get(&k) {
             Some(prev) if prev.digest != hash => return Err("IDEMPOTENCY_CONFLICT".into()),
+            Some(prev) if prev.status != "completed" => return Err(STALE.into()),
             Some(_) => (), // Return current view, never replay a command.
             None if self.applied.len() >= LIMIT => return Err("CONTROL_LIMIT".into()),
             None => {
-                execute(core, id, op, req)?;
                 self.applied.insert(
-                    k,
+                    k.clone(),
                     Receipt {
+                        status: "received".into(),
                         digest: hash,
                         run: id.into(),
                         action: op.into(),
                         revision: core.runs.get(id).ok_or(MISSING)?.live_revision(),
                     },
                 );
+                self.persist(core)?;
+                let result = execute(core, id, op, req);
+                let row = self.applied.get_mut(&k).ok_or(STALE)?;
+                row.status = if result.is_ok() { "completed" } else { "error" }.into();
+                row.revision = core.runs.get(id).ok_or(MISSING)?.live_revision();
+                self.persist(core)?;
+                result?;
             }
         }
         let r = core.runs.get(id).ok_or(MISSING)?;

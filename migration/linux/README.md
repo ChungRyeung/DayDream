@@ -1,6 +1,19 @@
-# DayDream 1.12.0 · Linux x86-64 Preview
+# DayDream 1.19.0 · Linux x86-64 Preview
 
 Rust 실행 엔진과 워크플로우를 Windows판과 공유합니다. Linux 데스크톱은 egui로 그리고 참여 CLI는 Linux 가상 터미널(PTY)에서 실행합니다. DayDream 자체에 브라우저나 Node.js가 필요하지 않습니다. Windows용 Win32 화면과 웹판은 별도입니다.
+
+## 웹판에서 이어서 작업하기
+
+- **Ctrl+K**에서 한국어와 영어를 섞어서 검색합니다. **Alt+1** 작업 공간, **Alt+2** 캔버스, **Alt+3** 라이브 스튜디오, **Alt+4** 사용량, **Alt+5** 집중 화면, **Alt+6** 분석 순서입니다. 직접 입력 중에는 입력란이 키를 받습니다.
+- **프로젝트 권한**에서 폴더의 읽기·쓰기·외부 전송과 검사 환경을 확인하세요. **실행 준비 → 역할별 실행 방식**에서 역할마다 연결과 제한을 검토합니다. 유료 API에는 별도의 설정과 호출 승인이 필요합니다. 로컬 역할에 연결한 자료의 외부 전송은 제한됩니다.
+- **스웜 설계**에서 하위 팀을 구성하고 편집 범위를 검토합니다. **선택 비교**에서 여러 노드의 차이를 확인하세요. **참여 CLI**는 실행과 역할에 연결됩니다. 별도 **독립 CLI**에서 작업한 결과는 전달하기 전 검토하고 대상 터미널에서 직접 제출합니다.
+- **여기까지 실행**은 선택한 출력의 선행 단계만 진행합니다. **비교용 새 실행**은 기존 검토를 보존합니다. **변경 검토**에서 목표 검사 결과, 줄 의견과 승인 기한을 확인합니다. 적용 승인은 15분 동안 유효합니다. 반려는 10초 안에 철회할 수 있습니다.
+- **요청 기록**에서 응답이 끊긴 작업의 상태를 확인하세요. 미확인 요청을 반복해서 보내지 마세요. **화면 배치**로 분할과 패널 폭을 최대 9개 저장합니다.
+- 터미널의 `tui`에서 Tab과 방향키로 실행·역할을 고르고 A로 답변, C로 검사, T로 검사 근거를 엽니다. Enter로 검토하고 Y로 승인하며 Esc로 돌아갑니다. 명령행에서는 `watch RUN`, `context RUN`, `request KEY`를 사용합니다.
+
+### Provider access
+
+Use your own unchanged, separately installed official CLI and authenticate directly with its provider. Confirm any terms required to run Claude Code in your environment, including [Anthropic’s product integration conditions](https://code.claude.com/docs/en/legal-and-compliance). If you do not have that authorization, select manual handoff and work in the official client. DayDream does not supply credentials, resell subscriptions or automatically use a paid API as a fallback. Use local models for unattended runs.
 
 ## 처음 실행하기
 
@@ -9,9 +22,9 @@ Rust 실행 엔진과 워크플로우를 Windows판과 공유합니다. Linux �
 신뢰할 수 있는 곳에서 받은 압축 파일과 같은 이름의 `.sha256` 파일을 한 폴더에 둡니다. 일반 사용자 계정으로, 실행 권한을 지원하는 로컬 Linux 파일시스템의 새 위치에 풀어 주세요. 아래 확인 단계가 실패하면 멈추세요. 체크섬은 손상과 변경을 감지하며 배포자 서명은 제공하지 않습니다.
 
 ```sh
-sha256sum -c DayDream-1.12.0-linux-preview-x86_64.tar.gz.sha256
-tar -xzf DayDream-1.12.0-linux-preview-x86_64.tar.gz
-cd DayDream-1.12.0-linux-preview-x86_64
+sha256sum -c DayDream-1.19.0-linux-preview-x86_64.tar.gz.sha256
+tar -xzf DayDream-1.19.0-linux-preview-x86_64.tar.gz
+cd DayDream-1.19.0-linux-preview-x86_64
 sha256sum -c SHA256SUMS
 ./daydream doctor
 ./daydream

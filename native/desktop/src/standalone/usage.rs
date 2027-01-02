@@ -12,6 +12,8 @@ enum Panel {
 }
 #[derive(Clone)]
 pub(super) struct Dashboard {
+    purpose: String,
+    hour: String,
     page: usize,
     automatic: bool,
     tab: String,
@@ -31,6 +33,46 @@ pub(super) struct Dashboard {
     panel: Panel,
 }
 type Choices = Vec<(String, String)>;
+impl Dashboard {
+    fn drill(&mut self, cell: &str) -> Reply<()> {
+        if self.panel != Panel::Main {
+            return Err(INVALID.into());
+        }
+        let (i, j) = cell.split_once(':').ok_or(INVALID)?;
+        let i = i.parse::<usize>().ok().filter(|n| *n < 64).ok_or(INVALID)?;
+        let j = j
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n < 200)
+            .ok_or(INVALID)?;
+        let d: serde_json::Value = serde_json::from_str(&self.chart).map_err(|_| INVALID)?;
+        if !d["series"][i][2][j].is_number() {
+            return Err(INVALID.into());
+        }
+        match self.tab.as_str() {
+            "heat" if i < 24 => {
+                let date = d["dates"][j].as_str().ok_or(INVALID)?;
+                self.from = date.to_string();
+                self.to = date.to_string();
+                self.period = "custom".into();
+                self.hour = i.to_string();
+            }
+            "matrix" => {
+                let (provider, model) = d["series"][i][0]
+                    .as_str()
+                    .and_then(|s| s.split_once(" · "))
+                    .ok_or(INVALID)?;
+                self.provider = provider.into();
+                self.model = model.into();
+                self.role = d["cols"][j].as_str().ok_or(INVALID)?.into();
+            }
+            _ => return Err(INVALID.into()),
+        }
+        self.page = 0;
+        self.tab = "timeline".into();
+        Ok(())
+    }
+}
 fn choices(options: &[(&str, &str)]) -> Choices {
     options
         .iter()
@@ -50,6 +92,8 @@ fn series(line: &str) -> Choices {
 impl Default for Dashboard {
     fn default() -> Self {
         Self {
+            purpose: "*".into(),
+            hour: String::new(),
             page: 0,
             automatic: true,
             tab: "overview".into(),
@@ -197,6 +241,8 @@ impl Runner {
                 &candidate.from,
                 &candidate.to,
                 &candidate.page.to_string(),
+                &candidate.purpose,
+                &candidate.hour,
             ],
         )?)?;
         let mut parts = data.splitn(5, '\n');
@@ -226,6 +272,38 @@ impl Runner {
         } else {
             body.into()
         };
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&candidate.chart) {
+            let mut summary = String::new();
+            if candidate.purpose != "*" || !candidate.hour.is_empty() {
+                summary.push_str(&format!(
+                    "호출 구분 {}  ·  시간 {}\n",
+                    candidate.purpose,
+                    if candidate.hour.is_empty() {
+                        "전체"
+                    } else {
+                        &candidate.hour
+                    }
+                ));
+            }
+            if matches!(candidate.tab.as_str(), "overview" | "5h" | "7d") {
+                for (i, name) in ["Codex", "Claude Code"].iter().enumerate() {
+                    for (j, window) in ["5H", "7D"].iter().enumerate() {
+                        let row = &v["limits"][i][j];
+                        if let Some(reset) = row["reset"].as_str() {
+                            let value = match row["forecast"].as_str() {
+                                Some("reset") => "초기화 먼저",
+                                None => "표본 부족",
+                                Some(s) => s,
+                            };
+                            summary.push_str(&format!(
+                                "{name} {window} · 소진 예상 {value} · 초기화 {reset}\n"
+                            ));
+                        }
+                    }
+                }
+            }
+            self.data.insert_str(0, &summary);
+        }
         self.usage = candidate;
         Ok(())
     }
@@ -296,6 +374,11 @@ impl Runner {
                         return Ok(String::new());
                     }
                     _ => {}
+                }
+                if let Some(cell) = tab.strip_prefix("cell:") {
+                    state.drill(cell)?;
+                    self.load_usage(state)?;
+                    return Ok(String::new());
                 }
                 // Resolve only a row in the already displayed, revision-bound PC report.
                 // Provider text and imported records cannot nominate an arbitrary run.
@@ -395,12 +478,19 @@ impl Runner {
                 }
             }
             "rt.usage_filter_apply" if state.panel == Panel::Filters => {
-                let [provider, model, role, scope, period, from, to] = args else {
+                let [provider, model, role, purpose, scope, period, from, to] = args else {
                     return Err(INVALID.into());
                 };
                 state.provider = provider.clone();
                 state.model = model.clone();
                 state.role = role.clone();
+                state.purpose = purpose.clone();
+                state.hour.clear();
+                state.page = 0;
+                if purpose == "terminal" {
+                    state.tab = "timeline".into();
+                    state.metric = "time".into();
+                }
                 state.scope = scope.clone();
                 state.period = period.clone();
                 state.from = from.trim().into();
@@ -564,6 +654,23 @@ impl Runner {
                 p.choice("제공사", &u.provider, &u.providers);
                 p.choice("모델", &u.model, &u.models);
                 p.choice("역할", &u.role, &u.roles);
+                p.choice(
+                    "호출 구분",
+                    &u.purpose,
+                    &choices(&[
+                        ("전체 호출", "*"),
+                        ("계획", "plan"),
+                        ("구현", "code"),
+                        ("테스트", "test"),
+                        ("리뷰", "review"),
+                        ("종합", "synthesis"),
+                        ("재시도", "retry"),
+                        ("후속 호출", "followup"),
+                        ("자문", "consult"),
+                        ("목적 미기록", "unknown"),
+                        ("참여 CLI 회차 · 호출 제외", "terminal"),
+                    ]),
+                );
                 let mut scopes = choices(&[
                     ("전체 기록", "all"),
                     ("네이티브", "native"),
@@ -631,6 +738,33 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usage_click_opens_only_the_displayed_time_or_role() {
+        let mut heat = Dashboard {
+            tab: "heat".into(),
+            chart: r#"{"dates":["2026-12-01"],"series":[["hour",[],[3]]]}"#.into(),
+            ..Dashboard::default()
+        };
+        assert!(heat.drill("66:0").is_err());
+        heat.drill("0:0").unwrap();
+        assert_eq!(heat.tab, "timeline");
+        assert_eq!(heat.hour, "0");
+        assert_eq!(heat.from, "2026-12-01");
+        let mut matrix = Dashboard {
+            tab: "matrix".into(),
+            chart: r#"{"cols":["code"],"series":[["ollama · model",[],[0]]]}"#.into(),
+            ..Dashboard::default()
+        };
+        matrix.drill("0:0").unwrap();
+        assert_eq!(
+            (
+                matrix.provider.as_str(),
+                matrix.model.as_str(),
+                matrix.role.as_str()
+            ),
+            ("ollama", "model", "code")
+        );
+    }
     #[test]
     fn chart_frames_are_strict_and_revision_bound() {
         assert_eq!(

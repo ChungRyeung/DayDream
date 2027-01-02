@@ -1,7 +1,7 @@
 //! PC-only usage. The ledger saves counters, no command, output, account or project text.
 #![forbid(unsafe_code)]
 use crate::{Core, Result, catalog, epoch};
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +15,12 @@ const DAY: u64 = 86_400;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Sample {
+    #[serde(default)]
+    pub(crate) purpose: String,
+    #[serde(default)]
+    pub(crate) retried: bool,
+    #[serde(default)]
+    pub(crate) continuation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history: Option<Checkpoint>,
     provider: String,
@@ -36,6 +42,13 @@ struct Checkpoint {
     cancelled: bool,
 }
 impl Sample {
+    pub(crate) fn belongs(&self, node: &str) -> bool {
+        self.purpose != "consult" && self.history.as_ref().is_some_and(|h| h.node == node)
+    }
+    pub(crate) fn cli(&mut self, ok: bool) {
+        self.purpose = "terminal".into();
+        self.ok = ok;
+    }
     pub(crate) fn remember<'a>(
         &mut self,
         id: &str,
@@ -57,7 +70,8 @@ impl Sample {
             "number":number,"at":end.saturating_sub(self.duration),"endedAt":end,
             "state":if known.is_some() {"reported"} else {"unknown"},
             "outcome":if self.ok {"completed"} else {"failed"},
-            "kind":if self.role=="consult" {"consult"} else {"role"},
+            "kind":if self.purpose=="consult"||self.role=="consult" {"consult"} else {"role"},
+            "purpose":purpose(&self.purpose),"retried":self.retried,"continuation":self.continuation,
             "role":role(&self.role),"provider":catalog::provider(&self.provider),
             "model":catalog::model(&self.model)
         });
@@ -77,6 +91,9 @@ impl Sample {
     ) -> Self {
         Self {
             history: None,
+            purpose: purpose(node.role()).into(),
+            retried: false,
+            continuation: false,
             provider: catalog::provider(node.field("provider")).to_string(),
             model: catalog::model(node.field("model")).to_string(),
             role: role(node.role()).into(),
@@ -89,6 +106,12 @@ impl Sample {
         }
     }
 }
+fn purpose(v: &str) -> &str {
+    match v {
+        "plan" | "code" | "test" | "review" | "synthesis" | "consult" | "terminal" => v,
+        _ => "unknown",
+    }
+}
 fn role(v: &str) -> &str {
     match v {
         "plan" | "code" | "test" | "review" | "consult" | "synthesis" | "worker" | "coder"
@@ -98,6 +121,8 @@ fn role(v: &str) -> &str {
 }
 #[derive(Default, Clone)]
 struct Entry {
+    purpose: String,
+    followup: bool,
     sequence: usize,
     node: Option<String>,
     // Transient PC chart target. Never store in Sample or accept from legacy files.
@@ -146,7 +171,18 @@ impl Entry {
             run: None,
             provider: provider.into(),
             model: catalog::model(v["model"].as_str().unwrap_or_default()).into(),
-            role: role(v["purpose"].as_str().unwrap_or_default()).into(),
+            role: role(
+                v["role"]
+                    .as_str()
+                    .or_else(|| v["purpose"].as_str())
+                    .unwrap_or_default(),
+            )
+            .into(),
+            purpose: if v["kind"] == "consult" {
+                "consult".into()
+            } else {
+                purpose(v["purpose"].as_str().unwrap_or_default()).into()
+            },
             at: at / 1000,
             duration: v["endedAt"].as_u64().and_then(|end| end.checked_sub(at)),
             input,
@@ -156,7 +192,8 @@ impl Entry {
             reported: price("reportedUSD"),
             estimate: price("estimate").map(|n| n / 1e9),
             failed: v["outcome"] == "failed",
-            retry: v["retried"] == true || v["continuation"] == true,
+            retry: v["retried"] == true,
+            followup: v["continuation"] == true,
             legacy: true,
             aggregate: false,
         })
@@ -172,12 +209,14 @@ impl Entry {
             "cache" => self.cached.map(|n| n as f64),
             "cost" => self.reported.or(self.estimate),
             "time" => self.duration.map(|n| n as f64 / 1000.),
-            "calls" => (!self.aggregate).then_some(1.),
+            "calls" => (!self.aggregate && self.purpose != "terminal").then_some(1.),
             _ => None,
         }
     }
 }
 struct Query<'a> {
+    purpose: &'a str,
+    hour: Option<u32>,
     tab: &'a str,
     metric: &'a str,
     scope: &'a str,
@@ -269,6 +308,8 @@ impl<'a> Query<'a> {
         }
         Ok(Self {
             tab,
+            purpose: "*",
+            hour: None,
             metric,
             scope,
             provider,
@@ -284,6 +325,18 @@ impl<'a> Query<'a> {
             && (self.provider == "*" || self.provider == row.provider)
             && (self.model == "*" || self.model == row.model)
             && (self.role == "*" || self.role == row.role)
+            && self.hour.is_none_or(|hour| {
+                Local
+                    .timestamp_opt(row.at as i64, 0)
+                    .single()
+                    .is_some_and(|at| at.hour() == hour)
+            })
+            && match self.purpose {
+                "*" => row.purpose != "terminal",
+                "retry" => row.retry,
+                "followup" => row.followup,
+                key => purpose(&row.purpose) == key,
+            }
     }
 }
 #[derive(Default)]
@@ -368,7 +421,13 @@ impl Ledger {
                 sums.0 = sums.0.saturating_add(i);
                 sums.1 = sums.1.saturating_add(o);
             }
-            for (idx, sample) in r.samples().iter().enumerate() {
+            for (idx, sample) in r.samples().iter().enumerate().chain(
+                r.cli_attempts()
+                    .iter()
+                    .enumerate()
+                    .filter(|_| q.purpose == "terminal")
+                    .map(|(i, s)| (1_000_000 + i, s)),
+            ) {
                 let provider = catalog::provider(&sample.provider).to_owned();
                 let model = catalog::model(&sample.model).to_owned();
                 if let Some(sums) = residual.get_mut(&(provider.clone(), model.clone())) {
@@ -390,6 +449,9 @@ impl Ledger {
                         provider,
                         model,
                         role: role(&sample.role).into(),
+                        purpose: purpose(&sample.purpose).into(),
+                        retry: sample.retried,
+                        followup: sample.continuation,
                         at: sample.at,
                         duration: Some(sample.duration),
                         input,
@@ -444,7 +506,12 @@ pub(crate) fn command(core: &Core, args: &[&str]) -> Result<String> {
             .and_then(|n| n.checked_sub(1))
             .ok_or(INVALID)?;
         let run = core.runs.get(*id).ok_or(INVALID)?;
-        let sample = run.samples().get(index).ok_or(INVALID)?;
+        let sample = if index >= 1_000_000 {
+            run.cli_attempts().get(index - 1_000_000)
+        } else {
+            run.samples().get(index)
+        }
+        .ok_or(INVALID)?;
         let snapshot = sample
             .history
             .as_ref()
@@ -464,14 +531,20 @@ pub(crate) fn command(core: &Core, args: &[&str]) -> Result<String> {
             .collect::<Vec<_>>()
             .join("\n");
         return Ok(format!(
-            "{} · {} · {}\n노드 {}   /   시도 {}\n{} · {}ms\n\n호출 종료 직전 노드 상태 (실행 순서)\n{states}\n\n원본 코드와 터미널은 복원하지 않습니다.",
+            "{} · {} · {} · {}\n노드 {}   /   시도 {}\n{} · {}ms\n\n호출 종료 직전 노드 상태 (실행 순서)\n{states}\n\n원본 코드와 터미널은 복원하지 않습니다.{}",
             sample.provider,
             sample.model,
             sample.role,
+            purpose(&sample.purpose),
             snapshot.node,
             snapshot.attempt,
             result,
-            sample.duration
+            sample.duration,
+            if sample.purpose == "terminal" {
+                run.cli_history(&snapshot.node, &snapshot.attempt)
+            } else {
+                String::new()
+            }
         ));
     }
     if args == ["participants"] {
@@ -479,6 +552,7 @@ pub(crate) fn command(core: &Core, args: &[&str]) -> Result<String> {
             .runs
             .values()
             .flat_map(|r| r.terminal_pids())
+            .chain(core.consoles.pids())
             .take(256)
             .collect::<Vec<_>>();
         return Ok(serde_json::json!([std::process::id(), cli, core.active()]).to_string());
@@ -497,6 +571,29 @@ pub(crate) fn command(core: &Core, args: &[&str]) -> Result<String> {
         return Err(INVALID.into());
     }
     let now = epoch();
+    let (params, requested, hour) = if mode == "desk" && params.len() == 13 {
+        let key = params[11];
+        if !matches!(key, "*" | "retry" | "followup" | "unknown") && purpose(key) == "unknown" {
+            return Err(INVALID.into());
+        }
+        (
+            &params[..11],
+            key,
+            if params[12].is_empty() {
+                None
+            } else {
+                Some(
+                    params[12]
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|v| *v < 24)
+                        .ok_or(INVALID)?,
+                )
+            },
+        )
+    } else {
+        (params, "*", None)
+    };
     let (params, page) = if mode == "desk" && params.len() == 11 {
         (
             &params[..10],
@@ -505,7 +602,9 @@ pub(crate) fn command(core: &Core, args: &[&str]) -> Result<String> {
     } else {
         (params, 0)
     };
-    let q = Query::parse(params, now)?;
+    let mut q = Query::parse(params, now)?;
+    q.purpose = requested;
+    q.hour = hour;
     let mut ledger = Ledger::load(core, &q)?;
     ledger.page = page.min(
         ledger

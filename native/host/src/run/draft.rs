@@ -13,6 +13,24 @@ struct Edit {
     content: String,
 }
 impl Run {
+    /// Inspect the actual outbound payload, not only the generated task.
+    /// User-edited messages and advisor questions also leave the PC.
+    pub(super) fn guard_external_text(&self, text: &str) -> Result<()> {
+        if self.flow().has_resources() {
+            crate::resources::guard_handoff(
+                self.dir.parent().ok_or("PROFILE_IO")?,
+                self.flow(),
+                text,
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn guard_role_input(&self, dest: usize, text: &str) -> Result<()> {
+        if !self.flow().nodes[dest].local_agent() {
+            self.guard_external_text(text)?;
+        }
+        Ok(())
+    }
     // Describe only direct patch edges. File contents are included once, below,
     // from the current visible workspace rather than a second unfiltered copy.
     pub(super) fn reference_digest(&self, i: usize) -> Result<String> {
@@ -69,13 +87,24 @@ impl Run {
         Ok(summary)
     }
     pub(super) fn task(&self, i: usize) -> Result<String> {
+        self.policy_guard()?;
         let rec = &self.record;
         let node = &rec.flow.nodes[i];
+        let settings = if node.kind == "Agent" {
+            crate::expand::effective_settings(&rec.flow, i)?
+        } else {
+            serde_json::Value::Null
+        };
         let mut task = format!("Role: {}\n{}\n", node.role(), node.field("instruction"));
         rec.append_directives(i, &mut task);
         super::red_green::instructions(&rec.flow, i, &mut task)?;
-        if !node.field("context").is_empty() {
-            task.push_str(&format!("\n[Context]\n{}\n", node.field("context")));
+        super::targets::instructions(&rec.flow, &mut task)?;
+        self.tool_instructions(i, &mut task)?;
+        if node.kind == "Agent" {
+            task.push_str(&crate::sessions::delivery(self, &node.id)?);
+        }
+        if let Some(context) = settings["context"].as_str().filter(|s| !s.is_empty()) {
+            task.push_str(&format!("\n[Context]\n{context}\n"));
         }
         if rec.steps[i].turn > 0 {
             task.push_str(&format!(
@@ -83,31 +112,38 @@ impl Run {
                 rec.steps[i].turn, rec.steps[i].note
             ));
         }
-        for source in rec
-            .flow
-            .sources(&node.id, "settings")
-            .iter()
-            .map(|&(j, _)| &rec.flow.nodes[j])
-            .chain(std::iter::once(node))
-        {
+        if crate::flow::has_refs(&settings) {
+            if !node.local_agent() {
+                return Err("LOCAL_RESOURCE_ONLY".into());
+            }
+            let base = self.dir.parent().ok_or("PROFILE_IO")?;
             for (field, kind) in crate::flow::RESOURCE_FIELDS {
-                if let Some(list) = source.config[field].as_array() {
+                if let Some(list) = settings[field].as_array() {
                     for key in list {
                         let key = key.as_str().ok_or("INVALID_RESOURCE")?;
                         if kind != "hook" {
-                            let value = crate::resources::resolve(
-                                self.dir.parent().ok_or("PROFILE_IO")?,
-                                kind,
-                                key,
-                            )?;
+                            let value = crate::resources::resolve(base, kind, key)?;
                             task.push_str(&format!("\n[{kind}: {key}]\n{value}\n"));
                         }
                     }
                 }
             }
+            for key in settings["memoryIds"].as_array().into_iter().flatten() {
+                let pin = crate::resources::memory::resolve(
+                    base,
+                    &rec.flow.files()?.0,
+                    key.as_str().ok_or("REVIEW_MEMORY")?,
+                )?;
+                pin.check_role(node.role())?;
+                task.push_str(&format!("\n[Project memory]\n{}\n", pin.text));
+            }
         }
         for (j, up) in rec.flow.nodes.iter().enumerate() {
-            if j != i && rec.steps[j].state == "done" && rec.flow.reachable(j, i) && !rec.is_lead(j)
+            if j != i
+                && up.kind != "Settings"
+                && rec.steps[j].state == "done"
+                && rec.flow.reachable(j, i)
+                && !rec.is_lead(j)
             {
                 let msg = if up.role() == "input" {
                     up.field("goal")
@@ -155,6 +191,9 @@ impl Run {
         if task.len() > 3 * 1024 * 1024 {
             return Err("CONTEXT_TOO_LARGE".into());
         }
+        if node.kind == "Agent" {
+            self.guard_role_input(i, &task)?;
+        }
         Ok(task)
     }
     pub(super) fn edit(&mut self, i: usize, op: &str, values: &[&str]) -> Result<()> {
@@ -198,6 +237,7 @@ impl Run {
         self.write_scoped(i, changes, expected)
     }
     pub(super) fn stage_scope(&self, i: usize, changes: &[(String, Option<String>)]) -> Result<()> {
+        self.policy_changes(changes)?;
         let node = &self.record.flow.nodes[i];
         if let Some(paths) = node.config["paths"].as_array().filter(|v| !v.is_empty())
             && changes.iter().any(|(p, _)| {

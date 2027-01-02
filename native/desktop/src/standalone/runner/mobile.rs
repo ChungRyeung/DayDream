@@ -5,14 +5,16 @@ use super::{INVALID, Reply, Runner, Tab, displayable};
 use crate::standalone::ui::Page;
 use dd_client::call;
 
-const SCOPES: [(&str, &str); 7] = [
+const SCOPES: [(&str, &str); 9] = [
+    ("고정 버전 · 로컬 새 실행과 비교", "workflow"),
+    ("줄 의견 · 반려와 철회", "decide"),
     ("보기", "view"),
     ("질문 응답", "answer"),
     ("변경 검토", "review"),
     ("승인", "approve"),
     ("Undo", "undo"),
     ("로컬 실행 제어", "control"),
-    ("전체 권한", "full"),
+    ("실행 제어 · 검토 · 승인 · Undo", "full"),
 ];
 
 /// Present only the status response here. The pairing page owns the QR
@@ -234,7 +236,10 @@ impl Runner {
                 &[
                     ("보기".into(), "view".into()),
                     ("실행 준비".into(), "run".into()),
-                    ("실행 준비 · 중지 · 재개".into(), "manage".into()),
+                    (
+                        "실행 준비 · 예약 · 공유 규칙과 질문".into(),
+                        "manage".into(),
+                    ),
                 ],
             );
             q.entry("이전 HTTPS 주소", 'e', "");

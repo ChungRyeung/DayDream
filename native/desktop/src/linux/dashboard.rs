@@ -156,7 +156,7 @@ fn dashboard(ui: &mut Ui, d: &Value) -> Option<String> {
                     skin::card(ui, 13)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            heatmap(ui, d, tab == "heat");
+                            heatmap(ui, d, tab == "heat", &mut action);
                         })
                         .inner
                 }
@@ -731,7 +731,7 @@ fn plan(ui: &mut Ui, d: &Value) {
         ui.add_space(7.);
     }
 }
-fn heatmap(ui: &mut Ui, d: &Value, hours: bool) {
+fn heatmap(ui: &mut Ui, d: &Value, hours: bool, action: &mut Option<String>) {
     if list(&d["series"]).is_empty() {
         return empty(ui);
     }
@@ -750,17 +750,20 @@ fn heatmap(ui: &mut Ui, d: &Value, hours: bool) {
                         }
                         ui.end_row();
                         let max = maximum(d);
-                        for row in list(&d["series"]) {
+                        for (i, row) in list(&d["series"]).iter().enumerate() {
                             ui.label(s(&row[0]));
                             for j in 0..list(&d["cols"]).len() {
                                 let text = s(&row[1][j]);
                                 if let Some(n) = value(&row[2][j]) {
-                                    ui.add(
+                                    let response = ui.add(
                                         egui::ProgressBar::new(n / max)
                                             .desired_width(80.)
                                             .desired_height(22.)
                                             .text(text),
                                     );
+                                    if response.interact(Sense::click()).clicked() {
+                                        *action = Some(format!("cell:{i}:{j}"));
+                                    }
                                 } else {
                                     ui.weak("—");
                                 }
@@ -820,6 +823,9 @@ fn heatmap(ui: &mut Ui, d: &Value, hours: bool) {
             };
             p.rect_filled(cell, 2., tint);
             if resp.hover_pos().is_some_and(|mouse| cell.contains(mouse)) {
+                if ratio.is_some() && resp.clicked() {
+                    *action = Some(format!("cell:{i}:{j}"));
+                }
                 hover = Some(format!("{}   {i:02}:00   ·   {}", s(col), s(&row[1][j])));
                 p.rect_stroke(cell, 2., Stroke::new(1.5_f32, fg), egui::StrokeKind::Inside);
             }

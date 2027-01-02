@@ -260,12 +260,15 @@ impl Preview {
             .enumerate()
             .map(|(row, i)| {
                 let depth = l.tree.depth[i].min(5) as f32;
-                let x = self.boundary()
-                    + 21.
-                    + (depth * 16.).min((self.width - self.boundary()) * 0.18);
+                let x = self.cli_left() + 21. + (depth * 16.).min((self.cli_width()) * 0.18);
                 (
                     i,
-                    Area::new(x, 163. + row as f32 * 54., self.width - x - 26., 48.),
+                    Area::new(
+                        x,
+                        163. + row as f32 * 54.,
+                        self.cli_left() + self.cli_width() - x - 26.,
+                        48.,
+                    ),
                 )
             })
             .collect()
@@ -275,7 +278,7 @@ impl Preview {
     }
     pub(super) fn swarm_index(&self) -> Option<(&Tree, usize, usize)> {
         let live = self.live.as_ref()?;
-        let cols = ((self.boundary() - 76.) / 49.).floor() as usize;
+        let cols = ((self.width * self.split - 76.) / 49.).floor() as usize;
         if self.height < 570. || cols < 2 || live.mirror.graph().saved || live.tree.swarm.is_empty()
         {
             return None;

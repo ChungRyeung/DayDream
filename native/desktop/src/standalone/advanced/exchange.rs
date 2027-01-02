@@ -55,8 +55,11 @@ fn resolve_block(pin: &Value) -> Result<Value> {
 }
 
 impl State {
-    pub(in crate::standalone) fn stage_document(&mut self, raw: &str) -> Result<()> {
-        let (dir, draft) = Draft::from_document(raw, resolve_block)?;
+    pub(in crate::standalone) fn stage_document(
+        &mut self,
+        raw: &str,
+    ) -> std::result::Result<(), String> {
+        let (dir, draft) = Draft::import_review(raw, resolve_block)?;
         let mut files = draft.files.clone();
         files.extend(draft.targets.iter().map(|p| format!("+ {p} · 새 경로")));
         files.extend_from_slice(&draft.tests);

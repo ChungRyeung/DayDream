@@ -44,7 +44,7 @@ fn private(folder: &Path) -> bool {
         project::directory(folder)
     }
 }
-fn put(folder: &Path, name: &str, content: &str) -> Result<()> {
+pub(super) fn put(folder: &Path, name: &str, content: &str) -> Result<()> {
     if !private(folder) {
         return Err(ERR);
     }
@@ -60,7 +60,7 @@ fn put(folder: &Path, name: &str, content: &str) -> Result<()> {
         .and_then(|_| file.sync_all())
         .map_err(|_| ERR)
 }
-fn get(folder: &Path, name: &str, max: u64) -> Result<String> {
+pub(super) fn get(folder: &Path, name: &str, max: u64) -> Result<String> {
     use std::io::Read;
     let file = folder.join(name);
     if !private(folder) || !project::plain(&file) {
@@ -89,6 +89,7 @@ fn parse(record: &str) -> Result<(String, Draft)> {
     let root = decode_string(root).ok_or(ERR)?;
     let mut graph = Draft {
         execution_version: None,
+        stop_at: None,
         cost_plan: serde_json::Value::Null,
         wires: Default::default(),
         scope: "applicable".into(),
@@ -126,6 +127,9 @@ fn parse(record: &str) -> Result<(String, Draft)> {
                 })
             }
             ["L"] if !graph.local_only && graph.nodes.is_empty() => graph.local_only = true,
+            ["U", id] if graph.nodes.is_empty() && graph.stop_at.is_none() => {
+                graph.stop_at = Some(text(id)?)
+            }
             ["P", data] if graph.nodes.is_empty() && graph.cost_plan.is_null() => {
                 graph.cost_plan = serde_json::from_str(&text(data)?).map_err(|_| ERR)?;
                 dd_client::cost::rows(&graph.cost_plan)?;
@@ -186,7 +190,7 @@ fn parse(record: &str) -> Result<(String, Draft)> {
                     .ok_or(ERR)?
                     .post_test = false
             }
-            ["R", idx, keys] if graph.local_only => {
+            ["R", idx, keys] => {
                 let list = graph
                     .nodes
                     .last_mut()
@@ -221,6 +225,9 @@ fn store(project: &Project, draft: &Draft) -> String {
     }
     if let Some(v) = draft.execution_version {
         out.push_str(&format!("V\t{v}\n"))
+    }
+    if let Some(id) = &draft.stop_at {
+        out.push_str(&format!("U\t{}\n", encode(id)));
     }
     if !draft.cost_plan.is_null() {
         out.push_str(&format!("P\t{}\n", encode(&draft.cost_plan.to_string())));
@@ -322,6 +329,16 @@ pub fn save(folder: &Path, project: &Project, draft: &Draft) -> Result<String> {
     if record.len() > 1048576 {
         return Err(ERR);
     }
+    ensure(folder)?;
+    put(folder, &format!("{id}.json"), &json)?;
+    put(folder, &format!("{id}.ddraft"), &record)?;
+    let (_, verified) = load(folder, &id)?;
+    if verified != *draft {
+        return Err(STALE);
+    }
+    Ok(id)
+}
+pub(super) fn ensure(folder: &Path) -> Result<()> {
     if !folder.exists() {
         #[cfg(target_os = "linux")]
         {
@@ -334,13 +351,7 @@ pub fn save(folder: &Path, project: &Project, draft: &Draft) -> Result<String> {
         #[cfg(not(target_os = "linux"))]
         fs::create_dir(folder).map_err(|_| ERR)?;
     }
-    put(folder, &format!("{id}.json"), &json)?;
-    put(folder, &format!("{id}.ddraft"), &record)?;
-    let (_, verified) = load(folder, &id)?;
-    if verified != *draft {
-        return Err(STALE);
-    }
-    Ok(id)
+    if private(folder) { Ok(()) } else { Err(ERR) }
 }
 pub fn load(folder: &Path, id: &str) -> Result<(Project, Draft)> {
     let (dir, draft) = verified(folder, id)?;

@@ -152,7 +152,7 @@ if (arg[0] === '--source') {
   }))
   const sourceDigest = createHash('sha256').update(JSON.stringify(inventory)).digest('hex')
   const suffix = candidate ? '-candidate-' + sourceDigest.slice(0,16) : ''
-  const stem = 'DayDream-' + pkg.version + suffix + '-windows-x64.zip'
+  const stem = 'DayDream-' + pkg.version + suffix + '-web-windows-x64.zip'
   const folder = mkdtempSync(join(tmpdir(), 'daydream-release-'))
   try {
     const stage = join(folder, 'source')

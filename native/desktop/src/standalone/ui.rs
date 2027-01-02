@@ -101,6 +101,7 @@ impl State {
         let mut page = match self.screen {
             Screen::Compose => self.compose_page(),
             Screen::Commands => self.command_page(),
+            Screen::Arrangement => self.layout_page(),
             Screen::Updates => self
                 .updates
                 .page(draft.local_only || self.runner.snap.local_only),
@@ -178,6 +179,9 @@ impl State {
                             .collect::<Vec<_>>(),
                     );
                     q.btn("미리보기", "preview");
+                    if super::native_core() {
+                        q.btn("파일 편집 · Git", "ws.open");
+                    }
                     q.btn("코드 지정", "code");
                     q.btn("테스트 지정", "test");
                     q.btn("선택 해제", "unfile");
@@ -185,6 +189,9 @@ impl State {
                 if super::native_core() {
                     q.entry("새 경로 · 한 줄에 하나", 'm', &draft.targets.join("\n"));
                     q.btn("새 경로 반영", "targets");
+                    if !p.dir.is_empty() {
+                        q.btn("프로젝트 권한", "au.policy.open");
+                    }
                     q.body.push_str("\n\n이동·생성할 빈 경로를 기존 폴더 아래 지정한 뒤 새 경로 반영을 누르세요. 예) new/main.py");
                 }
                 q.btn("새로고침", "scan");
@@ -258,6 +265,20 @@ impl State {
                 } else if n.kind == "input" {
                     q.entry("요청", 'm', &n.task);
                     q.entry("전체 호출 한도", 'e', &draft.max_calls.to_string());
+                    q.entry(
+                        "목표 테스트 · 한 줄에 한 이름",
+                        'm',
+                        &n.detail["targets"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                    q.body.push_str(
+                        "\n목표를 지정하면 모든 이름의 통과 근거가 있어야 승인할 수 있습니다.",
+                    );
                     q.btn("역할별 비용 계획", "au.prices");
                     q.body.push_str("\n워크플로우 전체 AI 호출을 1~256회로 제한합니다. 반복 실행도 이 한도를 따릅니다.")
                 } else if n.kind == "check" {
@@ -288,6 +309,18 @@ impl State {
                 }
                 if super::native_core() && (n.agent() || n.kind == "settings") {
                     q.btn("반영 · 자료 연결", "res.list");
+                    q.btn(
+                        if n.agent() {
+                            "실행 옵션"
+                        } else {
+                            "공통 설정 세부 사항"
+                        },
+                        "au.web.options",
+                    );
+                    if n.agent() {
+                        q.btn("설정 상속", "au.web.inherit");
+                    }
+                    q.btn("프로젝트 기억", "au.web.memories");
                 }
                 if n.agent() {
                     q.btn("반영 · 작업 범위", "au.access");
@@ -454,7 +487,12 @@ impl State {
                 q
             }
             Screen::Advanced => self.author_page(),
+            Screen::Context => self.context_page(),
+            Screen::Workspace => self.workspace_page(),
+            Screen::Compare => self.comparison_page(),
             Screen::Materials => self.material_page(),
+            Screen::Swarm => self.swarm_page(),
+            Screen::Decisions => self.board_page(),
             Screen::Full if super::native_core() => self.prepare_run(),
             Screen::Full => {
                 let mut q = Page::new(
@@ -526,6 +564,7 @@ impl State {
                         ("승인 후 적용".into(),"applicable".into()),("변경 제안만".into(),"proposal_only".into()),("읽기 전용".into(),"read_only".into())
                     ]);
                     page.btn("선택 편집","open_selected");
+                    page.btn("선택 비교","n36");
                     page.confirm("범위 반영","set_limits","선택한 모델과 실행 범위를 초안에 반영할까요? 노드와 연결은 그대로 유지하며 실행 전 호환성을 검사합니다.");
                     page.btn("실행 계획 확인","au.inspect");
                     page.btn("포트 연결","au.ports");
@@ -535,7 +574,7 @@ impl State {
                 Screen::New=>page.body=page.body.replace("전체 작업실에서","실행 중 변경 검토 화면에서"),
                 Screen::Library=>page.btn("워크플로우 가져오기","au.import"),
                 Screen::Help=>{
-                    page.body="Alt+1 실행 목록   Alt+2 캔버스   Alt+7 현황 · 기록\nF9 팀 구조   F10 패널 확대   F11 CLI 창\n\n노드를 더블 클릭해 편집합니다. 입력 또는 출력 포트에서 반대 포트로 끌어 연결합니다. 선을 누르면 배선을 편집합니다. Shift+드래그로 여러 노드를 선택하고 Ctrl+D로 내부 배선과 함께 복제합니다. Shift+휠은 가로 이동, F는 화면 맞춤입니다. Ctrl+Z / Ctrl+Y로 변경을 취소하거나 다시 실행하세요. Ctrl+S로 저장합니다.\n\n실행 준비 → 실행 시작 → 노드 선택 → 작업 내용 → CLI 열기 또는 로컬 모델 실행. 직접 입력을 눌러 CLI에 개입하세요. 작업 사본에 제안을 반영한 뒤 결과 전달을 눌러 단계를 진행합니다.\n\n변경 검토에서 원본 적용과 Undo, 복구를 진행합니다.".into();
+                    page.body="Alt+1 작업 공간   Alt+2 캔버스   Alt+3 라이브   Alt+4 사용량\nAlt+5 집중   Alt+6 분석   Alt+7 현황 · 기록\nF9 팀 구조   F10 패널 확대   F11 CLI 창\n\n노드를 더블 클릭해 편집합니다. 입력 또는 출력 포트에서 반대 포트로 끌어 연결합니다. 선을 누르면 배선을 편집합니다. Shift+드래그로 여러 노드를 선택하고 Ctrl+D로 내부 배선과 함께 복제합니다. Shift+휠은 가로 이동, F는 화면 맞춤입니다. Ctrl+Z / Ctrl+Y로 변경을 취소하거나 다시 실행하세요. Ctrl+S로 저장합니다.\n\n실행 준비 → 실행 시작 → 노드 선택 → 작업 내용 → CLI 열기 또는 로컬 모델 실행. 직접 입력을 눌러 CLI에 개입하세요. 작업 사본에 제안을 반영한 뒤 결과 전달을 눌러 단계를 진행합니다.\n\n변경 검토에서 원본 적용과 Undo, 복구를 진행합니다.".into();
                     page.btn("실행 목록","rt.list");
                 }
                 _=>{}

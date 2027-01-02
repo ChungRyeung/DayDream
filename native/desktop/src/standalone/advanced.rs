@@ -7,8 +7,10 @@ mod blocks;
 mod exchange;
 mod node;
 mod pages;
+mod policy;
 mod prices;
 mod settings;
+mod web_options;
 
 #[derive(Default)]
 pub(super) struct Editor {
@@ -23,6 +25,8 @@ pub(super) struct Editor {
     params: (String, String),
     roles: Vec<prices::Role>,
     rate_form: prices::Form,
+    memories: Vec<Value>,
+    policy: policy::Form,
 }
 
 const QUICK: [&str; 16] = [
@@ -128,12 +132,17 @@ impl State {
         Ok(())
     }
     pub(super) fn quick(&mut self, x: i32) -> Result<()> {
-        self.pos = self.draft.free_position();
+        self.quick_at(x, self.draft.free_position())
+    }
+    pub(super) fn quick_at(&mut self, x: i32, pos: (i32, i32)) -> Result<()> {
+        self.pos = pos;
         if x == 0 {
             self.screen = Screen::Add;
             return Ok(());
         }
-        let role = QUICK.get((x - 1) as usize).ok_or(BAD)?;
+        let role = QUICK
+            .get(x.checked_sub(1).ok_or(BAD)? as usize)
+            .ok_or(BAD)?;
         self.add_card(role, self.pos)
     }
     pub(super) fn connect(&mut self, i: usize, j: usize, x: i32, y: i32) -> Result<()> {
@@ -194,6 +203,8 @@ impl State {
             .copied()
             .ok_or("캔버스에서 노드를 선택하세요.");
         match cmd {
+            _ if cmd.starts_with("au.policy.") => self.policy_action(cmd, args)?,
+            _ if cmd.starts_with("au.web.") => self.web_action(cmd, args)?,
             "au.home" => self.panel("home"),
             "au.prices" => self.open_prices()?,
             "au.price_form" if self.editor.mode == "prices" => {

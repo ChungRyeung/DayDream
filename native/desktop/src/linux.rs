@@ -194,6 +194,9 @@ impl App {
             }
             self.command_focus = form.title == "명령 팔레트";
             self.collection = form.collection();
+            if let Some(l) = crate::layouts::changed() {
+                self.view.configure(l.split, l.mode);
+            }
             self.form = form;
             if self.is_compose() {
                 self.live = false;
@@ -427,7 +430,7 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     if self.live {
-                        self.view.toolbar(ui)
+                        self.view.toolbar(ui, self.mirror.graph().run == "studio")
                     } else {
                         self.canvas_tools(ui)
                     }
@@ -466,7 +469,14 @@ impl App {
                 .iter()
                 .enumerate()
                 {
-                    if ui.button(prefs::label(v)).clicked() {
+                    let response = ui.add(
+                        egui::Button::new(prefs::label(v)).sense(egui::Sense::click_and_drag()),
+                    );
+                    if response.drag_started() {
+                        self.board.start_drop(i + 1);
+                        ui.close_menu();
+                    }
+                    if response.clicked() {
                         self.edit(format!("quick\t0\t{}\t0\t-", i + 1));
                         ui.close_menu();
                     }
@@ -481,7 +491,15 @@ impl App {
                     (5, "승인", "Approval"),
                     (6, "적용", "Apply"),
                 ] {
-                    if ui.add(egui::Button::new(tr(ko, en)).frame(false)).clicked() {
+                    let response = ui.add(
+                        egui::Button::new(tr(ko, en))
+                            .frame(false)
+                            .sense(egui::Sense::click_and_drag()),
+                    );
+                    if response.drag_started() {
+                        self.board.start_drop(i)
+                    }
+                    if response.clicked() {
                         self.edit(format!("quick\t0\t{i}\t0\t-"))
                     }
                 }
@@ -505,8 +523,11 @@ impl App {
                     self.nav(i)
                 }
             }
-            if skin::tab(ui, tr("집중 화면", "Focus"), self.focus).clicked() {
-                self.focus = !self.focus
+            if skin::tab(ui, tr("집중 화면", "Focus"), self.form.title == "집중 화면")
+                .on_hover_text("Alt+5")
+                .clicked()
+            {
+                self.nav(26)
             }
         });
     }
@@ -583,6 +604,7 @@ impl App {
             for (label, ko, en) in [
                 ("포트 연결", "배선", "Wiring"),
                 ("실행 계획 확인", "실행 계획", "Run plan"),
+                ("선택 비교", "선택 비교", "Compare"),
             ] {
                 if let Some(i) = self.form.actions.iter().position(|(k, _)| k == label)
                     && skin::tab(ui, tr(ko, en), false).clicked()
@@ -1113,10 +1135,13 @@ impl eframe::App for App {
             && !self.close
             && self.pending.is_none()
             && self.browser.is_none();
+        let allow_command = !ctx.wants_keyboard_input();
         if enabled
             && !self.terminal_focus
             && ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::CTRL, egui::Key::K)
+                (!i.modifiers.alt
+                    && allow_command
+                    && i.consume_key(egui::Modifiers::CTRL, egui::Key::K))
                     || self.form.title == "명령 팔레트"
                         && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
             })
@@ -1132,16 +1157,23 @@ impl eframe::App for App {
             self.nav(if self.from_home { 23 } else { 7 });
         }
         if enabled && !self.terminal_focus && !ctx.wants_keyboard_input() {
-            if !self.is_compose() && ctx.input(|i| i.key_pressed(egui::Key::F10)) {
+            if !self.is_compose()
+                && ctx.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::F10))
+            {
                 self.wide = !self.wide;
             }
             if let Some(index) = ctx.input(|i| {
                 [
-                    (egui::Key::Num1, 6),
-                    (egui::Key::Num2, 7),
-                    (egui::Key::Num7, 14),
+                    egui::Key::Num1,
+                    egui::Key::Num2,
+                    egui::Key::Num3,
+                    egui::Key::Num4,
+                    egui::Key::Num5,
+                    egui::Key::Num6,
+                    egui::Key::Num7,
                 ]
                 .into_iter()
+                .zip(crate::work::ALT_NAV)
                 .find_map(|(key, id)| (i.modifiers.alt && i.key_pressed(key)).then_some(id))
             }) {
                 self.nav(index);
@@ -1154,10 +1186,16 @@ impl eframe::App for App {
                 if ctx.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none()) {
                     self.board.fit();
                 }
+                if let Some(op) = self.board.keyboard(ctx) {
+                    self.edit(op);
+                }
                 if let Some(op) = ctx.input(|i| {
                     [
                         (egui::Key::S, "save"),
-                        (egui::Key::Z, "undo"),
+                        (
+                            egui::Key::Z,
+                            if i.modifiers.shift { "redo" } else { "undo" },
+                        ),
                         (egui::Key::Y, "redo"),
                         (egui::Key::D, "clone"),
                         (egui::Key::A, "all"),
@@ -1242,22 +1280,38 @@ impl eframe::App for App {
                 } else {
                     (w * 0.48).min(740.)
                 };
-                egui::SidePanel::right(if wide { "inspector-wide" } else { "inspector" })
-                    .default_width(if wide {
-                        min
-                    } else {
-                        (w * 0.26).clamp(285., 410.)
-                    })
-                    .width_range(min..=max)
-                    .frame(
-                        egui::Frame::NONE
-                            .fill(ctx.style().visuals.window_fill)
-                            .inner_margin(13),
+                let layout = crate::layouts::active();
+                let side = egui::SidePanel::right(egui::Id::new((
+                    "inspector",
+                    wide,
+                    layout.map(|l| l.panel),
+                )))
+                .default_width(if wide {
+                    min
+                } else {
+                    layout.map_or_else(
+                        || (w * 0.26).clamp(285., 410.),
+                        |l| w * l.panel as f32 / 100.,
                     )
-                    .resizable(true)
-                    .show(ctx, |ui| {
-                        ui.add_enabled_ui(enabled, |ui| self.inspector(ui));
-                    });
+                })
+                .width_range(min..=max)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(ctx.style().visuals.window_fill)
+                        .inner_margin(13),
+                )
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| self.inspector(ui));
+                });
+                if !wide && self.live {
+                    let (ratio, mode) = self.view.layout();
+                    crate::layouts::remember(
+                        ratio,
+                        mode,
+                        (100. * side.response.rect.width() / w.max(1.)).round() as u8,
+                    );
+                }
             }
             egui::CentralPanel::default()
                 .frame(

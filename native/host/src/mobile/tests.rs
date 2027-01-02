@@ -212,6 +212,219 @@ fn engine(op: &str, args: &[&str]) -> Result<String, String> {
         _ => panic!("forbidden call"),
     }
 }
+#[test]
+fn workflow_requires_pinned_version_single_use_and_no_apply_on_child() {
+    let (mut svc, cookie) = paired("workflow");
+    let version = "f".repeat(64);
+    let mut data = context(&mut svc, &cookie);
+    data["request"] = json!(REQ);
+    data["digest"] = json!(version);
+    let post = |body: Value| req(&cookie, "/api/mobile/new", body);
+    assert_eq!(svc.handle(post(data.clone()), no_call).status, 403);
+    let g = &mut svc.devices[0].grants[0];
+    g.controllable = true;
+    g.version = version.clone();
+    let mut stale = data.clone();
+    stale["digest"] = json!("0".repeat(64));
+    stale["request"] = json!("ffffffffffffffff");
+    assert_eq!(svc.handle(post(stale), engine).status, 409);
+    let reply = svc.handle(post(data.clone()), |op, args| {
+        if op == "status" {
+            return engine(op, args);
+        }
+        assert_eq!(op, "mobile-new");
+        assert_eq!(args, [RUN, version.as_str()]);
+        Ok("child".into())
+    });
+    assert_eq!(read(&reply)["child"], "child");
+    assert_eq!(svc.handle(post(data), no_call).status, 409);
+    assert_eq!(svc.devices[0].grants.len(), 2);
+    let mut get = req(&cookie, READ, Value::Null);
+    get.headers.insert("x-daydream-run".into(), "child".into());
+    let child = read(&svc.handle(get, |op, args| {
+        assert_eq!((op, args), ("status", ["child"].as_slice()));
+        Ok(status("ready").replace("proceed?\n", "proceed?\ttokens=5,7\n"))
+    }));
+    assert_eq!(child["scope"], "control");
+    assert_eq!(child["tokens"], json!([5, 7]));
+    assert_eq!(child["canStart"], true);
+    assert_eq!(child["canCreate"], false);
+    assert!(
+        child["receipts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!([REQ, true]))
+    );
+    for action in ["apply", "undo", "reject", "new", "branch"] {
+        assert_eq!(
+            svc.handle(
+                req(
+                    &cookie,
+                    &format!("/api/mobile/{action}"),
+                    json!({"run":"child","epoch":child["epoch"],"request":REQ})
+                ),
+                no_call
+            )
+            .status,
+            403
+        );
+    }
+}
+#[test]
+fn role_plan_and_branch_are_bound_to_same_approved_version() {
+    let (mut svc, cookie) = paired("workflow");
+    let g = &mut svc.devices[0].grants[0];
+    g.controllable = true;
+    let version = "b".repeat(64);
+    g.version = version.clone();
+    let seal = "c".repeat(64);
+    let mut data = context(&mut svc, &cookie);
+    data["node"] = json!("code-a");
+    data["digest"] = json!(version);
+    let response = svc.handle(
+        req(&cookie, "/api/mobile/branch-plan", data.clone()),
+        |op, args| {
+            assert_eq!(op, "mobile-plan");
+            assert_eq!(args, [RUN, version.as_str(), "code-a"]);
+            Ok(json!({"seal":seal,"rerun":["code-a"],"reuse":[]}).to_string())
+        },
+    );
+    assert_eq!(read(&response)["rerun"], json!(["code-a"]));
+    data["request"] = json!(REQ);
+    data["ticket"] = read(&response)["seal"].clone();
+    let result = svc.handle(req(&cookie, "/api/mobile/branch", data), |op, args| {
+        if op == "status" {
+            return engine(op, args);
+        }
+        assert_eq!(op, "mobile-branch");
+        assert_eq!(args, [RUN, version.as_str(), "code-a", seal.as_str()]);
+        Ok("branch".into())
+    });
+    assert_eq!(read(&result)["child"], "branch");
+}
+#[test]
+fn reject_and_withdraw_need_specific_grant_and_snapshot() {
+    for scope in ["view", "review", "approve", "full", "control", "workflow"] {
+        let (mut m, cookie) = paired(scope);
+        let data = context(&mut m, &cookie);
+        for op in ["reject", "withdraw", "annotate"] {
+            assert_eq!(
+                m.handle(
+                    req(&cookie, &format!("/api/mobile/{op}"), data.clone()),
+                    no_call
+                )
+                .status,
+                403
+            );
+        }
+    }
+    let (mut m, cookie) = paired("decide");
+    let mut data = context(&mut m, &cookie);
+    let view = read(&m.handle(req(&cookie, "/api/mobile/diff", data.clone()), engine));
+    assert_eq!(view["canDecide"], true);
+    assert_eq!(view["canApply"], false);
+    assert_eq!(
+        m.handle(req(&cookie, "/api/mobile/apply", data.clone()), no_call)
+            .status,
+        403
+    );
+    data["request"] = json!(REQ);
+    data["ticket"] = view["ticket"].clone();
+    data["digest"] = view["digest"].clone();
+    let next = "b".repeat(64);
+    let result = m.handle(
+        req(&cookie, "/api/mobile/reject", data.clone()),
+        |op, args| {
+            if op == "status" {
+                return engine(op, args);
+            }
+            assert_eq!(op, "reject");
+            assert_eq!(args, [RUN, "a".repeat(64).as_str()]);
+            Ok(json!({"digest":next}).to_string())
+        },
+    );
+    assert_eq!(result.status, 200);
+    data["request"] = json!("fedcba9876543210");
+    let post = |body| req(&cookie, "/api/mobile/withdraw", body);
+    assert_eq!(
+        m.handle(post(data.clone()), |op, _| {
+            assert_eq!(op, "status");
+            Ok(status("reject_pending"))
+        })
+        .status,
+        409
+    );
+    data["request"] = json!("0123456789abcde0");
+    assert_eq!(
+        m.handle(post(data), |op, args| {
+            if op == "status" {
+                return Ok(status("reject_pending").replace(&"a".repeat(64), &next));
+            }
+            assert_eq!(op, "withdraw");
+            assert_eq!(args, [RUN, next.as_str()]);
+            Ok("OK".into())
+        })
+        .status,
+        200
+    )
+}
+#[test]
+fn shared_bot_question_and_retraction_are_bound_to_device_and_receipt() {
+    let (mut m, cookie) = paired("view");
+    m.pc("unshare", &[]).unwrap();
+    m.manage(
+        None,
+        access::BotGrant::new("reader", "v".into(), "manage").unwrap(),
+    )
+    .unwrap();
+    let item = "a".repeat(32);
+    let bot = |op: &str, args: &[&str]| {
+        assert_eq!(op, "bot-access");
+        assert_eq!(&args[..2], ["reader", "v"]);
+        match args[2] {
+            "state" => Ok(
+                json!({"name":"reader","inbox":{"questions":[{"id":item}],"rules":[]}}).to_string(),
+            ),
+            "inbox-answer" => {
+                assert_eq!(&args[3..], [item.as_str(), "yes"]);
+                Ok("internal-only".into())
+            }
+            "inbox-retract" => {
+                assert_eq!(&args[3..], [item.as_str(), "internal-only"]);
+                Ok("OK".into())
+            }
+            _ => panic!("unexpected"),
+        }
+    };
+    let state = read(&m.handle(req(&cookie, READ, Value::Null), bot));
+    let ask = json!({"op":"inbox-answer","epoch":state["bot"]["epoch"],"item":item,"answer":"yes","request":REQ});
+    let post = |body| req(&cookie, "/api/mobile/bot", body);
+    assert_eq!(m.handle(post(ask.clone()), bot).status, 200);
+    assert_eq!(m.handle(post(ask), no_call).status, 409);
+    let state = read(&m.handle(req(&cookie, READ, Value::Null), bot));
+    assert!(!state.to_string().contains("internal-only"));
+    assert_eq!(state["receipts"], json!([[REQ, true]]));
+    assert_eq!(state["bot"]["inbox"]["retractable"], json!([item]));
+    let withdraw = json!({"op":"inbox-retract","epoch":state["bot"]["epoch"],"item":item,"request":"abababababababab"});
+    assert_eq!(m.handle(post(withdraw), bot).status, 200);
+    let state = read(&m.handle(req(&cookie, READ, Value::Null), bot));
+    assert_eq!(state["bot"]["inbox"]["retractable"], json!([]));
+}
+#[test]
+fn periodic_attention_only_returns_a_boolean() {
+    let (mut m, cookie) = paired("view");
+    let path = "/api/mobile/attention";
+    assert_eq!(m.handle(req("", path, Value::Null), no_call).status, 403);
+    assert_eq!(
+        read(&m.handle(req(&cookie, path, Value::Null), engine)),
+        json!({"waiting":true})
+    );
+    m.pc("unshare", &[]).unwrap();
+    assert_eq!(
+        read(&m.handle(req(&cookie, path, Value::Null), no_call)),
+        json!({"waiting":false})
+    );
+}
 fn context(service: &mut Mobile, cookie: &str) -> Value {
     let r = service.handle(req(cookie, READ, Value::Null), engine);
     assert_eq!(r.status, 200);

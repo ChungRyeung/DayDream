@@ -83,7 +83,7 @@ impl Stats {
             self.estimate.add(row.estimate);
         }
         self.duration.add(row.metric("time"));
-        self.calls += (!row.aggregate) as usize;
+        self.calls += (!row.aggregate && row.purpose != "terminal") as usize;
         self.aggregate += row.aggregate as usize;
         self.failed += row.failed as usize;
         self.retry += row.retry as usize;
@@ -269,6 +269,36 @@ fn heat(q: &Query, l: &Ledger, out: &mut String) -> Chart {
             .collect(),
     }
 }
+/// A trend is meaningful only within the same measured reset window.
+/// Exclude stale samples, resets, credits, duplicate times and flat usage.
+pub(super) fn forecast(history: &[&limits::Limit], now: u64) -> Option<u64> {
+    let last = *history.last()?;
+    let end = last.reset?;
+    let start = end.saturating_sub(last.window * 60);
+    if last.expired(now) || last.at > now || now.saturating_sub(last.at) > last.window * 15 {
+        return None;
+    }
+    let mut points = history
+        .iter()
+        .copied()
+        .filter(|v| v.reset == Some(end) && (start..end).contains(&v.at))
+        .collect::<Vec<_>>();
+    points.dedup_by_key(|r| r.at);
+    let first = *points.first()?;
+    let elapsed = last.at.checked_sub(first.at)?;
+    let spent = last.percent - first.percent;
+    if points.len() < 3
+        || elapsed < 300
+        || spent < 1.
+        || points.windows(2).any(|a| a[0].percent > a[1].percent)
+    {
+        return None;
+    }
+    let at = last
+        .at
+        .saturating_add(((100. - last.percent) * elapsed as f64 / spent).ceil() as u64);
+    (at >= now).then_some(at)
+}
 fn limits(q: &Query, l: &Ledger, out: &mut String, now: u64) -> Chart {
     let (window, name) = if q.tab == "5h" {
         (300, "5시간")
@@ -324,6 +354,15 @@ fn limits(q: &Query, l: &Ledger, out: &mut String, now: u64) -> Chart {
                 "시간 경과 {pace:.1}% · 사용 차이 {:+.1}%p",
                 last.percent - pace
             );
+            let expected = match forecast(&history, now) {
+                Some(at) if at < end => format!(
+                    "소진 예상 {} · 현재 사용 속도 기준",
+                    stamp(at, "%m/%d %H:%M")
+                ),
+                Some(_) => "현재 사용 속도에서는 초기화가 먼저입니다.".into(),
+                None => "소진 예상 보류 · 같은 구간의 최근 증가 표본 3개 이상 필요".into(),
+            };
+            let _ = writeln!(out, "{expected}");
         } else {
             let _ = writeln!(out, "초기화 시각이 없어 경과율 그래프에서 제외했습니다.");
             continue;
@@ -431,6 +470,21 @@ pub(super) fn render(q: &Query, l: &Ledger, now: u64, desktop: bool) -> (String,
     }
     if l.rows.is_empty() {
         out.push_str("\n선택한 기간과 범위에 기록이 없습니다.");
+    }
+    if q.purpose == "terminal" {
+        let _ = writeln!(
+            out,
+            "\n참여 CLI 접속 기록 {}건 · 직접 조작, 토큰과 모델 호출로 집계하지 않음",
+            l.rows.len()
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\n재시도 {} · 후속 호출 {} · 자문 {}",
+            l.rows.iter().filter(|r| r.retry).count(),
+            l.rows.iter().filter(|r| r.followup).count(),
+            l.rows.iter().filter(|r| r.purpose == "consult").count()
+        );
     }
     out.push('\n');
     let chart = match q.tab {
@@ -558,7 +612,9 @@ pub(super) fn render(q: &Query, l: &Ledger, now: u64, desktop: bool) -> (String,
                 }
                 dots.reverse();
             }
-            Some(serde_json::json!({"used":last.percent,"dots":dots,"at":stamp(last.at,"%m/%d %H:%M"),"reset":last.reset.map(|t|stamp(t,"%m/%d %H:%M"))}))
+            let projected=forecast(&matching().collect::<Vec<_>>(),now);
+            Some(serde_json::json!({"used":last.percent,"dots":dots,"at":stamp(last.at,"%m/%d %H:%M"),"reset":last.reset.map(|t|stamp(t,"%m/%d %H:%M")),
+             "forecast":projected.zip(last.reset).map(|(at,reset)|if at>=reset{"reset".to_owned()}else{stamp(at,"%m/%d %H:%M")})}))
         })
     });
     let table = rank(&models)
@@ -620,7 +676,20 @@ pub(super) fn render(q: &Query, l: &Ledger, now: u64, desktop: bool) -> (String,
                 from,
                 to,
                 stamp(from / 1000, "%m/%d %H:%M:%S"),
-                format!("{} · {}", r.provider, r.role),
+                format!(
+                    "{} · {}{}{}{}",
+                    r.provider,
+                    r.role,
+                    if r.purpose == "consult" {
+                        " · consult"
+                    } else if r.purpose == "terminal" {
+                        " · CLI"
+                    } else {
+                        ""
+                    },
+                    if r.retry { " · retry" } else { "" },
+                    if r.followup { " · follow-up" } else { "" }
+                ),
                 r.model,
                 elapsed,
                 value(r.metric(q.metric), q.metric),
@@ -629,11 +698,31 @@ pub(super) fn render(q: &Query, l: &Ledger, now: u64, desktop: bool) -> (String,
                 r.provider,
                 r.role,
                 r.node,
-                r.sequence
+                r.sequence,
+                r.purpose,
+                r.retry,
+                r.followup
             ]));
         }
     }
+    let dates = if q.tab == "heat" {
+        let start = Local
+            .timestamp_opt(q.start as i64, 0)
+            .single()
+            .expect("validated date")
+            .date_naive();
+        (0..35)
+            .map(|i| {
+                (start + chrono::Days::new(i))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
     let summary = serde_json::json!({
+        "dates":dates,"purpose":q.purpose,"hour":q.hour,
         "page":l.page,"calls":l.rows.iter().filter(|r|!r.aggregate).count(),
         "intervals":intervals,"tab": q.tab, "title":chart.title,"cols":chart.columns,"series":series,
         "limits":limits,"local":local,"totals":fields(&sums),"table":table,

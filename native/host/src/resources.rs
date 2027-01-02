@@ -6,7 +6,9 @@ use crate::{Result, read_json, save};
 use dd_owner::ntfs;
 use serde::{Deserialize, Serialize};
 mod discover;
+pub(crate) mod memory;
 mod plugin;
+mod versions;
 use std::{
     fs::{self, File},
     io::Read,
@@ -32,6 +34,8 @@ struct Entry {
     digest: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     disabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    managed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin: Option<plugin::Pin>,
 }
@@ -274,6 +278,9 @@ fn checked(base: &Path, entry: &Entry) -> Result<Source> {
     if let Some(pin) = &entry.plugin {
         pin.check(base, &entry.path)?;
     }
+    if entry.managed {
+        return versions::managed(base, entry);
+    }
     let data = inspect(base, &entry.path)?;
     if data.digest != entry.digest || (entry.kind != "hook" && data.hook) {
         return Err(CHANGED.into());
@@ -296,6 +303,49 @@ pub fn resolve(base: &Path, k: &str, key: &str) -> Result<String> {
         return Err("HOOK_INSPECTION_ONLY".into());
     }
     Ok(approved(base, k, key)?.text)
+}
+/// Mixed workflows only release explicitly reviewed results. As a second
+/// check, reject verbatim local material echoed by a result, answer, or file.
+/// This is deliberately not a classifier for summaries or derived code.
+pub(crate) fn guard_handoff(base: &Path, flow: &crate::flow::Flow, task: &str) -> Result<()> {
+    let root = flow.files()?.0;
+    let mut seen = std::collections::BTreeSet::new();
+    for node in &flow.nodes {
+        for (field, kind) in [
+            ("skills", "skill"),
+            ("contexts", "context"),
+            ("memoryIds", "memory"),
+        ] {
+            for value in node.config[field].as_array().into_iter().flatten() {
+                let key = value.as_str().ok_or("INVALID_RESOURCE")?;
+                if !seen.insert((kind, key)) {
+                    continue;
+                }
+                let content = if kind == "memory" {
+                    memory::resolve(base, &root, key)?.text
+                } else {
+                    resolve(base, kind, key)?
+                };
+                let plain = content.trim();
+                if plain.is_empty() {
+                    continue;
+                }
+                let quoted = serde_json::to_string(plain).map_err(|_| BAD)?;
+                let escaped = &quoted[1..quoted.len() - 1];
+                if task.contains(plain)
+                    || task.contains(escaped)
+                    || (plain.contains(['\n', '\r'])
+                        && task
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n")
+                            .contains(&plain.replace("\r\n", "\n").replace('\r', "\n")))
+                {
+                    return Err("LOCAL_MATERIAL_IN_HANDOFF".into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 pub fn script(base: &Path, key: &str) -> Result<(String, String)> {
     let data = approved(base, "hook", key)?;
@@ -320,7 +370,10 @@ pub fn command(base: &Path, op: &str, args: &[&str]) -> Result<String> {
         return Err(BAD.into());
     }
     match args{
-        ["discover"]|["discover",_]|["bundles"]|["bundles",_]=>discover::list(args.get(1).copied(),args[0]=="bundles"),
+        ["pins",project]=>memory::list(base,Path::new(project)),
+        ["versions"|"approve-current"|"restore",..]=>versions::command(base,args),
+        ["roots"|"root-add"|"root-remove",..]=>versions::root_change(base,args),
+        ["discover"]|["discover",_]|["bundles"]|["bundles",_]=>discover::with_roots(args.get(1).copied(),args[0]=="bundles",&versions::roots(base)?),
         ["bundle",path]=>plugin::list(base,Path::new(path)),
         [mode @ ("disable"|"enable"|"audit"),k,key]=>plugin::permission(base,mode,k,key),
         ["inspect",path]=>{
@@ -350,15 +403,18 @@ pub fn command(base: &Path, op: &str, args: &[&str]) -> Result<String> {
             if data.hook&&*k!="hook"{return Err("HOOK_INSPECTION_ONLY".into())}
             if !data.digest.eq_ignore_ascii_case(digest){return Err(CHANGED.into())}
             let key=format!("{id}@{}",data.digest);
-            entries.push(Entry{kind:k.to_string(),name:id.to_string(),path:PathBuf::from(path),digest:data.digest,disabled:false,plugin});
+            let entry=Entry{kind:k.to_string(),name:id.to_string(),path:PathBuf::from(path),digest:data.digest.clone(),disabled:false,plugin,managed:false};
+            versions::remember(base,&entry,&data)?;
+            entries.push(entry);
             save(&base.join("resources.json"),&entries)?;
             Ok(key)
         }
         ["remove",k,id] if kind(k)&&name(id)=>{
             let mut entries=catalog(base)?;
             let i=entries.iter().position(|e|e.kind==*k&&e.name==*id).ok_or("RESOURCE_NOT_FOUND")?;
-            entries.remove(i);
+            let old=entries.remove(i);
             save(&base.join("resources.json"),&entries)?;
+            versions::forget(base,&old)?;
             Ok("OK".into())
         }
         _=>Err("resource discover|bundles [PROJECT] | bundle FILE | list [KIND] | inspect PATH | add KIND NAME PATH SHA256 | plugin-add KIND NAME PATH SHA256 MANIFEST SHA256 | show KIND NAME | audit|enable|disable KIND NAME@SHA256 | remove KIND NAME".into()),

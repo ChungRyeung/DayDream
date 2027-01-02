@@ -10,6 +10,55 @@ fn query(tab: &str) -> Query<'_> {
 }
 
 #[test]
+fn usage_distinguishes_purpose_retries_followups_and_terminal_sessions() {
+    let mut q = query("timeline");
+    let row = Entry {
+        at: q.end - 1,
+        purpose: "code".into(),
+        retry: true,
+        followup: false,
+        ..Entry::default()
+    };
+    for (key, want) in [
+        ("*", true),
+        ("code", true),
+        ("consult", false),
+        ("followup", false),
+        ("retry", true),
+    ] {
+        q.purpose = key;
+        assert_eq!(q.accepts(&row), want, "{key}");
+    }
+    let cli = Entry {
+        at: q.end - 1,
+        purpose: "terminal".into(),
+        ..Entry::default()
+    };
+    q.purpose = "*";
+    assert!(!q.accepts(&cli));
+    q.purpose = "terminal";
+    assert!(q.accepts(&cli));
+    assert_eq!(cli.metric("calls"), None);
+}
+#[test]
+fn forecasts_require_three_increasing_snapshots_with_the_same_reset() {
+    let now = epoch();
+    let point = |ago, p| limits::Limit {
+        at: now - ago,
+        provider: "codex".into(),
+        percent: p,
+        reset: Some(now + 1200),
+        window: 300,
+    };
+    let (a, b, c) = (point(600, 20.), point(300, 40.), point(0, 60.));
+    assert_eq!(chart::forecast(&[&a, &b], now), None);
+    assert_eq!(chart::forecast(&[&a, &b, &c], now), Some(now + 600));
+    assert_eq!(chart::forecast(&[&a, &b, &point(0, 10.)], now), None);
+    let mut new = c.clone();
+    new.reset = Some(now + 7200);
+    assert_eq!(chart::forecast(&[&a, &b, &new], now), None);
+}
+#[test]
 fn second_timeline_page_keeps_the_original_run_and_never_duplicates_a_call() {
     let now = epoch();
     let mut ledger = Ledger::default();

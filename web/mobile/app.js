@@ -19,7 +19,7 @@ const dock = document.querySelector('#dock')
 const modal = document.querySelector('#sheet')
 const status = document.querySelector('#notice')
 const s = { page: 'home', online: false }
-const mobileVersion = '1.1.0-mobile-9'
+const mobileVersion = '1.19.0-mobile-9'
 let updateNeeded=false
 let invitation,
   claim,

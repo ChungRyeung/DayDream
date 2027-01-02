@@ -371,7 +371,7 @@ impl Record {
 }
 impl Run {
     pub(crate) fn team_busy(&self) -> bool {
-        self.dialogue.is_some()
+        self.dialogue.is_some() || self.advisor.busy()
     }
     pub(crate) fn team_paused(&self) -> bool {
         self.record.team.paused
@@ -440,15 +440,21 @@ impl Run {
             ["distribute", id, attempt, packet] => {
                 self.distribute(rec.member(id, attempt)?, packet)?;
             }
-            ["place", id, text, attempt] if !self.team_paused() => {
+            ["place", id, text, attempt, lease @ ..] if !self.team_paused() && lease.len() <= 1 => {
                 let i = rec.member(id, attempt)?;
                 let message = pending_input(text)?;
+                self.guard_role_input(i, text)?;
+                let exact = self.task(i).is_ok_and(|body| body == *text);
                 let live = self.console(i)?;
+                if lease.first().copied().unwrap_or_default() != live.lease {
+                    return Err("STALE_ATTACHMENT".into());
+                }
                 if live.placed {
                     return Err("TTY_ALREADY_STAGED".into());
                 }
                 live.console.input(&message)?;
                 live.placed = true;
+                live.task_placed = exact;
                 self.record.team.log(
                     "placed",
                     "PC",
@@ -467,12 +473,31 @@ impl Run {
                 text,
                 a,
                 b,
-            ] => {
+                lease @ ..,
+            ] if lease.is_empty() || (*kind == "relay" && lease.len() == 1) => {
                 let (i, j) = (rec.member(src, a)?, rec.member(dest, b)?);
                 if i == j || rec.isolated(i, j) {
                     return Err("TEAM_TARGET".into());
                 }
+                if *kind != "clear" {
+                    self.guard_role_input(j, text)?;
+                }
                 if *kind == "relay" {
+                    // Relay submits immediately. A role that consumed local
+                    // material (including upstream results) must instead use
+                    // a reviewed PC handoff, with a separate submit action.
+                    if !rec.flow.nodes[j].local_agent() && rec.flow.has_resources() {
+                        for (k, source) in rec.flow.nodes.iter().enumerate() {
+                            if source.local_agent()
+                                && (k == i || rec.flow.reachable(k, i))
+                                && crate::flow::has_refs(&crate::expand::effective_settings(
+                                    &rec.flow, k,
+                                )?)
+                            {
+                                return Err("LOCAL_RELAY_REVIEW_REQUIRED".into());
+                            }
+                        }
+                    }
                     if self.team_paused()
                         || rec.flow.scope == "read_only"
                         || !matches!(
@@ -488,10 +513,14 @@ impl Run {
                         return Err("PLAIN_MESSAGE_ONLY".into());
                     }
                     let live = self.console(j)?;
+                    if lease.first().copied().unwrap_or_default() != live.lease {
+                        return Err("STALE_ATTACHMENT".into());
+                    }
                     if live.placed {
                         return Err("TTY_ALREADY_STAGED".into());
                     }
                     live.console.input(&format!("{text}\r"))?;
+                    self.record.local_event(j, "relay", false);
                 } else {
                     if !matches!(
                         rec.steps[j].state.as_str(),

@@ -20,6 +20,8 @@ pub(in crate::standalone) fn phase(s: &str) -> &str {
         "cancelled" => "취소",
         "skipped" => "건너뜀",
         "review" => "변경 검토",
+        "reject_pending" => "반려 철회 가능",
+        "rejected" => "반려 확정",
         "applied" => "적용됨",
         "completed" => "완료",
         "selection" | "waiting_selection" => "후보 선택",
@@ -30,6 +32,9 @@ pub(in crate::standalone) fn phase(s: &str) -> &str {
 }
 impl State {
     pub(in crate::standalone) fn prepare_run(&self) -> Page {
+        if let Some(q) = self.route_review() {
+            return q;
+        }
         let draft = &self.draft;
         let stages = draft.order();
         let roster = draft.roster().join("\n");
@@ -82,14 +87,43 @@ impl State {
         if self.project.dir.is_empty() {
             q.btn("폴더 열기", "project");
         } else if stages.is_ok() {
+            q.btn(
+                if en {
+                    "Run through node"
+                } else {
+                    "여기까지 실행"
+                },
+                "rt.output",
+            );
             q.entry("봇 이름", 'e', "");
+            q.btn(
+                if en {
+                    "Role participation"
+                } else {
+                    "역할별 실행 방식"
+                },
+                "rt.routes",
+            );
+            q.btn("프로젝트 권한", "au.policy.open");
             q.confirm(
                 "실행 시작",
                 "rt.start",
                 "이 폴더에 지정한 파일로 새 워크플로우를 시작할까요?",
             );
         }
-        if !self.project.dir.is_empty() && stages.is_ok() && !draft.has_paid() {
+        if let Some(id) = &draft.stop_at {
+            q.body
+                .insert_str(0, &format!("선택 출력 · {id} · 승인 및 적용 없음\n"));
+        }
+        if !self.project.dir.is_empty()
+            && stages.is_ok()
+            && !draft.has_paid()
+            && draft.stop_at.is_none()
+            && !draft
+                .nodes
+                .iter()
+                .any(|n| n.detail.get("localSteps").is_some())
+        {
             q.confirm(
                 "봇으로 저장",
                 "rt.bot_create",
@@ -99,6 +133,8 @@ impl State {
         if draft.local_only {
             q.body.insert_str(0, "로컬 전용 · 원격 공유 차단\n");
         }
+        q.body.insert_str(0, &self.role_summary());
+        q.body.insert_str(0, &draft.material_disclosure());
         q.btn("실행 계획 확인", "au.inspect");
         q.btn("자료 · 로컬", "res.list");
         q.btn("파일 선택", "files");
@@ -127,6 +163,8 @@ impl Runner {
                 }
                 q.btn("새로고침", "rt.list");
                 q.btn("중단 지점 복구", "rt.interruptions");
+                q.btn("요청 기록 · 응답 복구", "rt.outbox");
+                q.btn("독립 CLI", "rt.studio");
                 q.btn("사용량", "rt.usage");
                 q.btn("현황 · 기록", "rt.reports");
                 q.btn("캔버스", "home");
@@ -172,10 +210,13 @@ impl Runner {
             }
             Tab::Mobile | Tab::Pair | Tab::Share => self.mobile_page(),
             Tab::Bots => self.bot_page(),
+            Tab::Outbox => self.outbox_page(),
             Tab::Desk => self.desk_page(),
             Tab::Projects => self.projects_page(),
             Tab::Review => self.review_page(),
             Tab::Team => self.team_page(),
+            Tab::Output => self.output_page(),
+            Tab::Replay => self.replay_page(),
             _ => {
                 let Ok(step) = self.step() else {
                     let mut q = Page::new("실행 연결", "목록에서 작업을 다시 열어 주세요.");
@@ -249,6 +290,11 @@ impl Runner {
     }
     fn bound_page(&self, s: &Step) -> Page {
         let mut q = match self.tab {
+            Tab::Studio => return self.studio_page(s),
+            Tab::Handoff => return self.handoff_page(s),
+            Tab::LocalTools => return self.local_tool_page(s),
+            Tab::Turn => return self.turn_page(),
+            Tab::Focus => return self.focus_page(s),
             Tab::Cost => {
                 let mut q = Page::new("실행 비용 내역", &self.data);
                 if !self.choices.is_empty() {
@@ -273,6 +319,33 @@ impl Runner {
                         }
                     ),
                 );
+                if s.advisory
+                    && s.kind == "review"
+                    && matches!(s.state.as_str(), "ready" | "waiting" | "failed")
+                    && !s.cli()
+                {
+                    q.confirm("참고 리뷰 생략","rt.skip_review","이 참고 리뷰만 생략할까요? 필수 리뷰와 검사, 적용 승인은 그대로 유지됩니다.");
+                }
+                if !s.route.is_empty() {
+                    q.body.insert_str(
+                        0,
+                        &format!("{} · {}\n\n", s.provider, super::routes::label(&s.route)),
+                    );
+                }
+                if s.held > 0 {
+                    q.body.insert_str(
+                        0,
+                        &format!(
+                            "참여 CLI 보관 중 · {:02}:{:02} 남음\n\n",
+                            s.held / 60,
+                            s.held % 60
+                        ),
+                    );
+                    q.btn("다시 연결", "rt.reattach");
+                    q.confirm("작업 중지", "rt.stop", "보관한 CLI를 종료할까요?");
+                    q.btn("실행 목록", "rt.list");
+                    return q;
+                }
                 if s.available() && !s.provider.is_empty() {
                     if s.cli() {
                         q.btn("직접 입력", "rt.input");
@@ -280,7 +353,7 @@ impl Runner {
                         && s.native_provider()
                         && self.snap.cost_summary.is_empty()
                     {
-                        launch(&mut q);
+                        launch(&mut q, &s.provider);
                     }
                     if s.state == "question" {
                         q.btn("질문 응답", "rt.prompt");
@@ -309,10 +382,48 @@ impl Runner {
                 if s.can_finish() {
                     q.btn("결과 전달", "rt.finish");
                 }
+                if s.cli() || s.state == "waiting" && !s.provider.is_empty() {
+                    q.btn(
+                        if crate::prefs::english() {
+                            "Adopt output"
+                        } else {
+                            "출력 채택"
+                        },
+                        "rt.handoff_capture",
+                    );
+                }
+                if s.local_steps > 0 && s.generates() && s.available() {
+                    q.btn(
+                        if crate::prefs::english() {
+                            "Local tools"
+                        } else {
+                            "로컬 도구"
+                        },
+                        "rt.local_tools",
+                    );
+                }
+                q.btn(
+                    if crate::prefs::english() {
+                        "Transfers"
+                    } else {
+                        "전달 기록"
+                    },
+                    "rt.handoff_log",
+                );
                 if matches!(s.kind.as_str(), "code" | "test") && s.can_finish() {
                     q.btn("사본 편집", "rt.files");
                 }
                 q.btn("다음 노드", "rt.next");
+                if self.can_replay() {
+                    q.btn(
+                        if crate::prefs::english() {
+                            "Partial replay"
+                        } else {
+                            "부분 재실행"
+                        },
+                        "rt.replay",
+                    );
+                }
                 q.btn("팀 협업", "rt.team");
                 q.btn("변경 검토", "rt.diff");
                 q.btn("개입 · 관리", "rt.tools");
@@ -328,6 +439,32 @@ impl Runner {
                     ),
                 );
                 q.entry("직접 입력", 't', "");
+                q.confirm("CLI 유지 · 5분","rt.park","현재 프로세스와 입력을 최대 5분간 보관할까요? 실행 제한 시간이 더 짧으면 먼저 종료됩니다.");
+                q.btn("독립 CLI", "rt.studio");
+                q.btn(
+                    if crate::prefs::english() {
+                        "Adopt output"
+                    } else {
+                        "출력 채택"
+                    },
+                    "rt.handoff_capture",
+                );
+                q.btn(
+                    if crate::prefs::english() {
+                        "Intervene"
+                    } else {
+                        "추가 지시"
+                    },
+                    "rt.handoff_input",
+                );
+                q.btn(
+                    if crate::prefs::english() {
+                        "Transfers"
+                    } else {
+                        "전달 기록"
+                    },
+                    "rt.handoff_log",
+                );
                 q.btn("작업 내용", "rt.task");
                 q.btn("팀 협업", "rt.team");
                 if s.can_finish() {
@@ -369,7 +506,16 @@ impl Runner {
                     q.confirm("CLI에 보내기","rt.send","편집한 내용을 이 CLI에 입력하고 Enter를 보낼까요? 제공사로 전송될 수 있습니다.");
                     q.btn("직접 입력", "rt.input");
                 } else if s.launchable() {
-                    if s.local() {
+                    if s.generates() && s.local_steps > 0 && s.state == "waiting" {
+                        q.btn(
+                            if crate::prefs::english() {
+                                "Review local tool"
+                            } else {
+                                "로컬 요청 검토"
+                            },
+                            "rt.local_tools",
+                        );
+                    } else if s.generates() && s.route != "auto" {
                         q.confirm(
                             "로컬 모델 실행",
                             "rt.generate",
@@ -378,14 +524,14 @@ impl Runner {
                     }
                     if s.native_provider() {
                         if self.snap.cost_summary.is_empty() {
-                            launch(&mut q);
+                            launch(&mut q, &s.provider);
                         } else {
                             q.body.insert_str(0,"비용 계획이 있어 사용량을 정산할 수 없는 대화형 CLI를 열지 않습니다.\n\n");
                         }
                     } else if s.paid() {
                         q.btn("유료 호출 검토", "rt.quote");
                         q.btn("프로젝트 예산", "rt.budget");
-                    } else if !s.local() {
+                    } else if !s.local() || s.route == "manual" {
                         q.body.insert_str(
                             0,
                             "이 제공사는 공식 앱에서 직접 처리한 뒤 결과를 전달하세요.\n\n",
@@ -403,6 +549,24 @@ impl Runner {
                     format!("{}   {}\n\n{}", s.label, s.attempt, self.data),
                 );
                 q.btn("다시 읽기", "rt.result");
+                if s.can_finish() && !s.provider.is_empty() {
+                    q.btn(
+                        if crate::prefs::english() {
+                            "Adopt output"
+                        } else {
+                            "출력 채택"
+                        },
+                        "rt.handoff_capture",
+                    );
+                }
+                q.btn(
+                    if crate::prefs::english() {
+                        "Transfers"
+                    } else {
+                        "전달 기록"
+                    },
+                    "rt.handoff_log",
+                );
                 if s.can_finish() {
                     q.btn("결과 전달", "rt.finish");
                 }
@@ -428,7 +592,10 @@ impl Runner {
                 q.confirm(
                     "확정 · 전달",
                     "rt.accept",
-                    "이 노드의 작업을 마치고 입력한 결과를 다음 단계로 전달할까요?",
+                    if s.local() && !self.snap.local_only {
+                        if crate::prefs::english() {"External roles can read the result and working files. Have you removed private excerpts and summaries and approved this handoff?"}
+                        else {"후속 외부 역할은 전달 결과와 작업 파일을 읽을 수 있습니다. 비공개 자료의 발췌·요약을 제거하고 전달할까요?"}
+                    } else { "이 노드의 작업을 마치고 입력한 결과를 다음 단계로 전달할까요?" },
                 );
                 q.btn("사본 확인", "rt.files");
                 q.btn("변경 검토", "rt.diff");
@@ -445,7 +612,7 @@ impl Runner {
                     q.confirm(
                         "여기부터 다시",
                         "rt.rewind",
-                        "선택 단계와 하위 노드의 결과를 비우고 다시 진행할까요?",
+                        "기존 사본에서 다시 진행할 영향을 먼저 확인할까요?",
                     );
                 }
                 q.btn("변경 검토", "rt.diff");
@@ -455,6 +622,7 @@ impl Runner {
                 let mut q = Page::new("개입 · 실행 관리", self.summary(s));
                 if s.cli() {
                     q.entry("가로 칸", 'e', &s.cols.to_string());
+                    q.confirm("CLI 유지 · 5분","rt.park","현재 프로세스를 최대 5분간 보관할까요? 실행 제한 시간이 더 짧으면 먼저 종료됩니다.");
                     q.entry("세로 줄", 'e', &s.rows.to_string());
                     q.btn("크기 변경", "rt.resize");
                 }
@@ -487,6 +655,7 @@ impl Runner {
                 }
                 q
             }
+            Tab::Advice => self.advice_page(),
             Tab::Prompt => {
                 let mut q = Page::new(
                     "질문 · 응답",
@@ -504,6 +673,10 @@ impl Runner {
                         "rt.answer",
                         "열려 있는 질문에 답변을 등록할까요?",
                     );
+                    if s.kind == "human" && !self.snap.local_only && !s.advisor.is_empty() {
+                        q.btn("외부 자문 · PC", "rt.advice");
+                        q.btn("자문 결과", "rt.advice_result");
+                    }
                 }
                 q
             }
@@ -511,8 +684,9 @@ impl Runner {
                 let mut q = Page::new(
                     "작업 사본 검사",
                     format!(
-                        "{}\n\n테스트와 빌드 스크립트가 내 PC 권한으로 실행됩니다. 적용 후 검사가 설정된 경우 같은 검사기를 적용 사본에서 한 번 더 실행합니다. 신뢰하는 코드만 실행하세요.",
-                        self.summary(s)
+                        "{}\n\n기본 검사는 PC 권한으로 실행됩니다. 이미지가 지정된 검사기는 오프라인 컨테이너에서만 실행합니다. Docker를 선택하면 설치·이미지 다운로드·PC 대체 실행이 없습니다. 적용 후 검사도 같은 방식을 사용합니다.\n{}",
+                        self.summary(s),
+                        self.data
                     ),
                 );
                 q.choice(
@@ -523,6 +697,9 @@ impl Runner {
                         ("python -m unittest".into(), "python".into()),
                         ("python -m pytest".into(), "pytest".into()),
                         ("Vitest · DAYDREAM_VITEST 경로".into(), "vitest".into()),
+                        ("Docker · Node.js".into(), "docker-node".into()),
+                        ("Docker · pytest".into(), "docker-pytest".into()),
+                        ("Docker · Vitest".into(), "docker-vitest".into()),
                         (
                             "node --test · 프로젝트에 Node.js 필요".into(),
                             "node".into(),
@@ -549,6 +726,8 @@ impl Runner {
                         self.data
                     ),
                 );
+                self.decision
+                    .controls(&mut q, &self.snap.state, self.digest == self.snap.digest);
                 if self.can_apply() {
                     q.confirm(
                         "승인 · 적용",
@@ -643,6 +822,9 @@ impl Runner {
                 q
             }
             Tab::Team
+            | Tab::Outbox
+            | Tab::Output
+            | Tab::Replay
             | Tab::Review
             | Tab::Projects
             | Tab::Desk
@@ -660,6 +842,10 @@ impl Runner {
         q
     }
 }
-fn launch(q: &mut Page) {
+fn launch(q: &mut Page, provider: &str) {
+    if provider == "claude" {
+        q.confirm("CLI 열기", "rt.launch", super::CLAUDE_PERMISSION);
+        return;
+    }
     q.confirm("CLI 열기","rt.launch","이 실행만 사용하는 별도 폴더에서 제공사의 CLI를 시작할까요? 직접 입력한 자료가 제공사로 전송될 수 있습니다.");
 }

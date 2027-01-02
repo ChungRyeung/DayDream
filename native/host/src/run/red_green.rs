@@ -10,6 +10,48 @@ mod tests;
 const INVALID: &str = "INVALID_RED_GREEN";
 const UNSUPPORTED: &str = "UNSUPPORTED_RED_GREEN";
 
+pub(super) fn passed(runner: &str, tests: &[String], log: &str) -> Result<BTreeSet<String>> {
+    if runner == "cargo" {
+        return super::targets::cargo(log);
+    }
+    if !matches!(runner, "node" | "pytest" | "python" | "vitest") || tests.is_empty() {
+        return Err("CHECK_EVIDENCE".into());
+    }
+    let plan = Plan {
+        runner: runner.to_owned(),
+        tests: tests.to_vec(),
+        rows: Vec::new(),
+    };
+    let names = plan.evidence(log, false)?;
+    let valid = match runner {
+        "node" => !names.iter().any(|n| {
+            tests.iter().any(|p| {
+                n == p
+                    || n.ends_with(&format!("/{p}"))
+                    || n.replace('\\', "/").ends_with(&format!("/{p}"))
+            })
+        }),
+        "pytest" | "vitest" => {
+            tests
+                .iter()
+                .all(|p| names.iter().any(|n| n.starts_with(&format!("{p}::"))))
+                && names
+                    .iter()
+                    .all(|n| tests.iter().any(|p| n.starts_with(&format!("{p}::"))))
+        }
+        "python" => tests.iter().all(|p| {
+            names.iter().any(|n| {
+                n.starts_with(&format!("{}.", p.trim_end_matches(".py").replace('/', ".")))
+            })
+        }),
+        _ => false,
+    };
+    if !valid {
+        return Err("CHECK_EVIDENCE".into());
+    }
+    Ok(names)
+}
+
 fn scoped(node: &crate::flow::Node, key: &str, path: &str) -> bool {
     node.config[key].as_array().is_none_or(|v| {
         v.is_empty()
@@ -24,6 +66,7 @@ fn owns(node: &crate::flow::Node, p: &Proof) -> bool {
         })
 }
 pub(crate) fn validate(flow: &Flow) -> Result<()> {
+    super::targets::validate(flow)?;
     let Some(plan) = proof(flow)? else {
         return Ok(());
     };
@@ -214,12 +257,14 @@ impl Run {
                 _ => ws.test_copy(&dir, false)?,
             };
             cleanup.0.push(dir.clone());
+            let suite = self.policy_check(&p.runner, &dir)?;
             if step >= 2 && copy.hash != hash {
                 return Err("CHECK_INPUT_CHANGED".into());
             }
-            copies.push((dir, copy));
+            copies.push((dir, copy, suite));
         }
         let helper = root.join(crate::JOB_BIN);
+        let reporter = self.reporter(&p.runner, &hash)?;
         let limit = self.record.flow.timeout_sec;
         self.checking = Some(hash);
         self.group_check = idx;
@@ -228,6 +273,8 @@ impl Run {
             let started = Instant::now();
             let mut report = String::new();
             let mut baseline = BTreeSet::new();
+            let mut original = BTreeSet::new();
+            let mut base_hash = String::new();
             let claims: BTreeSet<String> = p.rows.iter().map(|row| p.key(row)).collect();
             let labels = p
                 .rows
@@ -235,7 +282,7 @@ impl Run {
                 .map(|row| row.id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            for (i, (dir, copy)) in copies.into_iter().enumerate() {
+            for (i, (dir, copy, mut suite)) in copies.into_iter().enumerate() {
                 copy.verify_inputs()?;
                 let left = limit.saturating_sub(started.elapsed().as_secs());
                 if left == 0 || stop.load(std::sync::atomic::Ordering::Acquire) {
@@ -248,7 +295,8 @@ impl Run {
                     2 => &targets,
                     _ => &p.tests,
                 };
-                let out = jobs::proof(&helper, &dir, &p.runner, files, left, stop);
+                suite.tests = files.to_vec();
+                let out = jobs::policy_check(&helper, &dir, &p.runner, &suite, left, stop);
                 copy.verify_inputs()?;
                 let phase = [
                     "BASE_UNVERIFIED",
@@ -271,6 +319,8 @@ impl Run {
                         return Err("TEST_ID_EXISTS".into());
                     }
                     baseline = names.union(&claims).cloned().collect();
+                    original = names.clone();
+                    base_hash = copy.hash.clone();
                 } else if !claims.is_subset(&names)
                     || !names.is_subset(&baseline)
                     || (i != 2 && names != baseline)
@@ -285,6 +335,11 @@ impl Run {
                     names.len(),
                     copy.hash
                 ));
+            }
+            if let Some(reporter) = reporter {
+                // The regression phase must have exactly the baseline plus
+                // each approved red-green test, all individually passing.
+                report.push_str(&reporter.submit(&base_hash, original, baseline)?);
             }
             Ok((report, 0, 0))
         })))

@@ -18,6 +18,9 @@ pub struct Flow {
     pub local_only: bool,
     #[serde(default)]
     pub scope: String,
+    /// Terminal only for a PC output preview. Can never grant Apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_at: Option<String>,
     #[serde(default = "default_parallel")]
     pub max_parallel: usize,
     #[serde(default = "default_calls")]
@@ -67,6 +70,9 @@ pub struct Node {
     pub config: Value,
 }
 impl Node {
+    pub(crate) fn local_agent(&self) -> bool {
+        self.kind == "Agent" && matches!(self.field("provider"), "ollama" | "lmstudio")
+    }
     pub fn field(&self, name: &str) -> &str {
         self.config[name].as_str().unwrap_or("")
     }
@@ -174,7 +180,54 @@ pub const RESOURCE_FIELDS: [(&str, &str); 3] = [
     ("contexts", "context"),
     ("hooks", "hook"),
 ];
+pub(crate) fn has_refs(c: &Value) -> bool {
+    RESOURCE_FIELDS
+        .iter()
+        .map(|(k, _)| *k)
+        .chain(["memoryIds"])
+        .any(|k| {
+            c.get(k)
+                .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+        })
+}
 impl Flow {
+    pub(crate) fn has_resources(&self) -> bool {
+        self.nodes.iter().any(|n| has_refs(&n.config))
+    }
+    /// Validate effective recipients, after resolving settings overrides and
+    /// expanding subflows. An imported graph cannot opt a hosted model into
+    /// reading a file or a remembered project decision.
+    fn resource_scope(&self) -> Result<()> {
+        if !self.has_resources() {
+            return Ok(());
+        }
+        let mut mixed = false;
+        for (i, n) in self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == "Agent")
+        {
+            let effective = crate::expand::effective_settings(self, i)?;
+            if !n.local_agent() {
+                mixed = true;
+                if has_refs(&effective) || has_refs(&n.config) {
+                    return Err(format!("LOCAL_RESOURCE_ONLY {}", n.id));
+                }
+            }
+            for key in RESOURCE_FIELDS.iter().map(|(k, _)| *k).chain(["memoryIds"]) {
+                if effective[key].as_array().is_some_and(|a| a.len() > 16) {
+                    return Err(format!("RESOURCE_LIMIT {} {key}", n.id));
+                }
+            }
+        }
+        // All-local graphs retain the existing local-only promise (including
+        // remote and automation restrictions). A mixed graph never acquires it.
+        if !mixed && !self.local_only {
+            return Err("RESOURCE_REVIEW_REQUIRED".into());
+        }
+        Ok(())
+    }
     pub fn paid(&self) -> bool {
         self.nodes
             .iter()
@@ -182,7 +235,22 @@ impl Flow {
     }
     pub fn bind(&mut self, base: &std::path::Path) -> Result<()> {
         self.validate()?;
+        let root = self.files()?.0;
         for node in &mut self.nodes {
+            if let Some(ids) = node
+                .config
+                .get_mut("memoryIds")
+                .and_then(Value::as_array_mut)
+            {
+                for id in ids {
+                    let p = crate::resources::memory::resolve(
+                        base,
+                        &root,
+                        id.as_str().ok_or("REVIEW_MEMORY")?,
+                    )?;
+                    *id = Value::String(p.id);
+                }
+            }
             for (field, kind) in RESOURCE_FIELDS {
                 if let Some(list) = node.config.get_mut(field).and_then(Value::as_array_mut) {
                     for key in list {
@@ -193,6 +261,24 @@ impl Flow {
                         )?;
                         *key = Value::String(binding);
                     }
+                }
+            }
+        }
+        if self.has_resources() {
+            for (index, node) in self
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.local_agent())
+            {
+                let settings = crate::expand::effective_settings(self, index)?;
+                for id in settings["memoryIds"].as_array().into_iter().flatten() {
+                    crate::resources::memory::resolve(
+                        base,
+                        &root,
+                        id.as_str().ok_or("REVIEW_MEMORY")?,
+                    )?
+                    .check_role(node.role())?;
                 }
             }
         }
@@ -326,12 +412,23 @@ impl Flow {
             if !valid_id(&n.id) || !ids.insert(&n.id) || !n.config.is_object() {
                 return Err("INVALID_NODE".into());
             }
-            if !matches!(n.kind.as_str(), "Agent" | "Settings")
-                && RESOURCE_FIELDS
-                    .iter()
-                    .any(|(k, _)| n.config.get(k).is_some())
-            {
-                return Err("RESOURCE_NODE".into());
+            n.validate_mode(self)?;
+            for key in RESOURCE_FIELDS.iter().map(|(k, _)| *k).chain(["memoryIds"]) {
+                if let Some(value) = n.config.get(key) {
+                    if !matches!(n.kind.as_str(), "Agent" | "Settings") {
+                        return Err("RESOURCE_NODE".into());
+                    }
+                    let values = value.as_array().ok_or("RESOURCE_REVIEW_REQUIRED")?;
+                    if values.len() > 16
+                        || values.iter().enumerate().any(|(i, v)| {
+                            v.as_str().is_none_or(|s| {
+                                s.is_empty() || s.len() > 256 || s.chars().any(char::is_control)
+                            }) || values[..i].contains(v)
+                        })
+                    {
+                        return Err("RESOURCE_REVIEW_REQUIRED".into());
+                    }
+                }
             }
             if n.kind == "Agent" {
                 if !matches!(n.role(), "plan" | "code" | "test" | "review") {
@@ -351,16 +448,11 @@ impl Flow {
                 {
                     return Err("PROVIDER_UNAVAILABLE".into());
                 }
-                if self.local_only && !matches!(provider, "ollama" | "lmstudio") {
+                if self.local_only
+                    && !matches!(provider, "ollama" | "lmstudio")
+                    && !(provider == "manual" && n.field("executionMode") == "manual")
+                {
                     return Err("LOCAL_ONLY".into());
-                }
-                if RESOURCE_FIELDS.iter().any(|&(k, _)| {
-                    n.config.get(k).is_some_and(|v| {
-                        v.as_array()
-                            .is_none_or(|xs| xs.len() > 16 || (!xs.is_empty() && !self.local_only))
-                    })
-                }) {
-                    return Err("RESOURCE_REVIEW_REQUIRED".into());
                 }
             } else if n.role() == "unsupported" {
                 return Err(format!("UNSUPPORTED_NODE {}", one(&n.kind)));
@@ -390,7 +482,14 @@ impl Flow {
                 "applicable" | "proposal_only" | "read_only"
             )
             || count("Check") > 1
-            || count("Approval") != usize::from(self.scope == "applicable")
+            || count("Approval")
+                != usize::from(
+                    self.scope == "applicable"
+                        || self
+                            .nodes
+                            .iter()
+                            .any(|n| n.kind == "Approval" && self.stop_at.as_ref() == Some(&n.id)),
+                )
             || count("Apply") != usize::from(self.scope == "applicable")
             || (self.scope == "read_only"
                 && (count("Check") != 0
@@ -417,6 +516,8 @@ impl Flow {
             }
         }
         crate::expand::validate_runtime(self)?;
+        self.validate_output()?;
+        self.resource_scope()?;
         crate::run::red_green::validate(self)?;
         self.graph()?;
         if self.scope != "applicable" {

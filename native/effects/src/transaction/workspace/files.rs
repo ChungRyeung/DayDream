@@ -703,6 +703,41 @@ pub fn project_files(
             Ok(format!("{stamp}\n{}", p.summary))
         }
         ["apply", kind, from, to, ticket] => desk.apply(kind, from, to, ticket),
+        // Group recovery reuses the original operation identifier. A
+        // receipt written before a crash must never result in a new copy.
+        ["observe", kind, from, to, ticket] if *kind != MKDIR => {
+            let id = key(ticket.get(..32).ok_or(BAD)?)?;
+            if !plain(&desk.log.join(format!("{id}.dd")))? {
+                let p = plan(root, kind, from, to, None, secret)?;
+                require(desk.ticket(&p, id)? == *ticket, CONFLICT)?;
+                return Ok("waiting".into());
+            }
+            let r = desk.receipt(id)?;
+            require(
+                r.scope == desk.binding
+                    && *kind == r.kind
+                    && relative(from)? == r.from
+                    && (if *kind == DELETE {
+                        to.is_empty()
+                    } else {
+                        relative(to)? == r.to
+                    }),
+                STALE,
+            )?;
+            if r.undone {
+                return Ok("undone".into());
+            }
+            if r.kind == MOVE {
+                let inverse = plan(root, MOVE, &r.to, &r.from, None, secret)?;
+                require(inverse.proof == r.post, CONFLICT)?;
+            } else {
+                let dst = root.join(&r.to);
+                let (parent, _pins) = ntfs::pin_parent(name(&dst)?).map_err(commit::map)?;
+                let live = read_asset(&dst, &parent)?;
+                require(r.post == format!("{}\t{}", live.id, live.attrs), CONFLICT)?;
+            }
+            Ok(format!("done\t{}", r.seal))
+        }
         ["list"] => desk.list(),
         ["mapping", id] => {
             let receipt = desk.receipt(id)?;

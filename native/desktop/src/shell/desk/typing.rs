@@ -121,6 +121,7 @@ impl Window {
             && d.rows[0].input == h
             && d.dialog(self.view.width, self.view.height)
         {
+            d.card_page.set(0);
             d.filter_commands(self.view.width, self.view.height, self.scale(), self.font);
             return;
         }
@@ -151,6 +152,18 @@ impl Window {
             return true;
         }
         if d.form.title == "명령 팔레트" && !crate::ime::composing(msg.hwnd) {
+            if matches!(key, VK_NEXT | VK_PRIOR) && d.card_size.get() > 1 {
+                // SAFETY: these are the current sheet's own page buttons.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(d.paging[usize::from(key == VK_NEXT)]),
+                        BM_CLICK,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+                return true;
+            }
             if key == VK_ESCAPE {
                 if !d.nav(24) {
                     self.end_stream(hwnd, true);
@@ -176,7 +189,8 @@ impl Window {
         // SAFETY: read modifier state only. Do not capture a terminal shortcut
         // or interrupt composition of an IME conversion.
         if key == VK_K
-            && d.raw() != Some(msg.hwnd)
+            && !d.owns_input(msg.hwnd)
+            && !self.view.live.as_ref().is_some_and(|s| s.typing)
             && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 }
             && !crate::ime::composing(msg.hwnd)
         {
@@ -202,7 +216,10 @@ impl Window {
             }
             return true;
         }
-        if key == VK_F10 {
+        // SAFETY: only read the calling UI thread's modifier state.
+        if key == VK_F10
+            && !(self.overlay.active() && unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 })
+        {
             self.expand(hwnd);
             return true;
         }

@@ -98,6 +98,46 @@ fn row_limit(w: f32, h: f32) -> usize {
     ((h - table_top(w, h) - 135.) / 34.).max(1.) as usize
 }
 
+pub(super) fn cell_at(d: &Value, w: f32, h: f32, p: Point, offset: usize) -> Option<String> {
+    if !matches!(d["tab"].as_str(), Some("heat" | "matrix")) {
+        return None;
+    }
+    let heat = d["tab"] == "heat";
+    let extra = if heat && h > 790. && !list(&d["table"]).is_empty() {
+        (h * 0.17).clamp(110., 164.)
+    } else {
+        0.
+    };
+    let y = table_top(w, h) + 72.;
+    let bottom = h - 52. - extra;
+    let rh = if heat {
+        ((bottom - y - if bottom - y > 165. { 59. } else { 10. }) / 24.).max(2.)
+    } else {
+        34.
+    };
+    let start = 32.
+        + if heat {
+            48.
+        } else if w < 765. {
+            135.
+        } else {
+            232.
+        };
+    let step = (w - start - 31.).max(10.) / list(&d["cols"]).len().max(1) as f32;
+    if p.0 < start || p.1 < y {
+        return None;
+    }
+    let row = ((p.1 - y) / rh) as usize;
+    if row >= if heat { 24 } else { row_limit(w, h) } {
+        return None;
+    }
+    let i = row + offset.min(max_offset(d, w, h));
+    let j = ((p.0 - start) / step) as usize;
+    d["series"][i][2][j]
+        .as_f64()
+        .map(|_| format!("cell:{i}:{j}"))
+}
+
 pub(super) fn interval_at(d: &Value, w: f32, h: f32, p: Point, offset: usize) -> Option<usize> {
     if tab(d) != 1 || p.0 < 25. || p.0 >= w - 25. || p.1 > h - 50. {
         return None;

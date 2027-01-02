@@ -29,6 +29,7 @@ impl Run {
             || r.flow.policy_helper(i)
             || n.kind != "Agent"
             || n.field("provider") != "claude"
+            || !n.allows_mode("interactive")
             || !matches!(n.role(), "plan" | "code" | "test")
             || !r.steps[i].ready()
             || self.active.contains_key(&i)
@@ -86,6 +87,13 @@ impl Run {
     ) -> Result<Activity> {
         let helper = root.join(crate::PTY_BIN);
         let node = &self.record.flow.nodes[i];
+        if node.config.get("outputTokens").is_some()
+            || node.config.get("localSteps").is_some()
+            || node.config["research"] == true
+        {
+            return Err("LOCAL_MODEL_CONTROLS_REQUIRE_INFERENCE".into());
+        }
+        let effort = node.field("effort").to_owned();
         let (provider, model) = (
             node.field("provider").to_owned(),
             node.field("model").to_owned(),
@@ -105,10 +113,11 @@ impl Run {
             let opened = match next {
                 ConsolePlan::Linked(mut saved) => saved
                     .session
-                    .open(&helper, &model)
+                    .open_with_effort(&helper, &model, &effort)
                     .map(|console| (console, Some(saved))),
                 ConsolePlan::Fresh(dir) => {
-                    dd_pty::launch(&helper, &provider, &model, &dir).map(|console| (console, None))
+                    dd_pty::launch_with_effort(&helper, &provider, &model, &effort, &dir)
+                        .map(|console| (console, None))
                 }
             };
             let result = opened.and_then(|(mut console, bookmark)| {

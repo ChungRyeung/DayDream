@@ -1,10 +1,71 @@
 use super::*;
+#[test]
+fn native_canvas_and_navigation_fit_the_shared_form() {
+    if !native_core() {
+        // Isolate the native mode flag from tests for the older viewer.
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "standalone::tests::native_canvas_and_navigation_fit_the_shared_form",
+            ])
+            .env("DD_NATIVE_CORE", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let mut s = State::default();
+    for page in [
+        Screen::Home,
+        Screen::Compose,
+        Screen::Commands,
+        Screen::Arrangement,
+        Screen::New,
+        Screen::Help,
+    ] {
+        s.screen = page;
+        let p = s.page();
+        let frame = p.frame(1);
+        let form = work::Form::parse(frame.strip_prefix("FORM\t").unwrap()).expect(p.title);
+        assert_eq!(form.actions.len(), p.actions.len());
+        if matches!(page, Screen::Home) {
+            assert!(p.actions.iter().any(|(_, key, _)| *key == "n36"));
+        }
+    }
+}
 
 fn composer_form(s: &State) -> work::Form {
     let frame = s.compose_page().frame(8);
     work::Form::parse(frame.strip_prefix("FORM\t").unwrap()).unwrap()
 }
 
+#[test]
+fn palette_drop_and_context_actions_preserve_selection_for_comparison() {
+    let mut state = State::default();
+    let first = state.draft.nodes.len();
+    state.gesture(&["drop", "0", "123", "-45", "3"]).unwrap();
+    assert_eq!(
+        (state.draft.nodes[first].x, state.draft.nodes[first].y),
+        (123, -45)
+    );
+    state.gesture(&["drop", "0", "430", "99", "11"]).unwrap();
+    let ids = format!("{first},{}", first + 1);
+    state.gesture(&["band", "0", "0", "0", &ids]).unwrap();
+    state
+        .gesture(&["context", &first.to_string(), "4", "8", "1"])
+        .unwrap();
+    assert_eq!(state.selection.len(), 2);
+    assert!(state.page().actions.iter().any(|a| a.1 == "n36"));
+    state.press("n36", &[]).unwrap();
+    assert!(matches!(state.screen, Screen::Compare));
+    assert!(state.page().body.contains("code") && state.page().body.contains("review"));
+    state.press("compare.edit", &[first.to_string()]).unwrap();
+    assert!(matches!(state.screen, Screen::Edit));
+    state.gesture(&["context", "0", "20", "50", "0"]).unwrap();
+    state.press("compare.add", &[]).unwrap();
+    assert!(matches!(state.screen, Screen::Add));
+    assert_eq!(state.pos, (20, 50));
+}
 #[test]
 fn composer_review_and_role_use_one_validated_graph() {
     let temp = Fixture::new();
@@ -364,6 +425,20 @@ fn only_local_roles_can_reopen_pinned_attachments() {
     assert!(draft.validate().is_err());
     draft.nodes[2].refs[0].clear();
     draft.local_only = false;
+    assert!(draft.validate().is_err());
+    let peer = draft
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(i, n)| *i != 2 && n.agent())
+        .unwrap()
+        .0;
+    draft.nodes[peer].provider = "claude".into();
+    draft.validate().unwrap();
+    assert!(draft.material_disclosure().contains("ollama"));
+    let mixed_id = catalog::save(&dir, &p, &draft).unwrap();
+    assert!(catalog::load(&dir, &mixed_id).unwrap().1 == draft);
+    draft.nodes[peer].refs[1] = draft.nodes[2].refs[1].clone();
     assert!(draft.validate().is_err());
 }
 impl Drop for Fixture {

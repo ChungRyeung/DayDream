@@ -3,10 +3,14 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+mod sources;
+pub(crate) use sources::delivery;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Context {
+    basket: Vec<sources::Item>,
+    delivered: Vec<sources::Item>,
     parent: String,
     root: String,
     lifecycle: String,
@@ -135,13 +139,37 @@ fn old_recipe(input: &Value) -> Result<Flow> {
             .or(input["model"].as_str())
             .unwrap_or("");
         let mut config = json!({"role":role,"provider":provider,"model":model,"instruction":""});
-        for k in ["skills", "hooks", "contexts", "tools"] {
+        for k in ["skills", "hooks", "contexts", "memoryIds", "tools"] {
             if [selected, input]
                 .iter()
                 .any(|s| s[k].as_array().is_some_and(|v| !v.is_empty()))
             {
                 return Err("LEGACY_RESOURCE_REVIEW".into());
             }
+        }
+        for field in [
+            "required",
+            "effort",
+            "outputTokens",
+            "localSteps",
+            "localCheck",
+            "localDetail",
+            "instruction",
+            "context",
+        ] {
+            if let Some(value) = selected
+                .get(field)
+                .or_else(|| input.get(field).filter(|_| recipe == "single"))
+            {
+                config[field] = value.clone();
+            }
+        }
+        if config.get("localSteps").is_some()
+            && (input["localInference"] == true
+                || input.get("session").is_some()
+                || input["nativeCodex"] == true)
+        {
+            return Err("LOCAL_TOOLS_PC_REQUIRED".into());
         }
         for (from, to) in [
             ("readPaths", "readPaths"),
@@ -404,13 +432,27 @@ fn context(r: &Run) -> Result<Context> {
 fn save_ctx(r: &Run, c: &Context) -> Result<()> {
     save(&r.folder().join("context.json"), c)
 }
+pub(crate) fn link_replay(source: &Run, id: &str, dest: &Run) -> Result<()> {
+    let c = context(source)?;
+    let child = Context {
+        parent: id.to_owned(),
+        root: if c.root.is_empty() {
+            id.to_owned()
+        } else {
+            c.root
+        },
+        exclude: c.exclude,
+        ..Context::default()
+    };
+    save_ctx(dest, &child)
+}
 /// PC monitor only. Exclude instructions, pin text, queue entries and paths.
 pub(super) fn watch_context(r: &Run) -> Result<Value> {
     let c = context(r)?;
     let now = epoch();
     Ok(json!({
         "lifecycle": if c.lifecycle.is_empty() { "open" } else { &c.lifecycle },
-        "revision":c.revision,"pinnedCount":c.pins.iter().filter(|p| p.expires > now).count(),
+        "revision":c.revision,"pinnedCount":c.pins.iter().filter(|p| p.expires == 0 || p.expires > now).count(),
         "excludedCount":c.exclude.len(),"queuedCount":c.queue.len(),
         "hasParent":!c.parent.is_empty(),"redacted":true
     }))
@@ -432,7 +474,10 @@ fn goal(flow: &Flow) -> &str {
 fn inherit(r: &Run, ctx: &Context, instruction: &str) -> Result<Flow> {
     let mut flow = r.flow().clone();
     let mut input = text(instruction, 8192)?;
-    if !ctx.exclude.iter().any(|x| x == "history") {
+    // Input is shared with EVERY recipient. Never re-broadcast a role's
+    // local memory or answers to the entire mixed team on a continuation.
+    let scoped = !flow.local_only || !ctx.basket.is_empty();
+    if !scoped && !ctx.exclude.iter().any(|x| x == "history") {
         let data: Value = read_json(&r.folder().join("run.json"))?;
         let mut prior = goal(&flow)
             .split("\n\n[DayDream context]")
@@ -467,11 +512,17 @@ fn inherit(r: &Run, ctx: &Context, instruction: &str) -> Result<Flow> {
         }
     }
     for pin in &ctx.pins {
-        if pin.expires > epoch() {
+        if !scoped && !ctx.exclude.contains(&pin.id) && (pin.expires == 0 || pin.expires > epoch())
+        {
             input.push_str(&format!("\n[Pin] {}", pin.text))
         }
     }
     for n in &mut flow.nodes {
+        if n.kind == "Agent"
+            && let Some(c) = n.config.as_object_mut()
+        {
+            c.remove("executionMode");
+        }
         if n.kind == "Input" {
             n.config["goal"] = input.clone().into()
         }
@@ -482,12 +533,18 @@ fn inherit(r: &Run, ctx: &Context, instruction: &str) -> Result<Flow> {
                 }
             }
         }
-        for (field, _) in flow::RESOURCE_FIELDS {
+        for field in flow::RESOURCE_FIELDS
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(["memoryIds"])
+        {
             if let Some(items) = n.config.get_mut(field).and_then(Value::as_array_mut) {
                 items.retain(|v| {
-                    !ctx.exclude
-                        .iter()
-                        .any(|x| v.as_str().is_some_and(|s| s.split('@').next() == Some(x)))
+                    !ctx.exclude.iter().any(|x| {
+                        v.as_str().is_some_and(|s| {
+                            s.split('@').next() == Some(x) || s.rsplit(':').next() == Some(x)
+                        })
+                    })
                 })
             }
         }
@@ -566,6 +623,9 @@ impl Core {
             return Err("SESSION_COMMAND".into());
         };
         let r = self.runs.get(*id).ok_or("RUN_NOT_FOUND")?;
+        if matches!(*op, "queue" | "preview" | "fork" | "next" | "restore") {
+            r.policy_guard()?;
+        }
         if r.pending_selection() && matches!(*op, "checkpoint" | "fork" | "restore") {
             return Err("SELECT_CANDIDATE_FIRST".into());
         }
@@ -573,7 +633,7 @@ impl Core {
             return Err("JOB_PENDING".into());
         }
         let mut c = context(r)?;
-        c.pins.retain(|p| p.expires > epoch());
+        c.pins.retain(|p| p.expires == 0 || p.expires > epoch());
         if c.lifecycle == "deleted" {
             return Err("SESSION_DELETED".into());
         }
@@ -599,12 +659,22 @@ impl Core {
                 };
             }
             _ if !open => return Err("SESSION_CLOSED".into()),
+            ("sources" | "source" | "attach" | "detach" | "clear-sources", _) => {
+                r.policy_guard()?;
+                return sources::command(r, id, &mut c, op, values);
+            }
+            ("compose", [msg]) => {
+                r.policy_guard()?;
+                return Ok(sources::plan(r, &c, msg)?.to_string());
+            }
             ("pin", [msg, hours]) if c.pins.len() < 16 => {
                 let n = hours
                     .parse::<u64>()
                     .ok()
                     .filter(|n| (1..=8760).contains(n))
                     .ok_or("INVALID_HOURS")?;
+                c.pins
+                    .retain(|p| p.text.split_whitespace().ne(msg.split_whitespace()));
                 c.pins.push(Pin {
                     id: nonce()?,
                     expires: epoch() + 3600 * n,
@@ -656,9 +726,16 @@ impl Core {
                 return serde_json::to_string_pretty(&inherit(r, &c, msg)?)
                     .map_err(|_| "SESSION_PLAN".into());
             }
-            ("next" | "fork", [msg]) | ("restore", [_, msg]) => {
+            ("next" | "fork", [msg] | [msg, _]) | ("restore", [_, msg]) => {
                 if r.count() > 0 || !r.bot().is_empty() {
                     return Err("SESSION_BUSY".into());
+                }
+                if matches!(*op, "next" | "fork") && values.len() == 2 {
+                    if sources::plan(r, &c, msg)?["stamp"] != values[1] {
+                        return Err("CONTEXT_REVIEW_CHANGED".into());
+                    }
+                } else if !c.basket.is_empty() {
+                    return Err("CONTEXT_REVIEW_REQUIRED".into());
                 }
                 let flow = inherit(r, &c, msg)?;
                 let files = flow.files()?.1;
@@ -673,13 +750,18 @@ impl Core {
                     _ => None,
                 };
                 let mut child = Context {
+                    delivered: c.basket.clone(),
                     parent: id.to_string(),
                     root: if c.root.is_empty() {
                         id.to_string()
                     } else {
                         c.root.clone()
                     },
-                    pins: c.pins.clone(),
+                    pins: if c.basket.is_empty() {
+                        c.pins.clone()
+                    } else {
+                        vec![]
+                    },
                     exclude: c.exclude.clone(),
                     ..Context::default()
                 };
@@ -717,6 +799,7 @@ impl Core {
                             dest.workspace().edit_selected(&edits)?
                         }
                     }
+                    dest.policy_guard()?;
                     save_ctx(dest, &child)?;
                     if *op == "next" {
                         c.queue.clear();
@@ -750,6 +833,24 @@ impl Core {
 #[cfg(test)]
 mod recipes {
     use super::*;
+    #[test]
+    fn web_legacy_roles_preserve_verified_options() {
+        let mut input = json!({"goal":"inspect","dir":"C:\\project","files":["value.py"],"tests":["value.py"],"recipe":"single","scope":"proposal_only","provider":"ollama","model":"local","localOnly":true,"localSteps":3,"localCheck":true,"localDetail":true,"outputTokens":768});
+        let f = old_recipe(&input).unwrap();
+        let c = &f.nodes[f.idx("code").unwrap()].config;
+        for field in ["localSteps", "localCheck", "localDetail", "outputTokens"] {
+            assert_eq!(c[field], input[field]);
+        }
+        input["localInference"] = true.into();
+        assert!(old_recipe(&input).is_err());
+        input = json!({"goal":"review","dir":"C:\\project","files":["value.py"],"tests":[],"recipe":"local-to-review","scope":"read_only","provider":"ollama","model":"local","localOnly":true,"team":{"roles":{"coverage":{"outputTokens":1024,"required":false}}}});
+        let f = old_recipe(&input).unwrap();
+        let c = &f.nodes[f.idx("coverage").unwrap()].config;
+        assert_eq!(c["required"], false);
+        assert_eq!(c["outputTokens"], 1024);
+        input["team"]["roles"]["review"] = json!({"outputTokens":5000});
+        assert!(old_recipe(&input).is_err());
+    }
     #[test]
     fn legacy_single_cost_plan_keeps_binding_and_local_guard() {
         let mut input = json!({"goal":"inspect","dir":"C:\\project","files":["value.py"],"tests":[],"recipe":"single","scope":"proposal_only","provider":"ollama","model":"local","localOnly":true,"team":{"maxCalls":4,"maxCostUsd":0},

@@ -11,7 +11,10 @@ use std::{
 };
 const LIMIT: usize = 65536;
 fn path(key: &str, create: bool) -> Option<PathBuf> {
-    if !matches!(key, "theme" | "language" | "terminals" | "panel") {
+    if !matches!(
+        key,
+        "theme" | "language" | "terminals" | "panel" | "layouts"
+    ) {
         return None;
     }
     // Do not put UI files into an uninitialized profile. Its cutover

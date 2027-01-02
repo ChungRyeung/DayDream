@@ -68,6 +68,9 @@ mod tests {
     fn failed_and_unknown_counts_are_not_free() {
         let mut a = Stats::default();
         let mut s = Sample {
+            purpose: "code".into(),
+            retried: false,
+            continuation: false,
             history: None,
             role: "code".into(),
             model: "".into(),

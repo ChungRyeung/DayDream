@@ -16,12 +16,19 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod terminal;
+mod tty;
 const BAD: &str = "INVALID_COMMAND";
 const HELP: &str = r#"DayDream.exe [--project <folder>]
 DayDream.exe workbench [folder] [--run ID]
 DayDream.exe --version | doctor | check <folder> | install <new absolute directory>
 DayDream.exe migrate status|inspect|prepare|verify|activate|rollback [generation]
 DayDream.exe serve | up | down | info | tui
+DayDream.exe ls [--all] [--watch] | watch RUN [--context] | request KEY | outbox list
+DayDream.exe flow run FILE [--preview|--watch] | live RUN | bot ls
+DayDream.exe context RUN [--pin TEXT [--hours N] | --forget KEY | --exclude KEY | --withdraw KEY]
+DayDream.exe send RUN TEXT [--next] | targets RUN | decision RUN
+TUI: arrows move, Tab switches panes, A answers, C checks, T targets, R refreshes, Q quits.
 DayDream.exe run|preview <graph.json|-> | list | status RUN | cancel RUN | auto RUN
 DayDream.exe rewind RUN NODE ATTEMPT | models PROVIDER
 DayDream.exe team RUN status|log|pause|resume | team RUN history NODE | team RUN stop ID
@@ -78,7 +85,7 @@ DayDream.exe bot schedule-review NAME | schedule-approve NAME DIGEST
 DayDream.exe bot webhook NAME EVENT OWNER/REPO REPO_ID ACTOR_ID | webhook NAME off
 DayDream.exe bot legacy list | legacy inspect KIND ID NAME TEMPLATE | legacy import KIND ID NAME TEMPLATE DIGEST
 DayDream.exe mobile enable https://HOST [OLD_DEVICE_ID] | legacy | pair | confirm CODE | status | revoke [DEVICE] | disable
-DayDream.exe mobile share RUN view|answer|review|approve|undo|control|full [DEVICE] | unshare [RUN DEVICE]
+DayDream.exe mobile share RUN view|answer|review|approve|undo|control|workflow|decide|full [DEVICE] | unshare [RUN DEVICE]
 DayDream.exe mobile manage NAME view|run|manage [DEVICE] | unmanage [NAME DEVICE]
 Use TEXT = - to read UTF-8 from stdin. Inputs are sent exactly once.
 DayDream.exe cli <operation> [arguments] also accepts native operations."#;
@@ -173,6 +180,77 @@ fn remote(op: &str, args: &[&str], interactive: bool) -> Result<i32> {
     let data;
     let mut params = args.to_vec();
     let name = match (op, args) {
+        ("status", []) => "info",
+        ("ls", [] | ["--all"]) => {
+            params.clear();
+            "list"
+        }
+        ("ls", ["--watch"] | ["--all", "--watch"] | ["--watch", "--all"]) if !interactive => {
+            return terminal::watch(None, false);
+        }
+        ("watch", [id] | [id, "--context"]) if !interactive => {
+            return terminal::watch(Some(id), args.len() == 2);
+        }
+        ("live", [_]) => "status",
+        ("bot", ["ls"]) => {
+            params.clear();
+            "bots"
+        }
+        ("context", [id]) => {
+            params = vec!["show", id];
+            "session"
+        }
+        ("context", [id, "--pin", body]) => {
+            params = vec!["pin", id, body, "24"];
+            "session"
+        }
+        ("context", [id, "--pin", body, "--hours", hours]) => {
+            params = vec!["pin", id, body, hours];
+            "session"
+        }
+        ("context", [id, action @ ("--forget" | "--withdraw" | "--exclude"), key]) => {
+            let cmd = match *action {
+                "--forget" => "unpin",
+                "--withdraw" => "dequeue",
+                _ => "exclude",
+            };
+            params = vec![cmd, id, key];
+            "session"
+        }
+        ("send", [id, body] | [id, body, "--next"]) => {
+            return remote(
+                "session",
+                &[if args.len() == 3 { "queue" } else { "next" }, id, body],
+                interactive,
+            );
+        }
+        ("flow", ["run", _source, flags @ ..])
+            if matches!(flags, [] | ["--watch"] | ["--preview"]) =>
+        {
+            return remote(
+                if flags == ["--preview"] {
+                    "preview"
+                } else {
+                    "run"
+                },
+                &args[1..],
+                interactive,
+            );
+        }
+        ("preview", [source, "--preview"]) => return remote("preview", &[source], interactive),
+        ("run", [source, "--watch"]) if !interactive => {
+            data = graph(source)?;
+            match dd_client::call("start", &[&data]) {
+                Ok(id) => {
+                    println!("{id}");
+                    return terminal::watch(Some(id.trim()), false);
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(1);
+                }
+            }
+        }
         ("run" | "preview", [source]) => {
             if interactive && *source == "-" {
                 return Err(BAD);
@@ -291,6 +369,9 @@ fn fields(line: &str) -> Result<Vec<String>> {
     Ok(fields)
 }
 fn tui() -> Result<i32> {
+    if let Some(_raw) = tty::Raw::enter() {
+        return terminal::run();
+    }
     println!("DayDream {VERSION} · help / list / status RUN / quit");
     loop {
         print!("DayDream > ");

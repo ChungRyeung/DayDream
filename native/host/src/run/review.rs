@@ -281,8 +281,15 @@ impl Run {
     }
     pub(crate) fn select_changes(&mut self, paths: &[String]) -> Result<()> {
         self.editable_review()?;
-        if !self.record.groups.is_empty() {
+        if !self.record.groups.is_empty() && self.record.selected().is_none() {
             return Err("RESELECT_CANDIDATE".into());
+        }
+        if self
+            .dependencies(None, paths)?
+            .keys()
+            .any(|p| !paths.contains(p))
+        {
+            return Err("DEPENDENCY_REQUIRED".into());
         }
         let (digest, changes) = self.workspace.review_images()?;
         self.require_moves(paths, &changes)?;
@@ -320,6 +327,7 @@ impl Run {
         self.advance()?;
         self.save()?;
         self.workspace.stage_images(&digest, &removed)?;
+        self.restage_selected()?;
         self.record
             .writes
             .retain(|w| !removed.iter().any(|(path, _)| path == &normalize(&w.path)));

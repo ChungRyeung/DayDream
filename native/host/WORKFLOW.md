@@ -1,4 +1,4 @@
-# DayDream 1.12 · Rust 워크플로우 / Native workflows
+# DayDream 1.19 · Rust 워크플로우 / Native workflows
 
 ## 화면에서 시작하기
 

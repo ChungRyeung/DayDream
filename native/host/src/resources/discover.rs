@@ -218,7 +218,11 @@ impl Inventory {
     }
 }
 
-pub(super) fn list(project: Option<&str>, bundles_only: bool) -> Result<String> {
+pub(super) fn with_roots(
+    project: Option<&str>,
+    bundles_only: bool,
+    roots: &[PathBuf],
+) -> Result<String> {
     let mut found = Inventory {
         bundles_only,
         ..Inventory::default()
@@ -227,6 +231,18 @@ pub(super) fn list(project: Option<&str>, bundles_only: bool) -> Result<String> 
         let path = Path::new(folder);
         let _pin = ntfs::pin_parent(path.join("list").to_str().ok_or(PATH)?).map_err(|_| PATH)?;
         found.scan(path, true);
+    }
+    for folder in roots {
+        if bundles_only {
+            found.bundle("사용자 등록", folder);
+        } else {
+            if let Some(label) = folder.file_name().and_then(|v| v.to_str()) {
+                found.candidate("skill", "사용자 등록", label, folder.join("SKILL.md"));
+            }
+            found.skills("사용자 등록", folder);
+            found.skills("사용자 등록", &folder.join("skills"));
+            found.hooks("사용자 등록", &folder.join("hooks"));
+        }
     }
     if let Some(home) =
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)

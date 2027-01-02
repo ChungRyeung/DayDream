@@ -97,6 +97,7 @@ impl Desk {
         }
         let row0 = &self.rows[0];
         pos(row0.label, 0., 147., width - 97., 22.);
+        cmd("선택 비교", width - 94., 144., 94., 25.);
 
         pos(row0.input, 0., 172., width - 78., 310.);
         pos(self.nav[8], width - 73., 172., 73., row - 1.);

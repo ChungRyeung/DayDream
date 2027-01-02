@@ -12,6 +12,7 @@ pub(crate) use controls::Tool;
 const NODE_WIDTH: f32 = 216.;
 #[derive(Default)]
 pub(crate) struct Wiring {
+    pub delivered: std::collections::HashSet<(usize, usize, usize, usize)>,
     pub rows: Vec<[Vec<String>; 2]>,
     pub links: Vec<(usize, usize, usize, usize)>,
     pub extents: (f32, f32, f32, f32),
@@ -21,6 +22,7 @@ impl Wiring {
     fn build(graph: &dd_observer::stream::Graph) -> Self {
         let mut rows = vec![[Vec::<String>::new(), Vec::<String>::new()]; graph.nodes.len()];
         let mut links = Vec::with_capacity(graph.edges.len());
+        let mut delivered = std::collections::HashSet::new();
         let mut index = std::collections::HashMap::new();
         let mut port = |node: usize, side: usize, label: &str| {
             let list = &mut rows[node][side];
@@ -33,16 +35,23 @@ impl Wiring {
         };
         for edge in &graph.edges {
             for label in edge.label.split(" · ").take(16) {
+                let hit = label.starts_with("✓ ");
+                let label = label.strip_prefix("✓ ").unwrap_or(label);
                 let (src, dst) = label.split_once(" → ").unwrap_or((label, label));
-                links.push((
+                let link = (
                     edge.from,
                     port(edge.from, 1, src),
                     edge.to,
                     port(edge.to, 0, dst),
-                ));
+                );
+                if hit {
+                    delivered.insert(link);
+                }
+                links.push(link);
             }
         }
         let mut result = Self {
+            delivered,
             rows,
             links,
             ..Self::default()
@@ -106,6 +115,10 @@ impl Live {
     #[cfg(windows)]
     pub(crate) fn set_tile_layout(&mut self, layout: u8) {
         self.tiles.layout = layout.min(2);
+    }
+    #[cfg(windows)]
+    pub(crate) fn tile_mode(&self) -> u8 {
+        self.tiles.layout
     }
     pub fn slot_for(&self, index: usize) -> Option<usize> {
         self.mirror
@@ -316,6 +329,12 @@ impl Preview {
             if let Some(split) = live.load_tiles() {
                 self.split = split;
             }
+            if live.control
+                && let Some(v) = crate::layouts::active()
+            {
+                self.split = v.split as f32 / 100.;
+                live.tiles.layout = v.mode;
+            }
             live.zoom = 1.;
             live.pan = (0., 0.);
             live.dragging = false;
@@ -360,7 +379,12 @@ impl Preview {
             Some((tree, ..)) if tree.swarm.iter().any(|&(_, _, row)| row != 0) => 199.,
             Some(_) => 151.,
         };
-        Area::new(0., top, self.boundary() - 5., self.height - top - 89.)
+        Area::new(
+            self.canvas_left(),
+            top,
+            self.width * self.split - 5.,
+            self.height - top - 89.,
+        )
     }
     /// A compact provider tree. The large graph retains every dependency,
     /// including many-to-one edges that would be ambiguous here.
@@ -376,7 +400,7 @@ impl Preview {
                 (
                     i,
                     Area::new(
-                        60. + (x - start) as f32 * 49.,
+                        self.canvas_left() + 60. + (x - start) as f32 * 49.,
                         104. + y as f32 * 46.,
                         34.,
                         34.,
@@ -451,7 +475,7 @@ impl Preview {
             .then(|| Area::new(area.x + area.w - 81., area.y + area.h - 32., 73., 25.))
     }
     pub fn roster_button(&self) -> Area {
-        Area::new(self.width - 128., 61., 112., 27.)
+        Area::new(self.cli_left() + self.cli_width() - 128., 61., 112., 27.)
     }
     /// Share the same cell between an agent awaiting input and its bound
     /// terminal. A second pane for one role must never hide another session.
@@ -475,7 +499,7 @@ impl Preview {
         {
             return vec![];
         }
-        let w = self.width - self.boundary() - 10.;
+        let w = self.cli_width() - 10.;
         l.pin_order(&mut agents, false);
         let auto = if w >= 476. && agents.len() > 1 { 2 } else { 1 };
         let cols = l.columns(agents.len(), w, self.height - 176., auto);
@@ -492,7 +516,7 @@ impl Preview {
                 (
                     i,
                     Area::new(
-                        self.boundary() + 12. + (slot % cols) as f32 * width,
+                        self.cli_left() + 12. + (slot % cols) as f32 * width,
                         110. + (slot / cols) as f32 * h,
                         width - 10.,
                         h - 10.,
@@ -522,7 +546,7 @@ impl Preview {
         let slots = l.visible(self.selected);
         // Two side-by-side terminals in a narrow workbench leave less than
         // 30 visible columns per role. Stack them until the split is wider.
-        let narrow = self.width - self.boundary();
+        let narrow = self.cli_width();
         let columns = if slots.len() <= 1
             || (narrow < 450. && slots.len() <= 4)
             || (l.control && narrow < 730. && slots.len() == 2)
@@ -533,7 +557,7 @@ impl Preview {
         };
         let columns = l.columns(slots.len(), narrow - 14., self.height - 151., columns);
         let rows = slots.len().div_ceil(columns).max(1);
-        let w = (self.width - self.boundary() - 14.) / columns as f32;
+        let w = (self.cli_width() - 14.) / columns as f32;
         let h = (self.height - 151.) / rows as f32;
         slots
             .into_iter()
@@ -542,7 +566,7 @@ impl Preview {
                 (
                     s,
                     Area::new(
-                        self.boundary() + 10. + (i % columns) as f32 * w,
+                        self.cli_left() + 10. + (i % columns) as f32 * w,
                         97. + (i / columns) as f32 * h,
                         w - 8.,
                         h - 8.,
@@ -663,6 +687,12 @@ impl Preview {
             Action::Density => {
                 live.compact = !live.compact;
                 live.pan = (0., 0.);
+                if live.control
+                    && let Some(v) = crate::layouts::active()
+                {
+                    self.split = v.split as f32 / 100.;
+                    live.tiles.layout = v.mode;
+                }
                 live.zoom = 1.;
                 return None;
             }

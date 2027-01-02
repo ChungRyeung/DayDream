@@ -6,7 +6,10 @@ use std::fmt::Write as _;
 const STALE: &str = "STALE_REVIEW";
 const LIMIT: &str = "REVIEW_TOO_LARGE";
 const NO: &str = "REVIEW_COMMAND";
+mod batch;
 mod projects;
+pub(super) use batch::guard as guard_batch;
+mod lines;
 mod retention;
 #[cfg(test)]
 mod tests;
@@ -290,6 +293,12 @@ impl Core {
         })
     }
     pub(super) fn review_command(&mut self, fields: &[&str]) -> Result<String> {
+        if let ["batch", folder, rest @ ..] = fields {
+            return self.batch_command(&projects::folder(folder)?, rest);
+        }
+        self.review_scoped(fields, false)
+    }
+    fn review_scoped(&mut self, fields: &[&str], grouped: bool) -> Result<String> {
         if let ["backups", args @ ..] = fields {
             return self.backups(args);
         }
@@ -299,6 +308,9 @@ impl Core {
         if let ["fileset", folder, args @ ..] = fields {
             let canonical = projects::folder(folder)?;
             let root = Path::new(&canonical);
+            if !grouped && matches!(args.first(), Some(&"apply" | &"undo")) {
+                batch::guard(&self.dir, root)?;
+            }
             let normalized = PathBuf::from(canonical.to_lowercase());
             let overlaps = |path: &Path| {
                 let key = PathBuf::from(
@@ -337,6 +349,7 @@ impl Core {
             {
                 return Err("먼저 이 폴더에서 실행 중인 작업을 마치세요.".into());
             }
+            crate::project_policy::file_operation(&self.dir, &canonical, args)?;
             project::guard_file_target(root, args)?;
             return dd_effects::transaction::project_files(
                 root,
@@ -352,6 +365,15 @@ impl Core {
         check_visible(r)?;
         match (*op, args) {
             ("changes", []) => return changes_view(r),
+            (op @ ("lines" | "line-state" | "annotate"), fields) => {
+                return lines::command(r, op, fields);
+            }
+            ("required", [stamp, raw]) => {
+                if changes(r)?.0 != *stamp {
+                    return Err(STALE.into());
+                }
+                return r.selection_summary(None, &scope(raw)?);
+            }
             ("linked", [stamp, file]) => {
                 let (actual, _, rows) = changes(r)?;
                 if actual != *stamp || !rows.iter().any(|(path, _, _)| path == file) {
@@ -425,7 +447,11 @@ impl Core {
         if self.ops.busy(id) {
             return Err("JOB_PENDING".into());
         }
+        if matches!(*op, "undo" | "select" | "revise" | "stage") {
+            batch::guard(&self.dir, r.workspace().root())?;
+        }
         if *op != "undo" {
+            r.policy_guard()?;
             sessions::require_open(r)?
         }
         if let ("move-plan", [node, attempt, stamp, from, to]) = (*op, args) {

@@ -5,6 +5,7 @@ import { roleLabel,type Snapshot } from './native-interact.ts'
 
 const cli=button('cli','참여 CLI')
 const op=button('control','작업 개입')
+export const claudePermission='본인 계정과 이 환경에서 Claude Code를 실행할 권한이 있습니까? 제품 내 실행에 필요한 Anthropic 약관을 확인한 경우에만 시작하세요. 직접 입력한 내용이 전송될 수 있습니다.'
 export function keyboard(session:NativeConsole,term:NativeTerminal){
   let seq=session.input
   return async (value:string)=>{
@@ -32,7 +33,7 @@ export function consoleMenu(term:NativeTerminal,s:Snapshot):Panel{
       resume?'보관된 터미널이 있습니다. 이전 출력부터 다시 연결할 수 있습니다.':
       '이 역할의 실제 CLI를 실행합니다. 로그인·비밀 입력은 피하고, 터미널이 준비되면 작업 내용을 직접 확인하세요.'),
       actions:[...(busy?[]:[resume?button('tty.resume','이어받기','이 터미널의 입력권을 가져올까요?'):
-        button('tty.attach','CLI 연결','이 역할의 CLI를 열까요?\n'+label)]),button('cli','새로고침'),op]}
+        button('tty.attach','CLI 연결',(turn.provider==='claude'?claudePermission:'이 역할의 CLI를 열까요?')+'\n'+label)]),button('cli','새로고침'),op]}
   }
   return {title:'참여 CLI · '+role,text:label+'\n\n'+(h.submitted?
     '제출됨 · 응답을 확인하고 필요한 내용만 채택하세요.':h.placed?
@@ -51,7 +52,7 @@ export async function consolePanel(engine:Engine,term:NativeTerminal,s:Snapshot,
   if(a==='cli')return consoleMenu(term,s)
   if(!target||engine.store.get(r.id).attemptId!==r.attemptId)deny('STALE_RUN')
   if(a==='tty.attach'||a==='tty.resume'){
-    if(a==='tty.attach')await term.attach(target)
+    if(a==='tty.attach')await term.attach(target,100,28,turn?.provider==='claude'?true:undefined)
     else await term.resume(target)
     return
   }

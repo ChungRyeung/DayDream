@@ -200,6 +200,11 @@ fn curve((x, y): Point, (u, v): Point, t: f32) -> Point {
     )
 }
 pub(super) fn wire_at(b: &Board, c: Camera, p: Point) -> Option<usize> {
+    let rects = b
+        .nodes
+        .iter()
+        .map(|n| bounds_of(c.at(n)))
+        .collect::<Vec<_>>();
     let mut nearest = 5.0;
     let mut choice = None;
     for (i, &(a, z)) in b.links.iter().enumerate() {
@@ -211,12 +216,12 @@ pub(super) fn wire_at(b: &Board, c: Camera, p: Point) -> Option<usize> {
         if p.0 < u.0.min(v.0) - 171. || p.0 > u.0.max(v.0) + 171. {
             continue;
         }
-        if p.1 < u.1.min(v.1) - 6. || p.1 > u.1.max(v.1) + 6. {
-            continue;
-        }
         let mut prev = u;
-        for j in 1..=48 {
-            let next = curve(u, v, j as f32 / 48.);
+        let lane = b.links[..i].iter().filter(|&&pair| pair == (a, z)).count();
+        for next in crate::wiring::route(u, v, a, z, &rects, lane)
+            .into_iter()
+            .skip(1)
+        {
             let (dx, dy) = (next.0 - prev.0, next.1 - prev.1);
             let t = (((p.0 - prev.0) * dx + (p.1 - prev.1) * dy) / (dx * dx + dy * dy).max(0.0001))
                 .clamp(0., 1.);
@@ -229,6 +234,37 @@ pub(super) fn wire_at(b: &Board, c: Camera, p: Point) -> Option<usize> {
         }
     }
     choice
+}
+fn bounds_of(a: Area) -> crate::wiring::Bounds {
+    [a.x, a.y, a.x + a.w, a.y + a.h]
+}
+fn routed_wire(p: &Painter, points: &[Point], tone: u32, dash: bool, stroke: f32) {
+    let mut pos = 0.;
+    for pair in points.windows(2) {
+        let (x, y) = pair[0];
+        let (u, v) = pair[1];
+        if !dash {
+            p.line(x, y, u, v, stroke, tone);
+            continue;
+        }
+        let length = (u - x).hypot(v - y).min(1200.);
+        let mut i = 0.;
+        while i < length {
+            let t = (i + 3.).min(length);
+            if (pos as usize / 7).is_multiple_of(2) {
+                p.line(
+                    x + (u - x) * i / length,
+                    y + (v - y) * i / length,
+                    x + (u - x) * t / length,
+                    y + (v - y) * t / length,
+                    stroke,
+                    tone,
+                );
+            }
+            pos += t - i;
+            i = t;
+        }
+    }
 }
 pub(crate) fn wire(
     p: &Painter,
@@ -321,6 +357,9 @@ impl Overlay {
         } else {
             None
         };
+        let rects = (0..b.nodes.len())
+            .map(|i| bounds_of(bounds(i)))
+            .collect::<Vec<_>>();
         for (index, &(from, to)) in b.links.iter().enumerate() {
             let (source, target) = b
                 .ports
@@ -341,10 +380,14 @@ impl Overlay {
             {
                 continue;
             }
-            wire(
+            let lane = b.links[..index]
+                .iter()
+                .filter(|&&pair| pair == (from, to))
+                .count();
+            let path = crate::wiring::route(a, z, from, to, &rects, lane);
+            routed_wire(
                 p,
-                a,
-                z,
+                &path,
                 if v.contrast {
                     0xffffff
                 } else if active {
@@ -490,6 +533,27 @@ impl Overlay {
                     )
                 }
             }
+        }
+        if let Some(Drag::Palette(_)) = self.drag
+            && self.cursor.1 >= 99.
+        {
+            let (x, y) = self.cursor;
+            box_at(p, Area::new(x, y, 116., 42.), 6., MINT, PANEL);
+            p.text(
+                if crate::prefs::english() {
+                    "＋ Drop here"
+                } else {
+                    "＋ 여기에 추가"
+                },
+                x + 8.,
+                y,
+                100.,
+                42.,
+                12.,
+                true,
+                false,
+                MINT,
+            );
         }
         if let Some(Drag::Band) = self.drag {
             let (x, y) = self.start;

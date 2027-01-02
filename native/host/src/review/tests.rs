@@ -150,10 +150,77 @@ fn inside_review_profile() {
     core.call("complete", &[&r, "check", "inspected", &a])
         .unwrap();
     let digest = core.runs[&r].key().to_owned();
+    let version = core.call("review", &["changes", &r]).unwrap();
+    let code = version.lines().next().unwrap();
+    assert!(
+        core.call(
+            "review",
+            &["annotate", &r, code, "index.txt", "after", "2", "outside"]
+        )
+        .is_err()
+    );
+    core.call(
+        "review",
+        &[
+            "annotate",
+            &r,
+            code,
+            "index.txt",
+            "after",
+            "1",
+            "check line",
+        ],
+    )
+    .unwrap();
+    let lines: serde_json::Value = serde_json::from_str(
+        &core
+            .call("review", &["lines", &r, code, "index.txt", "after"])
+            .unwrap(),
+    )
+    .unwrap();
+    let key = lines["notes"][0]["id"].as_str().unwrap();
+    for mode in ["resolve", "reopen"] {
+        core.call("review", &["line-state", &r, code, "index.txt", key, mode])
+            .unwrap();
+    }
     let checkpoint = core
         .call("session", &["checkpoint", &r, "before selection"])
         .unwrap();
-    core.call("apply", &[&r, &digest]).unwrap();
+    fs::write(folder.join("from.txt"), "moved").unwrap();
+    let plan: serde_json::Value = serde_json::from_str(
+        &core
+            .call(
+                "review",
+                &["batch", path, "prepare", &r, "move\tfrom.txt\tto.txt"],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let id = plan["id"].as_str().unwrap();
+    let seal = plan["stamp"].as_str().unwrap();
+    assert!(
+        core.call(
+            "review",
+            &["batch", path, "commit", id, "resume", seal, "invalid"]
+        )
+        .is_err()
+    );
+    core.call(
+        "review",
+        &["batch", path, "commit", id, "resume", seal, &seal[..8]],
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(folder.join("to.txt")).unwrap(), "moved");
+    assert_eq!(core.runs[&r].state(), "applied");
+    fs::write(folder.join("to.txt"), "manual").unwrap();
+    let undo: serde_json::Value = serde_json::from_str(
+        &core
+            .call("review", &["batch", path, "preview", id, "undo"])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(undo["allowed"], false);
+    assert_eq!(fs::read_to_string(folder.join("to.txt")).unwrap(), "manual");
     let dashboard = |core: &mut Core| {
         serde_json::from_str::<serde_json::Value>(
             &core

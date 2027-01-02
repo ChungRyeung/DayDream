@@ -168,7 +168,7 @@ pub fn validate_runtime(flow: &Flow) -> Result<()> {
             return Err(ROUTE.into());
         }
     }
-    for n in &flow.nodes {
+    for (index, n) in flow.nodes.iter().enumerate() {
         let c = &n.config;
         let id = &n.id;
         if flow.sources(id, "when").len() > 1 {
@@ -176,6 +176,7 @@ pub fn validate_runtime(flow: &Flow) -> Result<()> {
         }
         match n.kind.as_str() {
             "Agent" => {
+                settings::validate_agent(flow, index)?;
                 repeat(n, 0, "")?;
                 for key in ["readPaths", "paths", "sendPaths"] {
                     if let Some(paths) = c.get(key) {
@@ -200,7 +201,11 @@ pub fn validate_runtime(flow: &Flow) -> Result<()> {
                     || h.choices.iter().any(|v| {
                         v.trim().is_empty() || v.chars().count() > 256 || dd_pty::looks_secret(v)
                     })
-                    || h.advisor.is_some_and(|s| s != "off")
+                    || h.advisor.is_some_and(|s| {
+                        s != "off"
+                            && (!h.during_run
+                                || !matches!(s.as_str(), "antigravity" | "gemini" | "panel"))
+                    })
                 {
                     return Err("INVALID_QUESTION".into());
                 }
@@ -219,21 +224,10 @@ pub fn validate_runtime(flow: &Flow) -> Result<()> {
             }
             "Retry" => retry(flow, n)?,
             "Settings" => {
-                keys(c, &["skills", "contexts", "hooks", "context", "memoryIds"])?;
-                if c.get("memoryIds")
-                    .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
-                {
-                    return Err("REVIEW_MEMORY".into());
-                }
-                if n.field("context").len() > 16384
-                    || dd_pty::looks_secret(n.field("context"))
-                    || crate::flow::RESOURCE_FIELDS.iter().any(|&(k, _)| {
-                        c.get(k).is_some_and(|v| {
-                            v.as_array()
-                                .is_none_or(|a| a.len() > 16 || (!a.is_empty() && !flow.local_only))
-                        })
-                    })
-                {
+                settings::validate_setting(n)?;
+                // Resource lists and session pins are checked against each
+                // effective recipient by Flow::validate, after expansion.
+                if n.field("context").len() > 16384 || dd_pty::looks_secret(n.field("context")) {
                     return Err("RESOURCE_REVIEW_REQUIRED".into());
                 }
             }

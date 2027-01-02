@@ -18,7 +18,7 @@ export async function showUpdates({ get, post, dialog, modal, toast, localOnly }
     'External update checks are disabled for local-only work.',
   )
   if (restricted()) return dialog(t('버전 정보', 'Version'), head + '<p>' + denied + '</p>')
-  const help = `<p>새 버전이 있으면 공식 릴리스에서 Windows ZIP과 SHA-256 파일을 받으세요. 진행 중인 작업을 마치고 이전 버전에서 <code>.\\daydream.cmd down</code>으로 데몬을 종료한 뒤 새 ZIP을 풀고 <code>install-daydream.cmd</code>를 실행하세요.</p>`
+  const help = `<p>공식 릴리스에서 <code>web-windows-x64.zip</code>으로 끝나는 웹판과 해당 SHA-256 파일을 받아 확인하세요. 진행 중인 작업을 마치고 기존 폴더에서 <code>.\\daydream.cmd down</code>으로 서비스를 종료하세요. 새 폴더에 압축을 풀고 <code>install-daydream.cmd --check</code>로 준비 상태를 확인하세요.</p>`
   const check = t('업데이트 확인', 'Check for updates')
   dialog(
     check,
@@ -61,7 +61,7 @@ export async function showUpdates({ get, post, dialog, modal, toast, localOnly }
         '<p>Verify the Windows ZIP against the SHA-256 file. Finish active work and stop the daemon with <code>.\\DayDream.exe down</code>. Extract to a new folder and run <code>.\\DayDream.exe doctor</code> before opening the workbench.</p>',
       ):t(
         help,
-        '<p>Download the Windows ZIP and SHA-256 file. Finish your work, stop the daemon with <code>.\\daydream.cmd down</code> in the previous folder, extract the new ZIP and run <code>install-daydream.cmd</code>.</p>',
+        '<p>Verify the file ending in <code>web-windows-x64.zip</code> against its SHA-256 file. Finish your work and run <code>.\\daydream.cmd down</code> in the previous folder. Extract to a new folder and run <code>install-daydream.cmd --check</code> to check prerequisites.</p>',
       )
       dialog(
         title,

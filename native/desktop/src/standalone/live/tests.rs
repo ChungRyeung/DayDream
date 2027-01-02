@@ -21,6 +21,17 @@ const STATUS: &str = concat!(
     "d3\trunning\tclaude\t테스트\ttest\t10\t40\td1\ta2\t\t100\t28\tpty",
 );
 #[test]
+fn projected_roles_separate_overlaps_without_mutating_workflow_coordinates() {
+    let mut live = Snapshot::parse("run", STATUS).unwrap();
+    let pos = live.display_positions();
+    assert!(pos[1].0 > pos[0].0 && pos[2].0 == pos[1].0);
+    assert!(pos[1].1.abs_diff(pos[2].1) >= 112);
+    assert_eq!(live.steps[1].x, 10);
+    live.steps[1].x = 433;
+    live.steps[2].x = 813;
+    assert_eq!(live.display_positions()[1], (433, 20));
+}
+#[test]
 fn snapshots_pin_the_correct_attempt_and_reject_malformed_edges() {
     let mut snap = Snapshot::parse("run", STATUS).unwrap();
     assert_eq!(snap.next(0), 1);

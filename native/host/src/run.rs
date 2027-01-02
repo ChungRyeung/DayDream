@@ -15,14 +15,24 @@ use std::{
     time::Instant,
 };
 mod actions;
+mod advice;
 mod candidates;
 mod cost;
+mod decision;
+mod dependencies;
 use candidates::Candidate;
 mod draft;
+mod handoff;
+mod local_tools;
+mod policy;
 pub(crate) mod red_green;
+mod replay;
 mod review;
+mod routes;
 mod routing;
 mod sequence;
+mod targets;
+pub(super) use targets::check_post_targets;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -30,6 +40,10 @@ use routing::{DraftWrite, Event, Repair};
 
 #[derive(Serialize, Deserialize)]
 struct Step {
+    #[serde(default)]
+    asked_at: u64,
+    #[serde(default, skip_serializing_if = "local_tools::State::blank")]
+    tools: local_tools::State,
     state: String,
     attempt: String,
     note: String,
@@ -47,6 +61,8 @@ struct Step {
 impl Step {
     fn new() -> Result<Self> {
         Ok(Self {
+            asked_at: 0,
+            tools: Default::default(),
             state: "queued".into(),
             attempt: nonce()?,
             note: String::new(),
@@ -64,6 +80,7 @@ impl Step {
         self.state = s.into()
     }
     fn reset(&mut self) -> Result<()> {
+        self.tools.invalidate();
         self.attempt = nonce()?;
         self.question.clear();
         self.set("ready");
@@ -75,12 +92,26 @@ impl Step {
 }
 #[derive(Serialize, Deserialize)]
 struct Record {
+    #[serde(default)]
+    advice_calls: usize,
+    #[serde(default)]
+    transfer_revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    transfers: Vec<handoff::Delivery>,
+    #[serde(default)]
+    decision: decision::Decision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_receipt: Option<targets::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_policy: Option<crate::project_policy::Pin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ledger: Option<cost::Ledger>,
     #[serde(default)]
     team: team::Book,
     #[serde(default)]
     usage: Vec<crate::usage::Sample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cli_attempts: Vec<crate::usage::Sample>,
     #[serde(default)]
     events: Vec<Event>,
     #[serde(default)]
@@ -105,6 +136,10 @@ struct Record {
     bot: String,
 }
 struct Live {
+    lease: String,
+    parked: Option<Instant>,
+    attempt: String,
+    task_placed: bool,
     console: dd_pty::Terminal,
     screen: dd_terminal::Terminal,
     placed: bool,
@@ -126,12 +161,16 @@ struct Quote {
     preview: String,
 }
 pub struct Run {
+    advisor: advice::State,
+    excerpts: HashMap<usize, handoff::Ticket>,
+    target_rx: Option<std::sync::mpsc::Receiver<targets::Receipt>>,
     bookmarks: HashMap<usize, team::Bookmark>,
     dialogue: Option<team::Dialogue>,
     group_work: Vec<Workspace>,
     group_check: Option<usize>,
     checking: Option<String>,
     auto_step: Option<(usize, String)>,
+    armed_routes: Vec<(usize, String)>,
     quotes: HashMap<usize, Quote>,
     pub(crate) reservations: HashMap<usize, crate::budget::Reservation>,
     dir: PathBuf,
@@ -164,7 +203,11 @@ impl Run {
     }
     pub fn create(dir: PathBuf, flow: Flow, bot: String) -> Result<Self> {
         flow.validate()?;
+        if !bot.is_empty() && flow.pc_output_or_tools() {
+            return Err("PC_ONLY".into());
+        }
         let (root, files) = flow.files()?;
+        let project_policy = crate::project_policy::bind(dir.parent().ok_or("PROFILE_IO")?, &flow)?;
         fs::create_dir(&dir).map_err(|_| "RUN_CREATE")?;
         let workspace = Workspace::create(&root, &dir, &files)?;
         if let Some(targets) = flow
@@ -185,6 +228,17 @@ impl Run {
         red_green::validate_new(&flow, &workspace)?;
         let groups = flow.groups()?;
         let group_work = candidates::open(&dir, &workspace, &flow, &groups, true)?;
+        if crate::project_policy::workspace_mode(
+            dir.parent().ok_or("PROFILE_IO")?,
+            root.to_str().ok_or("INVALID_PATH")?,
+        )?
+        .as_deref()
+            == Some("private")
+        {
+            for ws in std::iter::once(&workspace).chain(&group_work) {
+                crate::project::private_git(ws)?;
+            }
+        }
         let mut steps = vec![];
         for n in &flow.nodes {
             let mut s = Step::new()?;
@@ -194,10 +248,17 @@ impl Run {
             steps.push(s)
         }
         let record = Record {
+            advice_calls: 0,
+            transfer_revision: 0,
+            transfers: Vec::new(),
+            decision: Default::default(),
+            target_receipt: None,
+            project_policy,
             ledger: None,
             team: Default::default(),
             groups,
             usage: vec![],
+            cli_attempts: vec![],
             events: vec![],
             retries: 0,
             repair: None,
@@ -213,12 +274,16 @@ impl Run {
             bot,
         };
         let mut r = Self {
+            excerpts: HashMap::new(),
+            target_rx: None,
             bookmarks: HashMap::new(),
             dialogue: None,
+            advisor: Default::default(),
             group_work,
             group_check: None,
             checking: None,
             auto_step: None,
+            armed_routes: vec![],
             dir,
             workspace,
             record,
@@ -253,12 +318,16 @@ impl Run {
         }
         let interrupted = record.team.recover_dialogue() | record.recover_cost()?;
         let mut r = Self {
+            excerpts: HashMap::new(),
+            target_rx: None,
             bookmarks: HashMap::new(),
             dialogue: None,
+            advisor: Default::default(),
             group_work,
             group_check: None,
             checking: None,
             auto_step: None,
+            armed_routes: vec![],
             dir,
             workspace,
             record,
@@ -283,7 +352,7 @@ impl Run {
         })
     }
     pub fn count(&self) -> usize {
-        self.active.len() + usize::from(self.dialogue.is_some())
+        self.active.len() + usize::from(self.dialogue.is_some()) + usize::from(self.advisor.busy())
     }
     pub fn created(&self) -> u64 {
         self.record.created
@@ -301,7 +370,13 @@ impl Run {
             && self.record.repair.is_none()
     }
     pub fn shareable(&self) -> bool {
-        !self.record.flow.local_only && self.record.bot.is_empty() && !self.record.flow.paid()
+        !self.record.flow.local_only
+            && !self.record.flow.pc_output_or_tools()
+            && !self.record.flow.has_resources()
+            && self.armed_routes.is_empty()
+            && self.record.bot.is_empty()
+            && !self.record.flow.paid()
+            && self.policy_guard().is_ok()
     }
     pub fn line(&self, id: &str) -> String {
         format!(
@@ -351,6 +426,25 @@ impl Run {
     pub fn samples(&self) -> &[crate::usage::Sample] {
         &self.record.usage
     }
+    pub(crate) fn cli_attempts(&self) -> &[crate::usage::Sample] {
+        &self.record.cli_attempts
+    }
+    pub(crate) fn cli_history(&self, id: &str, attempt: &str) -> String {
+        let entries = self
+            .record
+            .history()
+            .lines()
+            .filter(|line| {
+                let fields = line.split('\t').collect::<Vec<_>>();
+                fields.get(2) == Some(&id) && fields.get(4) == Some(&attempt)
+            })
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        format!(
+            "\n\nCLI · 기록된 상태 전환만 표시합니다. 직접 입력·터미널 원문은 저장하지 않습니다.\n{}",
+            entries.join("\n")
+        )
+    }
     pub fn usage(&self) -> Vec<(String, String, u64, u64)> {
         self.record
             .flow
@@ -391,7 +485,10 @@ impl Run {
             rec.capture();
             return Ok(());
         }
-        if rec.state == "cancelled" {
+        if matches!(
+            rec.state.as_str(),
+            "cancelled" | "reject_pending" | "rejected"
+        ) {
             rec.capture();
             return Ok(());
         }
@@ -401,8 +498,11 @@ impl Run {
             if rec.checked.is_empty() {
                 return Err("CHECK_REQUIRED".into());
             }
-            rec.digest = dd_owner::ntfs::digest(format!("{}:{}", rec.checked, nonce()?).as_bytes())
-                .map_err(|_| "APPROVAL_KEY")?;
+            rec.require_targets(&rec.checked)?;
+            rec.issue()?;
+            if let Some(i) = rec.flow.nodes.iter().position(|n| n.kind == "Approval") {
+                rec.dispatch(i, "review", None);
+            }
         }
         rec.state = [
             "question", "failed", "review", "running", "waiting", "ready",
@@ -456,7 +556,8 @@ impl Run {
                 out.push('\t');
             }
             out.push('\t');
-            out.push_str(&serde_json::to_string(&rec.flow.edges).unwrap_or_default());
+            out.push_str(&rec.transfer_edges());
+            out.push_str(&format!("\t{}", rec.transfer_revision));
         }
         for (i, (n, s)) in rec.flow.nodes.iter().zip(&rec.steps).enumerate() {
             let parents = rec
@@ -487,13 +588,52 @@ impl Run {
                 s.rows,
                 mode
             ));
+            if ports
+                && let Some(Active {
+                    kind: Activity::Pty(p),
+                    ..
+                }) = self.active.get(&i)
+                && !p.lease.is_empty()
+            {
+                let left = p.parked.map(crate::console::remaining).unwrap_or_default();
+                out.push_str(&format!("\tlease={}:{left}", p.lease));
+            }
+            if ports && n.role() == "review" && n.config["required"] == false {
+                out.push_str("\tadvisory");
+            }
+            if ports
+                && n.kind == "Human"
+                && matches!(n.field("advisor"), "antigravity" | "gemini" | "panel")
+            {
+                out.push_str(&format!("\tadvisor={}", n.field("advisor")));
+            }
+            if ports && n.kind == "Agent" {
+                if let Some(limit) = n.config["localSteps"].as_u64() {
+                    out.push_str(&format!("\ttools={limit}"));
+                }
+                let route = match n.field("executionMode") {
+                    "" if n.local_agent() && !n.allows_mode("interactive") => "local",
+                    "" if !n.allows_mode("interactive")
+                        && !crate::direct::supported(n.field("provider")) =>
+                    {
+                        "manual"
+                    }
+                    "auto" if !self.armed_routes.iter().any(|(j, _)| *j == i) => "local",
+                    mode => mode,
+                };
+                if !route.is_empty() {
+                    out.push_str(&format!("\troute={route}"));
+                }
+            }
         }
         out
     }
     fn stop(&mut self, i: usize) {
+        self.armed_routes.clear();
         self.auto_step = None;
         if self.record.flow.nodes[i].kind == "Check" {
             self.checking = None;
+            self.target_rx = None;
             self.group_check = None;
         }
         if let Some(a) = self.active.get_mut(&i) {
@@ -520,6 +660,7 @@ impl Run {
             if self.checking.take().is_some_and(|h| h != hash) {
                 return Err("CHECK_INPUT_CHANGED".into());
             }
+            self.record.require_targets(&hash)?;
             self.record.checked = hash;
         }
         let s = &mut self.record.steps[i];
@@ -536,7 +677,9 @@ impl Run {
         self.advance()
     }
     pub fn tick(&mut self, root: &Path) -> Result<()> {
+        self.finish_rejection()?;
         self.poll_dialogue()?;
+        self.poll_advice()?;
         let mut dirty = false;
         for i in self.active.keys().copied().collect::<Vec<_>>() {
             let a = self.active.get_mut(&i).ok_or("NOT_ACTIVE")?;
@@ -563,6 +706,10 @@ impl Run {
                         );
                         dirty = true;
                         a.kind = Activity::Pty(Box::new(Live {
+                            lease: String::new(),
+                            parked: None,
+                            attempt: s.attempt.clone(),
+                            task_placed: false,
                             console,
                             placed: false,
                             screen: dd_terminal::Terminal::new(s.cols, s.rows),
@@ -575,7 +722,10 @@ impl Run {
                     Err(_) => Err("CLI_OPEN_FAILED".into()),
                 },
                 Activity::Pty(p) => {
-                    if timeout {
+                    if p.parked.is_some_and(|t| Instant::now() >= t) {
+                        p.console.cancel();
+                        Err("PARK_EXPIRED".into())
+                    } else if timeout {
                         p.console.cancel();
                         Err("TIMEOUT".into())
                     } else {
@@ -608,7 +758,31 @@ impl Run {
                 }
             };
             let cancelled = a.cancel;
+            if self.record.steps[i].tools.running() {
+                self.active.remove(&i);
+                if !cancelled {
+                    self.tool_finished(i, result)?;
+                } else {
+                    self.record.steps[i].tools.clear();
+                }
+                dirty = true;
+                continue;
+            }
+            let worker = matches!(a.kind, Activity::Worker(_));
             let node = &self.record.flow.nodes[i];
+            if let Activity::Pty(p) = &a.kind {
+                let mut sample =
+                    crate::usage::Sample::new(node, None, a.start.elapsed().as_millis() as u64);
+                sample.cli(result.is_ok() || self.record.steps[i].state == "done");
+                sample.remember(
+                    &node.id,
+                    &p.attempt,
+                    self.record.steps.iter().map(|s| s.state.as_str()),
+                    cancelled && self.record.steps[i].state != "done",
+                );
+                self.record.cli_attempts.push(sample);
+                dirty = true;
+            }
             if node.kind == "Agent" && matches!(a.kind, Activity::Worker(_)) {
                 let counters = result
                     .as_ref()
@@ -616,6 +790,19 @@ impl Run {
                     .map(|(_, input, output)| (*input, *output));
                 let mut sample =
                     crate::usage::Sample::new(node, counters, a.start.elapsed().as_millis() as u64);
+                let prior = self.record.usage.iter().rev().find(|s| s.belongs(&node.id));
+                sample.continuation = self.record.steps[i].turn > 0;
+                sample.retried = prior.is_some_and(|s| !sample.continuation || s.retried);
+                if node.role() == "plan"
+                    && self.record.flow.edges.iter().any(|edge| {
+                        edge.from
+                            .split_once('.')
+                            .is_some_and(|(id, _)| id == node.id)
+                            && edge.to.ends_with(".summary")
+                    })
+                {
+                    sample.purpose = "synthesis".into();
+                }
                 sample.remember(
                     &node.id,
                     &self.record.steps[i].attempt,
@@ -642,6 +829,16 @@ impl Run {
             if cancelled {
                 continue;
             }
+            if worker && result.is_ok() {
+                if self.record.flow.nodes[i].kind == "Check" {
+                    let group = self.group_check.or_else(|| self.record.selected());
+                    self.record.dispatch(i, "checked", group);
+                } else {
+                    self.record.dispatch(i, "request", None);
+                    self.record.local_event(i, "reply", true);
+                }
+            }
+            let result = self.collect_targets(i, result);
             let s = &mut self.record.steps[i];
             match result {
                 Ok((text, input, output)) => {

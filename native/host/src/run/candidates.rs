@@ -255,7 +255,7 @@ impl Run {
             .group_for(i)
             .map_or(&self.workspace, |j| &self.group_work[j])
     }
-    fn group_idx(&self, name: &str) -> Result<usize> {
+    pub(super) fn group_idx(&self, name: &str) -> Result<usize> {
         self.record
             .groups
             .iter()
@@ -331,6 +331,7 @@ impl Run {
         tool: &str,
         target: Option<&str>,
     ) -> Result<Activity> {
+        let tool = jobs::offline::runner(tool)?;
         if !matches!(tool, "python" | "pytest" | "cargo" | "node" | "vitest") {
             return Err("CHECK_TOOL".into());
         }
@@ -350,17 +351,63 @@ impl Run {
         };
         let folder = base.join(format!("verify-{}", nonce()?));
         let copy = ws.test_copy(&folder, false)?;
+        let selected = self.policy_check(tool, &folder).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&folder);
+        })?;
         let hash = copy.hash.clone();
+        let original = if super::targets::ids(self.flow())?.is_empty() {
+            None
+        } else {
+            let dir = base.join(format!("verify-{}", nonce()?));
+            let snapshot = ws.proof_copy(&dir, &[], &hash).inspect_err(|_| {
+                let _ = fs::remove_dir_all(&folder);
+            })?;
+            let suite = self.policy_check(tool, &dir).inspect_err(|_| {
+                let _ = fs::remove_dir_all(&dir);
+                let _ = fs::remove_dir_all(&folder);
+            })?;
+            Some((dir, snapshot, suite))
+        };
+        let reporter = self.reporter(tool, &hash)?;
         let helper = root.join(crate::JOB_BIN);
         let timeout = self.record.flow.timeout_sec;
         let tool = tool.to_string();
         self.checking = Some(hash);
         self.group_check = idx;
         Ok(Activity::Worker(Job::spawn(move |stop| {
-            let result = jobs::check(&helper, &folder, &tool, timeout, stop).and_then(|log| {
+            let result = (|| -> jobs::Output {
+                let started = Instant::now();
+                let prior = if let Some((dir, snapshot, suite)) = &original {
+                    snapshot.verify_inputs()?;
+                    let out = jobs::policy_check(&helper, dir, &tool, suite, timeout, stop);
+                    snapshot.verify_inputs()?;
+                    Some((
+                        &snapshot.hash,
+                        super::targets::inspect(&tool, &suite.tests, dir, out)?.0,
+                    ))
+                } else {
+                    None
+                };
                 copy.verify_inputs()?;
-                Ok(log)
-            });
+                let left = timeout.saturating_sub(started.elapsed().as_secs());
+                if left == 0 || stop.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("CHECK_CANCELLED".into());
+                }
+                let log = jobs::policy_check(&helper, &folder, &tool, &selected, left, stop);
+                copy.verify_inputs()?;
+                if let (Some((base_hash, before)), Some(reporter)) = (prior, reporter) {
+                    let (after, text) =
+                        super::targets::inspect(&tool, &selected.tests, &folder, log)?;
+                    let summary = reporter.compare(base_hash, before, after)?;
+                    return Ok((format!("{summary}\n{text}"), 0, 0));
+                }
+                log
+            })();
+            if let Some((dir, _, _)) = original
+                && dir.parent() == Some(&base)
+            {
+                let _ = fs::remove_dir_all(dir);
+            }
             // Only this invocation's fresh, private test copy.
             if folder.parent() == Some(&base) {
                 let _ = fs::remove_dir_all(&folder);
@@ -402,6 +449,14 @@ impl Run {
         Ok(())
     }
     pub(super) fn choose(&mut self, id: &str, digest: &str) -> Result<()> {
+        self.choose_files(id, digest, None)
+    }
+    pub(super) fn choose_files(
+        &mut self,
+        id: &str,
+        digest: &str,
+        paths: Option<&[String]>,
+    ) -> Result<()> {
         let j = self.group_idx(id)?;
         let rec = &self.record;
         let g = &rec.groups[j];
@@ -422,7 +477,24 @@ impl Run {
         {
             return Err(STALE.into());
         }
-        let images = source.selected_images()?;
+        let mut images = source.selected_images()?;
+        if let Some(names) = paths {
+            let needed = self.dependencies(Some(j), names)?;
+            if names.is_empty() || needed.keys().any(|p| !names.contains(p)) {
+                return Err("DEPENDENCY_REQUIRED".into());
+            }
+            let baseline = source.baseline_images()?;
+            for (name, value) in &mut images {
+                if !names.contains(name) {
+                    *value = baseline
+                        .iter()
+                        .find(|(p, _)| p == name)
+                        .ok_or(STALE)?
+                        .1
+                        .clone();
+                }
+            }
+        }
         if source.preview()?.0 != digest {
             return Err(STALE.into());
         }
@@ -433,6 +505,7 @@ impl Run {
         let staged = self.workspace.preview()?.0;
         let i = rec.check_node()?;
         self.record.groups[j].staged = staged;
+        self.record.target_receipt = None;
         for (k, grp) in self.record.groups.iter().enumerate() {
             if j != k {
                 for &idx in &grp.writers {
@@ -445,6 +518,12 @@ impl Run {
         self.record.digest.clear();
         self.record.checked.clear();
         self.quotes.clear();
+        Ok(())
+    }
+    pub(super) fn restage_selected(&mut self) -> Result<()> {
+        if let Some(j) = self.record.selected() {
+            self.record.groups[j].staged = self.workspace.preview()?.0;
+        }
         Ok(())
     }
     fn copy_staging(&self, images: &[(String, Option<String>)]) -> Result<()> {

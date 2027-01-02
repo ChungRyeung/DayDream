@@ -7,6 +7,7 @@ use std::fmt::Write;
 mod tests;
 
 pub(super) const INVALID: &str = "실행 기록 형식이 올바르지 않습니다.";
+pub(super) const STUDIO: &str = "studio";
 pub(super) type Reply<T> = Result<T, String>;
 
 pub(super) fn valid_id(s: &str) -> bool {
@@ -18,6 +19,11 @@ pub(super) fn valid_id(s: &str) -> bool {
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Step {
+    pub advisor: String,
+    pub held: u64,
+    pub lease: String,
+    pub local_steps: u8,
+    pub route: String,
     pub id: String,
     pub state: String,
     pub provider: String,
@@ -26,6 +32,7 @@ pub(super) struct Step {
     pub attempt: String,
     pub model: String,
     pub mode: String,
+    pub advisory: bool,
     pub cols: u16,
     pub rows: u16,
     pub parents: Vec<String>,
@@ -36,17 +43,22 @@ impl Step {
     pub fn local(&self) -> bool {
         matches!(self.provider.as_str(), "ollama" | "lmstudio")
     }
+    pub fn generates(&self) -> bool {
+        self.local() && matches!(self.route.as_str(), "" | "auto" | "local")
+    }
     pub fn cli(&self) -> bool {
-        !self.provider.is_empty()
+        self.held == 0
+            && !self.provider.is_empty()
             && !self.attempt.is_empty()
             && self.state == "running"
             && self.mode == "pty"
     }
     pub fn paid(&self) -> bool {
-        super::graph::PAID.contains(&self.provider.as_str())
+        super::graph::PAID.contains(&self.provider.as_str()) && self.route != "manual"
     }
     pub fn native_provider(&self) -> bool {
         matches!(self.provider.as_str(), "codex" | "claude" | "ollama")
+            && matches!(self.route.as_str(), "" | "interactive")
     }
     pub fn launchable(&self) -> bool {
         matches!(self.state.as_str(), "ready" | "waiting") && self.mode.is_empty()
@@ -61,8 +73,17 @@ impl Step {
         )
     }
     pub fn call(&self, run: &str, op: &str, fields: &[&str]) -> Reply<String> {
+        if run == STUDIO {
+            let mut args = vec![op, &self.id];
+            args.extend_from_slice(fields);
+            args.push(&self.attempt);
+            return dd_client::call("studio", &args);
+        }
         let mut args = vec![run, &self.id];
         args.extend_from_slice(fields);
+        if !self.lease.is_empty() && matches!(op, "input" | "resize" | "park" | "reattach") {
+            args.push(&self.lease);
+        }
         args.push(&self.attempt);
         dd_client::call(op, &args)
     }
@@ -77,6 +98,7 @@ pub(super) struct Snapshot {
     pub local_only: bool,
     pub competing: bool,
     pub team_revision: u64,
+    pub transfer_revision: u64,
     pub cost_summary: String,
     pub steps: Vec<Step>,
     links: Vec<(usize, usize)>,
@@ -86,6 +108,9 @@ impl Snapshot {
     pub fn load(run: &str) -> Reply<Self> {
         if !valid_id(run) {
             return Err(INVALID.into());
+        }
+        if run == STUDIO {
+            return Self::parse(run, &dd_client::call("studio", &["status"])?);
         }
         Self::parse(run, &dd_client::call("status", &[run, "ports"])?)
     }
@@ -111,6 +136,7 @@ impl Snapshot {
         if edges.len() > 4096 {
             return Err(INVALID.into());
         }
+        result.transfer_revision = h.next().and_then(|v| v.parse().ok()).unwrap_or_default();
         let mut labels = std::collections::BTreeMap::new();
         for item in &edges {
             let (from, a) = item["from"]
@@ -126,10 +152,71 @@ impl Snapshot {
             } else {
                 format!("{a} → {b}")
             };
-            labels.entry((from, to)).or_insert_with(Vec::new).push(port);
+            // Internal marker, consumed by both native wire layouts before
+            // binding sockets. Selection is independent of actual traffic.
+            let label = if item["delivered"] == true {
+                format!("✓ {port}")
+            } else {
+                port
+            };
+            labels
+                .entry((from, to))
+                .or_insert_with(Vec::new)
+                .push(label);
         }
         for row in lines {
-            let columns = row.split('\t').collect::<Vec<_>>();
+            let mut columns = row.split('\t').collect::<Vec<_>>();
+            let advisor =
+                if let Some(value) = columns.last().and_then(|s| s.strip_prefix("advisor=")) {
+                    if !matches!(value, "panel" | "antigravity" | "gemini") {
+                        return Err(INVALID.into());
+                    }
+                    columns.pop();
+                    value.to_owned()
+                } else {
+                    String::new()
+                };
+            let route = if let Some(mode) = columns.last().and_then(|s| s.strip_prefix("route=")) {
+                if !matches!(mode, "interactive" | "local" | "auto" | "paid" | "manual") {
+                    return Err(INVALID.into());
+                }
+                columns.pop();
+                mode.to_owned()
+            } else {
+                String::new()
+            };
+            let local_steps =
+                if let Some(value) = columns.last().and_then(|s| s.strip_prefix("tools=")) {
+                    let limit = value
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|n| (2..=6).contains(n))
+                        .ok_or(INVALID)?;
+                    columns.pop();
+                    limit
+                } else {
+                    0
+                };
+            let advisory = columns.len() == 14 && columns.last() == Some(&"advisory");
+            if advisory {
+                columns.pop();
+            }
+            let (lease, held) =
+                if let Some(item) = columns.last().and_then(|s| s.strip_prefix("lease=")) {
+                    let (key, ttl) = item.split_once(':').ok_or(INVALID)?;
+                    let sec = ttl
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&s| s <= 1800)
+                        .ok_or(INVALID)?;
+                    if !valid_id(key) {
+                        return Err(INVALID.into());
+                    }
+                    columns.pop();
+                    (key.to_string(), sec)
+                } else {
+                    (String::new(), 0)
+                };
             let [
                 id,
                 state,
@@ -162,6 +249,12 @@ impl Snapshot {
                     .ok_or(INVALID)
             };
             result.steps.push(Step {
+                advisor,
+                lease,
+                held,
+                local_steps,
+                route,
+                advisory,
                 id: id.to_string(),
                 state: state.to_string(),
                 provider: provider.to_string(),
@@ -261,6 +354,51 @@ impl Snapshot {
             })
             .collect()
     }
+    // Graphs created outside the canvas and expanded subflows can share
+    // coordinates. Reflow only the live projection, never the stored graph.
+    fn display_positions(&self) -> Vec<(i32, i32)> {
+        let positions: Vec<_> = self.steps.iter().map(|s| (s.x, s.y)).collect();
+        if !positions.iter().enumerate().any(|(i, &(x, y))| {
+            positions[..i]
+                .iter()
+                .any(|&(a, b)| x.abs_diff(a) < 208 && y.abs_diff(b) < 112)
+        }) {
+            return positions;
+        }
+        let n = self.steps.len();
+        let mut levels = vec![0usize; n];
+        let mut degree = vec![0usize; n];
+        let mut children = vec![Vec::new(); n];
+        for &(a, b) in &self.links {
+            children[a].push(b);
+            degree[b] += 1
+        }
+        let mut ready: Vec<_> = (0..n).filter(|&i| degree[i] == 0).collect();
+        while let Some(i) = ready.pop() {
+            for &j in &children[i] {
+                levels[j] = levels[j].max(levels[i] + 1);
+                degree[j] -= 1;
+                if degree[j] == 0 {
+                    ready.push(j)
+                }
+            }
+        }
+        let mut columns = vec![Vec::new(); n];
+        for (i, level) in levels.into_iter().enumerate() {
+            columns[level].push(i);
+        }
+        let mut result = vec![(0, 0); n];
+        for (level, rows) in columns.iter_mut().enumerate() {
+            rows.sort_by_key(|&i| positions[i].1);
+            for (row, &i) in rows.iter().enumerate() {
+                result[i] = (
+                    level as i32 * 310,
+                    (row as i32 * 2 + 1 - rows.len() as i32) * 92,
+                );
+            }
+        }
+        result
+    }
     fn graph(&self) -> String {
         let field = |s: &str| {
             let v = s.replace(char::is_control, " ");
@@ -284,16 +422,25 @@ impl Snapshot {
             self.steps.len(),
             self.links.len()
         );
-        for (s, parent) in self.steps.iter().zip(self.agent_parents()) {
+        for ((s, parent), (x, y)) in self
+            .steps
+            .iter()
+            .zip(self.agent_parents())
+            .zip(self.display_positions())
+        {
             let _ = write!(
                 g,
                 "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 field(&s.id),
-                field(&s.label),
+                field(&if s.held == 0 {
+                    s.label.clone()
+                } else {
+                    format!("{} · 보관 중", s.label)
+                }),
                 field(&s.provider),
                 field(&s.state),
-                s.x,
-                s.y,
+                x,
+                y,
                 field(&s.attempt),
                 field(parent),
                 field(&s.model)
@@ -442,7 +589,8 @@ impl Feed {
         // across selections so clicking does not reorder the terminal grid.
         let mut visible = vec![];
         if snap.steps.get(selected).is_some_and(|s| {
-            !s.attempt.is_empty()
+            s.held == 0
+                && !s.attempt.is_empty()
                 && s.state != "ready"
                 && (!s.provider.is_empty() || s.kind == "check")
         }) {
@@ -450,6 +598,7 @@ impl Feed {
         }
         for (i, s) in snap.steps.iter().enumerate() {
             if visible.len() < PANES
+                && s.held == 0
                 && !visible.contains(&i)
                 && s.state == "running"
                 && !s.attempt.is_empty()

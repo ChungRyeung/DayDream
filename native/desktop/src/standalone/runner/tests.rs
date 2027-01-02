@@ -1,5 +1,21 @@
 use super::*;
 #[test]
+fn focus_retains_the_live_role_and_question_jump() {
+    let mut r = fixture();
+    r.tab = Tab::Focus;
+    assert!(r.pick(1));
+    assert!(r.tab == Tab::Focus && r.step().unwrap().id == "d2");
+    r.snap.steps[0].state = "question".into();
+    let page = r.page();
+    assert!(
+        page.actions
+            .iter()
+            .any(|(_, k, _)| *k == "rt.focus.question")
+    );
+    assert!(work::Form::parse(page.frame(1).strip_prefix("FORM\t").unwrap()).is_some());
+    assert_eq!(work::ALT_NAV, [37, 7, 25, 18, 26, 27, 14]);
+}
+#[test]
 fn session_and_candidate_controls_fit_the_native_form() {
     let mut r = fixture();
     for p in [
@@ -158,6 +174,7 @@ fn approval_is_only_visible_for_a_matching_complete_diff() {
     runner.snap.digest = "0".repeat(64);
     assert!(!runner.can_apply());
     runner.digest = runner.snap.digest.clone();
+    runner.decision.allow_fixture();
     assert!(runner.can_apply());
     assert!(
         runner

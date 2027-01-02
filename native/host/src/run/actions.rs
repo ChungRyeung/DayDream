@@ -21,6 +21,7 @@ impl Run {
             || n.kind != "Agent"
             || rec.calls >= rec.flow.max_calls
             || !crate::direct::supported(n.field("provider"))
+            || !n.allows_mode("paid")
         {
             return Err("PAID_BLOCKED".into());
         }
@@ -86,6 +87,12 @@ impl Run {
         }
         let n = &rec.flow.nodes[i];
         let agent = n.kind == "Agent";
+        if agent
+            && (op == "launch" && !n.allows_mode("interactive")
+                || op == "generate" && !n.allows_mode("local"))
+        {
+            return Err("ROLE_ROUTE_BLOCKED".into());
+        }
         if rec.flow.scope == "read_only" && matches!(op, "launch" | "check") {
             return Err("READ_ONLY".into());
         }
@@ -100,14 +107,20 @@ impl Run {
                 return Err("비용 계획이 있는 실행에서는 대화형 CLI를 정산할 수 없습니다.".into());
             }
             ("launch", _) if agent => self.open_terminal(i, root, values)?,
-            ("generate", []) if agent && matches!(provider.as_str(), "ollama" | "lmstudio") => {
-                let prompt = self.task(i)?;
+            ("generate", [] | [_])
+                if agent && matches!(provider.as_str(), "ollama" | "lmstudio") =>
+            {
+                let limit = inference::output_tokens(n);
+                let prompt = self.local_prompt(i, values)?;
                 self.record.charge_call(i, &attempt, false)?;
+                if self.record.flow.nodes[i].config.get("localSteps").is_some() {
+                    self.record.steps[i].tools.generated();
+                }
                 if !self.record.flow.cost_plan.is_null() {
                     self.save()?;
                 }
                 Activity::Worker(Job::spawn(move |stop| {
-                    inference::generate(&provider, &model, &prompt, stop)
+                    inference::generate(&provider, &model, &prompt, limit, stop)
                 }))
             }
             ("check", [tool, target @ ..])
@@ -137,11 +150,12 @@ impl Run {
     }
     pub(super) fn console(&mut self, i: usize) -> Result<&mut Live> {
         match self.active.get_mut(&i).map(|a| &mut a.kind) {
+            Some(Activity::Pty(p)) if p.parked.is_some() => Err("TERMINAL_PARKED".into()),
             Some(Activity::Pty(p)) => Ok(p),
             _ => Err("TERMINAL_CLOSED".into()),
         }
     }
-    fn step(&mut self, root: &Path, op: &str, args: &[&str]) -> Result<String> {
+    pub(super) fn step(&mut self, root: &Path, op: &str, args: &[&str]) -> Result<String> {
         let [id, values @ .., attempt] = args else {
             return Err("NODE_AND_ATTEMPT_REQUIRED".into());
         };
@@ -151,6 +165,59 @@ impl Run {
             return Err("STALE_ATTEMPT".into());
         }
         let node = &self.record.flow.nodes[i];
+        // A parked console is not a saved conversation. Keep its attempt ID
+        // and only rotate the live PC attachment so stale input cannot cross.
+        let mut values = values;
+        if let Some(Active {
+            kind: Activity::Pty(p),
+            start,
+            ..
+        }) = self.active.get_mut(&i)
+        {
+            if matches!(op, "input" | "resize" | "park" | "reattach") && !p.lease.is_empty() {
+                let Some((&key, rest)) = values.split_last() else {
+                    return Err("STALE_ATTACHMENT".into());
+                };
+                if key != p.lease {
+                    return Err("STALE_ATTACHMENT".into());
+                }
+                values = rest;
+            }
+            if matches!(op, "park" | "reattach") && values.is_empty() {
+                let detach = op == "park";
+                let now = Instant::now();
+                if p.parked.is_some() == detach
+                    || p.parked.is_some_and(|t| t <= now)
+                    || p.attempt != *attempt
+                    || !self.record.bot.is_empty()
+                {
+                    return Err("STALE_ATTACHMENT".into());
+                }
+                let limit = *start + std::time::Duration::from_secs(self.record.flow.timeout_sec);
+                if now >= limit {
+                    return Err("TIMEOUT".into());
+                }
+                p.lease = nonce()?;
+                p.parked = detach.then_some(limit.min(now + std::time::Duration::from_secs(300)));
+                self.excerpts.remove(&i);
+                self.record.team.log(
+                    if detach { "parked" } else { "reattached" },
+                    "PC",
+                    id,
+                    if detach {
+                        "참여 CLI 보관"
+                    } else {
+                        "참여 CLI 재연결"
+                    },
+                    attempt,
+                );
+                self.save()?;
+                return Ok("OK".into());
+            }
+            if p.parked.is_some() && !matches!(op, "stop" | "task") {
+                return Err("TERMINAL_PARKED".into());
+            }
+        }
         let can_write =
             s.ready() || matches!(self.active.get(&i).map(|a| &a.kind), Some(Activity::Pty(_)));
         match (op, values) {
@@ -190,16 +257,40 @@ impl Run {
                 return Ok(response);
             }
             ("paid", [id]) => return self.paid(i, id),
+            ("advice-options", []) => return self.advice_options(i),
+            ("advice-preview", [choice, text]) => return self.advice_preview(i, choice, text),
+            ("advice-send", [ticket, "approve-once"]) => return self.advice_send(i, ticket),
+            ("excerpt", []) if can_write => return self.capture_excerpt(i),
+            ("local-info", []) => return self.local_info(i),
+            ("local-plan", [tool]) if can_write => return self.local_plan(i, tool),
+            ("local-run", [key]) if can_write => return self.local_execute(root, i, key),
+            ("adopt-preview", [key, mode, text]) if can_write => {
+                return self.review_excerpt(i, key, mode, text);
+            }
+            ("adopt", [key]) if can_write => return self.adopt_excerpt(root, i, key),
             ("launch" | "generate" | "check", _) => self.start(i, root, op, values)?,
             ("input", [text]) => {
                 if dd_pty::looks_secret(text) {
                     return Err("SECRET_BLOCKED".into());
                 }
+                // Keep the interrupt key available even when a local pin
+                // has expired. Do not infer approval from a task match.
+                if *text != "\x03" {
+                    self.guard_role_input(i, text)?;
+                }
+                let packet = text.strip_suffix('\r').filter(|v| !v.is_empty()).map(|v| {
+                    v.strip_prefix("\x1b[200~")
+                        .and_then(|s| s.strip_suffix("\x1b[201~"))
+                        .unwrap_or(v)
+                });
+                let exact = packet.is_some_and(|p| self.task(i).is_ok_and(|body| body == p));
                 let live = self.console(i)?;
                 if live.placed && text.len() > 1 && text.ends_with('\r') {
                     return Err("TTY_ALREADY_STAGED".into());
                 }
                 live.console.input(text)?;
+                let submitted = exact || live.placed && live.task_placed && *text == "\r";
+                live.task_placed = false;
                 if live.placed && matches!(*text, "\r" | "\x03") {
                     live.placed = false;
                     self.record.team.log(
@@ -213,6 +304,17 @@ impl Run {
                         },
                         attempt,
                     );
+                    self.save()?;
+                }
+                if text.ends_with('\r') || *text == "\x03" {
+                    self.record.local_event(
+                        i,
+                        if *text == "\x03" { "interrupt" } else { "sent" },
+                        false,
+                    );
+                    if submitted {
+                        self.record.dispatch(i, "sent", None)
+                    }
                     self.save()?;
                 }
                 return Ok("OK".into());
@@ -234,6 +336,25 @@ impl Run {
                 s.set("waiting")
             }
             ("rewind", []) => self.rewind(i)?,
+            ("skip-review", [])
+                if node.kind == "Agent"
+                    && node.role() == "review"
+                    && node.config["required"] == false
+                    && self.record.flow.stop_at.as_ref() != Some(&node.id)
+                    && matches!(s.state.as_str(), "ready" | "waiting" | "failed")
+                    && !self.active.contains_key(&i) =>
+            {
+                let s = &mut self.record.steps[i];
+                s.reset()?;
+                s.note.clear();
+                s.answer.clear();
+                s.set("skipped");
+                self.quotes.remove(&i);
+                self.bookmarks.remove(&i);
+                self.record
+                    .team
+                    .log("skip-review", "PC", id, "선택 리뷰 생략", attempt);
+            }
             ("retry", [])
                 if matches!(node.kind.as_str(), "Agent" | "Check")
                     && !matches!(
@@ -270,6 +391,7 @@ impl Run {
                 } else {
                     s.set("ready")
                 }
+                self.record.local_event(i, "answer", false);
             }
             ("edit" | "propose", _) if can_write => self.edit(i, op, values)?,
             ("complete", [text])
@@ -279,6 +401,7 @@ impl Run {
             {
                 if node.kind == "Check"
                     && (node.config["requireTool"] == true
+                        || !targets::ids(&self.record.flow)?.is_empty()
                         || node.config["redGreen"] == true
                         || !self.record.groups.is_empty()
                         || self.record.flow.sources(id, "retry").iter().any(|&(j, _)| {
@@ -302,14 +425,39 @@ impl Run {
         Ok("OK".into())
     }
     pub fn call(&mut self, root: &Path, op: &str, args: &[&str]) -> Result<String> {
+        self.finish_rejection()?;
+        if matches!(self.state(), "reject_pending" | "rejected")
+            && !matches!(
+                op,
+                "status"
+                    | "decision"
+                    | "targets"
+                    | "withdraw"
+                    | "events"
+                    | "read"
+                    | "files"
+                    | "diff"
+                    | "graph"
+                    | "cost"
+                    | "candidate"
+                    | "candidates"
+            )
+        {
+            return Err("REJECTION_ACTIVE".into());
+        }
+        self.policy_action(op, args)?;
         if op == "team" {
             return self.team_command(args);
+        }
+        if op == "advice-result" {
+            return self.advice_result(args);
         }
         if self.team_busy()
             && !matches!(
                 op,
                 "events"
                     | "status"
+                    | "targets"
                     | "cost"
                     | "cost_pending"
                     | "terminal"
@@ -333,6 +481,29 @@ impl Run {
         let rec = &self.record;
         match (op, args) {
             ("status", []) => return Ok(self.status(false)),
+            ("status", ["tui"]) => {
+                let status = self.status(false);
+                let mut lines = status.lines();
+                let mut result = lines.next().unwrap_or_default().to_owned();
+                for ((line, step), node) in lines.zip(&rec.steps).zip(&rec.flow.nodes) {
+                    let detail = if step.state == "question" {
+                        &step.question
+                    } else {
+                        &step.log
+                    };
+                    result.push_str(&format!(
+                        "\n{line}\t{}\t{}",
+                        node.kind,
+                        one(&detail.chars().take(1024).collect::<String>())
+                    ));
+                }
+                return Ok(result);
+            }
+            ("decision", []) => return self.decision_info(),
+            (action @ ("reject" | "renew" | "withdraw"), [key]) => return self.decide(action, key),
+            ("targets", []) => return self.target_report(),
+            ("offline", []) => return Ok(jobs::offline::summary()),
+            ("accept-existing", [key]) => return self.accept_existing(key),
             ("status", ["ports"]) => return Ok(self.status(true)),
             ("cost", []) => return rec.cost_history(),
             ("cost_pending", []) => return self.pending_costs(),
@@ -341,7 +512,20 @@ impl Run {
             ("candidate", [id]) => return self.candidate(id, None),
             ("candidate", [id, path]) => return self.candidate(id, Some(path)),
             ("choose", [id, digest]) => self.choose(id, digest)?,
+            ("choose", [id, digest, raw]) => {
+                let paths = raw.lines().map(String::from).collect::<Vec<_>>();
+                self.choose_files(id, digest, Some(&paths))?
+            }
+            ("candidate-plan", [id, digest, raw]) => {
+                let group = self.group_idx(id)?;
+                if self.group_work[group].preview()?.0 != *digest {
+                    return Err("CANDIDATE_CHANGED".into());
+                }
+                let paths = raw.lines().map(String::from).collect::<Vec<_>>();
+                return self.selection_summary(Some(group), &paths);
+            }
             ("events", []) => return Ok(rec.history()),
+            ("transfers", []) => return Ok(rec.delivery_log()),
             ("graph", []) => {
                 return serde_json::to_string_pretty(&rec.flow).map_err(|_| "INVALID_FLOW".into());
             }
@@ -351,7 +535,8 @@ impl Run {
             ("diff", []) => {
                 let (hash, diff) = self.workspace.preview()?;
                 let key = if matches!(self.workspace.state(), "applied" | "undone")
-                    || (rec.state == "review" && rec.checked == hash)
+                    || (matches!(rec.state.as_str(), "review" | "reject_pending" | "rejected")
+                        && rec.checked == hash)
                 {
                     &rec.digest
                 } else {
@@ -382,7 +567,15 @@ impl Run {
                 if key != rec.checked || diff.is_empty() {
                     return Err("STALE_OR_EMPTY".into());
                 }
+                rec.require_targets(&key)?;
+                rec.require_existing_consent()?;
+                rec.require_decision()?;
                 let result = self.workspace.apply(&key);
+                if result.is_ok()
+                    && let Some(i) = self.flow().nodes.iter().position(|n| n.kind == "Apply")
+                {
+                    self.record.dispatch(i, "applied", None);
+                }
                 self.advance()?;
                 self.save()?;
                 result?

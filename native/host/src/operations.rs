@@ -1,12 +1,14 @@
 //! User-authorized scripts and receipt-bound checks. Never re-run a process on restart.
 use super::*;
 use serde::{Deserialize, Serialize};
+mod events;
 #[derive(Default)]
 pub(super) struct Ops {
     active: HashMap<String, Running>,
     tickets: HashMap<String, Ticket>,
 }
 struct Ticket {
+    rule: events::Rule,
     run: String,
     node: String,
     key: String,
@@ -16,6 +18,7 @@ struct Ticket {
     ext: String,
 }
 struct Running {
+    hook: Option<events::Rule>,
     job: jobs::Job,
     folder: PathBuf,
     record: Report,
@@ -84,34 +87,29 @@ pub(super) fn hooks(r: &Run, node: &str) -> Result<Vec<String>> {
     if r.pending_selection() {
         return Err("SELECT_CANDIDATE_FIRST".into());
     }
-    if r.flow().scope == "read_only" || !r.bot().is_empty() || !r.flow().local_only {
+    if r.flow().scope == "read_only" || !r.bot().is_empty() {
         return Err("LOCAL_PC_ONLY".into());
     }
-    let n = &r.flow().nodes[r.flow().idx(node)?];
+    let index = r.flow().idx(node)?;
+    let n = &r.flow().nodes[index];
     if n.kind != "Agent" {
         return Err("SELECT_AGENT_NODE".into());
     }
-    let mut sources = vec![n];
+    if !n.local_agent() {
+        return Err("LOCAL_PC_ONLY".into());
+    }
     for (i, _) in r.flow().sources(node, "settings") {
         let source = &r.flow().nodes[i];
-        if source.kind == "Settings" && r.step_state(&source.id)? == "done" {
-            sources.push(source)
+        if source.kind != "Settings" || r.step_state(&source.id)? != "done" {
+            return Err("SETTINGS_NOT_READY".into());
         }
     }
-    let mut keys = vec![];
-    for source in sources {
-        for name in source.config["hooks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str())
-        {
-            if !keys.contains(&name.to_string()) {
-                keys.push(name.to_string())
-            }
-        }
-    }
-    Ok(keys)
+    Ok(crate::expand::effective_settings(r.flow(), index)?["hooks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect())
 }
 fn configured(r: &Run) -> bool {
     r.bot().is_empty()
@@ -122,13 +120,33 @@ fn configured(r: &Run) -> bool {
 }
 impl Core {
     pub(super) fn action(&mut self, id: &str, op: &str, args: &[&str]) -> Result<String> {
-        if matches!(op, "quote" | "paid") {
+        if matches!(
+            op,
+            "apply"
+                | "undo"
+                | "rewind"
+                | "renew"
+                | "reject"
+                | "cancel"
+                | "retry"
+                | "edit"
+                | "propose"
+        ) {
+            crate::review::guard_batch(
+                &self.dir,
+                self.runs.get(id).ok_or("RUN_NOT_FOUND")?.workspace().root(),
+            )?;
+        }
+        self.scoped_action(id, op, args)
+    }
+    pub(crate) fn scoped_action(&mut self, id: &str, op: &str, args: &[&str]) -> Result<String> {
+        if matches!(op, "quote" | "paid" | "advice-preview" | "advice-send") {
             crate::budget::allow(self, self.runs.get(id).ok_or("RUN_NOT_FOUND")?)?;
         }
         if self.ops.active.contains_key(id)
             && !matches!(
                 op,
-                "status" | "cost" | "diff" | "read" | "files" | "terminal" | "events"
+                "status" | "targets" | "cost" | "diff" | "read" | "files" | "terminal" | "events"
             )
         {
             return Err("JOB_PENDING".into());
@@ -140,16 +158,30 @@ impl Core {
                 | "launch"
                 | "generate"
                 | "paid"
+                | "advice-options"
+                | "advice-preview"
+                | "advice-send"
                 | "auto"
                 | "complete"
                 | "edit"
                 | "propose"
                 | "apply"
+                | "accept-existing"
+                | "excerpt"
+                | "adopt-preview"
+                | "adopt"
+                | "local-info"
+                | "local-plan"
+                | "local-run"
+                | "renew"
+                | "reject"
+                | "withdraw"
                 | "choose"
                 | "answer"
                 | "question"
                 | "retry"
                 | "rewind"
+                | "skip-review"
         ) {
             sessions::require_open(r)?;
         }
@@ -164,7 +196,11 @@ impl Core {
             let plan = Plan {
                 node: node.to_string(),
                 attempt: r.attempt(node)?.into(),
-                tool: tool.to_string(),
+                tool: if jobs::offline::configured(tool) && !tool.starts_with("docker-") {
+                    format!("docker-{tool}")
+                } else {
+                    tool.to_string()
+                },
             };
             save(&r.folder().join("post-plan.json"), &plan)?;
         }
@@ -214,6 +250,7 @@ impl Core {
             }
             p.tool
         };
+        let tool = jobs::offline::runner(&tool)?.to_owned();
         if !matches!(
             tool.as_str(),
             "python" | "pytest" | "cargo" | "node" | "vitest"
@@ -222,6 +259,9 @@ impl Core {
         }
         let folder = r.folder().join(format!("verify-{}", nonce()?));
         let copy = r.workspace().test_copy(&folder, true)?;
+        let selected = r.policy_check(&tool, &folder).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&folder);
+        })?;
         let hash = copy.hash.clone();
         let record = Report {
             kind: "post".into(),
@@ -235,14 +275,17 @@ impl Core {
         let cwd = folder.clone();
         let helper = self.root.join(crate::JOB_BIN);
         let timeout = r.flow().timeout_sec;
+        let targets = r.post_targets()?;
         let job = jobs::Job::spawn(move |stop| {
-            let result = jobs::check(&helper, &cwd, &tool, timeout, stop)?;
+            let result = jobs::policy_check(&helper, &cwd, &tool, &selected, timeout, stop)?;
             copy.verify_inputs()?;
+            crate::run::check_post_targets(&tool, &selected.tests, &result.0, &targets)?;
             Ok(result)
         });
         self.ops.active.insert(
             id.into(),
             Running {
+                hook: None,
                 job,
                 folder,
                 record,
@@ -265,10 +308,15 @@ impl Core {
                 Ok("stopping".into())
             }
             ("hook", ["list", id, node]) => {
-                Ok(hooks(self.runs.get(*id).ok_or("RUN_NOT_FOUND")?, node)?.join("\n"))
+                events::list(&self.dir, self.runs.get(*id).ok_or("RUN_NOT_FOUND")?, node)
+            }
+            ("hook", ["policy", id, node, key, rest @ ..]) => {
+                let r = self.runs.get(*id).ok_or("RUN_NOT_FOUND")?;
+                events::config(&self.dir, r, node, key, rest)
             }
             ("hook", [mode, id, node, name, rest @ ..]) => {
                 let r = self.runs.get(*id).ok_or("RUN_NOT_FOUND")?;
+                r.policy_guard()?;
                 sessions::require_open(r)?;
                 if self.active() >= 16
                     || r.state() == "cancelled"
@@ -285,14 +333,19 @@ impl Core {
                     .ok_or("HOOK_NOT_BOUND")?;
                 let (ext, src) = resources::script(&self.dir, &key)?;
                 let hash = r.workspace().preview()?.0;
+                let rule = events::check(&self.dir, r, node, &key, &hash)?;
                 let attempt = r.attempt(node)?.to_owned();
                 self.ops.tickets.retain(|_, t| t.expires > Instant::now());
                 if *mode == "preview" && rest.is_empty() && self.ops.tickets.len() < 64 {
                     let ticket = nonce()?;
-                    let display = format!("{ticket}\n{key} · {ext} · {hash}\n{src}");
+                    let display = format!(
+                        "{ticket}\n{}\n{key} · {ext} · {hash}\n{src}",
+                        rule.describe()
+                    );
                     self.ops.tickets.insert(
                         ticket,
                         Ticket {
+                            rule,
                             run: id.to_string(),
                             node: node.to_string(),
                             key,
@@ -309,6 +362,7 @@ impl Core {
                 };
                 let t = self.ops.tickets.remove(*ticket).ok_or("HOOK_APPROVAL")?;
                 if t.run != *id
+                    || t.rule != rule
                     || t.node != *node
                     || t.key != key
                     || t.attempt != attempt
@@ -331,12 +385,13 @@ impl Core {
                 drop(script);
                 let record = Report {
                     kind: "hook".into(),
-                    source: format!("{node} {key}"),
+                    source: format!("{} {key}", rule.describe()),
                     state: "running".into(),
                     hash,
                     time: epoch(),
                     log: String::new(),
                 };
+                events::record(&self.dir, r, &rule, "running", &record.hash)?;
                 report(r, &record)?;
                 let cwd = folder.clone();
                 let helper = self.root.join(crate::JOB_BIN);
@@ -346,6 +401,7 @@ impl Core {
                 self.ops.active.insert(
                     id.to_string(),
                     Running {
+                        hook: Some(rule),
                         job,
                         folder,
                         record,
@@ -390,6 +446,9 @@ impl Core {
             .into();
             rec.log = log(&v.map(|v| v.0).unwrap_or_else(|e| e));
             rec.time = epoch();
+            if let Some(rule) = &a.hook {
+                let _ = events::record(&self.dir, r, rule, &rec.state, &rec.hash);
+            }
             // Only the freshly allocated sibling of this run's changes folder.
             if a.folder.parent() == Some(r.folder())
                 && a.folder

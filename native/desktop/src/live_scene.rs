@@ -105,7 +105,9 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
         ink,
     );
     let first_button = m.live_buttons()[0].1.x;
-    let title = if graph.saved {
+    let title = if graph.run == "studio" {
+        tr("독립 CLI", "Independent CLI")
+    } else if graph.saved {
         tr("저장본 · 읽기 전용", "Saved · Read only")
     } else if l.control {
         tr("라이브 스튜디오", "Live studio")
@@ -261,10 +263,10 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
     let panes = m.live_panes();
     let highlight = |i| if i == m.selected { accent } else { edge };
     let linked = l.slot_for(m.selected);
-    p.rect(0., 53., mid - 4., 39., surface);
-    p.rect(0., 91., mid - 4., 1., edge);
+    p.rect(g.x, 53., g.w, 39., surface);
+    p.rect(g.x, 91., g.w, 1., edge);
     text(
-        Area::new(13., 54., g.w - 19., 37.),
+        Area::new(g.x + 13., 54., g.w - 19., 37.),
         &format!(
             "▣  {}   ·   {}   /   {}",
             tr("실행 당시 배선", "Run wiring"),
@@ -294,7 +296,9 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
         true,
         accent,
     );
-    let label = if graph.saved {
+    let label = if graph.run == "studio" {
+        tr("독립 CLI", "Solo CLI")
+    } else if graph.saved {
         tr("저장된 구성", "Saved graph")
     } else if l.roster {
         tr("스웜", "Swarm")
@@ -302,7 +306,12 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
         tr("참여 CLI", "Sessions")
     };
     let width: f32 = if graph.saved { 103. } else { 92. };
-    let tab = Area::new(mid + 12., 61., width.min((rb.x - mid - 18.).max(0.)), 27.);
+    let tab = Area::new(
+        m.cli_left() + 12.,
+        61.,
+        width.min((rb.x - m.cli_left() - 18.).max(0.)),
+        27.,
+    );
     card(
         tab,
         if m.focus == Focus::Terminals {
@@ -344,7 +353,7 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
         let r = Area::new(g.x + 46., 94., g.w - 53., g.y - 99.);
         card(r, edge, if m.contrast { bg } else { 0x202124 });
         text(
-            Area::new(10., r.y + r.h * 0.5 - 20., 35., 22.),
+            Area::new(g.x + 10., r.y + r.h * 0.5 - 20., 35., 22.),
             tr("스웜", "Team"),
             11.,
             true,
@@ -362,7 +371,7 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
             l.tree.agents.to_string()
         };
         text(
-            Area::new(15., r.y + r.h * 0.5, 31., 22.),
+            Area::new(g.x + 15., r.y + r.h * 0.5, 31., 22.),
             &count,
             12.,
             true,
@@ -518,8 +527,13 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
             };
             let start = Wiring::anchor(left, 1, output);
             let end = Wiring::anchor(right, 0, input);
-            let primary = a == m.selected || b == m.selected;
-            let c = wire_tint(label);
+            let delivered = !parent && l.wiring.delivered.contains(&(a, output, b, input));
+            let primary = delivered || a == m.selected || b == m.selected;
+            let c = if delivered {
+                0x59d6ae
+            } else {
+                wire_tint(label)
+            };
             let color = if primary || m.contrast {
                 c
             } else {
@@ -531,7 +545,13 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                 end,
                 color,
                 parent || matches!(label, "workspace" | "settings" | "answer"),
-                if primary { 2.2 } else { 1.45 },
+                if delivered {
+                    3.4
+                } else if primary {
+                    2.2
+                } else {
+                    1.45
+                },
             );
         };
         for &(a, output, b, input) in &l.wiring.links {
@@ -929,6 +949,10 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
                     "ready" if n.provider == "manual" => {
                         tr("결과를 직접 입력하세요.", "Submit your result manually.")
                     }
+                    "ready" if graph.run == "studio" => tr(
+                        "카드에서 CLI를 시작하세요.",
+                        "Start this console on its card.",
+                    ),
                     "ready" if matches!(n.provider.as_str(), "ollama" | "lmstudio") => tr(
                         "선택 후 작업 내용에서 모델을 실행하세요.",
                         "Select this role to run the local model.",
@@ -1038,12 +1062,22 @@ pub(super) fn paint(p: &Painter, m: &Preview, l: &Live) -> Result<()> {
             )
         }
     } else if panes.is_empty() {
-        let r = Area::new(mid + 10., 97., m.width - mid - 24., m.height - 159.);
+        let r = Area::new(
+            m.cli_left() + 10.,
+            97.,
+            m.cli_width() - 24.,
+            m.height - 159.,
+        );
         card(r, edge, terminal);
         text(
             Area::new(r.x + 19., r.y + 16., r.w - 35., 31.),
             if graph.saved {
                 tr("저장된 워크플로우", "Saved workflow")
+            } else if graph.run == "studio" {
+                tr(
+                    "독립 CLI · 카드를 선택하세요",
+                    "Independent CLI · Choose a card",
+                )
             } else if l.roster {
                 tr("스웜 · 역할과 하위 작업", "Swarm · Roles and delegates")
             } else {

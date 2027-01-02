@@ -7,6 +7,7 @@ pub(super) struct BotGrant {
     binding: String,
     pub scope: String,
     pub(super) epoch: String,
+    retractable: std::collections::BTreeMap<String, (String, Instant)>,
 }
 impl BotGrant {
     pub(super) fn new(name: &str, binding: String, scope: &str) -> Result<Self, String> {
@@ -18,6 +19,7 @@ impl BotGrant {
             binding,
             scope: scope.into(),
             epoch: secret().map_err(|e| e.1)?,
+            retractable: Default::default(),
         })
     }
     pub fn invalidate(&mut self) -> bool {
@@ -38,6 +40,17 @@ impl BotGrant {
         }
         value["epoch"] = self.epoch.clone().into();
         value["scope"] = self.scope.clone().into();
+        if self.scope != "manage" {
+            value.as_object_mut().ok_or(STALE)?.remove("inbox");
+        } else if value["inbox"].is_object() {
+            let ids = self
+                .retractable
+                .iter()
+                .filter(|(_, (_, deadline))| *deadline > Instant::now())
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>();
+            value["inbox"]["retractable"] = json!(ids);
+        }
         Ok(value)
     }
     pub fn action(
@@ -50,19 +63,64 @@ impl BotGrant {
         struct Action {
             epoch: String,
             op: String,
+            #[serde(default)]
+            item: String,
+            #[serde(default)]
+            answer: String,
+            #[serde(default)]
+            request: String,
         }
         let input: Action = serde_json::from_slice(body).map_err(|_| BAD)?;
         if !matches(&self.epoch, &input.epoch) {
             return Err(STALE);
         }
+        if !input.request.is_empty() && (input.request.len() < 16 || !valid(&input.request)) {
+            return Err(BAD);
+        }
         match input.op.as_str() {
-            "run" if self.scope != "view" => {}
-            "pause" | "resume" if self.scope == "manage" => {}
+            "run" if self.scope != "view" && input.item.is_empty() && input.answer.is_empty() => {}
+            "pause" | "resume"
+                if self.scope == "manage" && input.item.is_empty() && input.answer.is_empty() => {}
+            "rule-pause" | "rule-resume" | "inbox-answer" | "inbox-retract"
+                if self.scope == "manage"
+                    && input.item.len() == 32
+                    && input.item.bytes().all(|b| b.is_ascii_hexdigit())
+                    && input.answer.len() <= 1024
+                    && (input.op == "inbox-answer" || input.answer.is_empty()) => {}
             _ => return Err(DENY),
         }
         // Rotate before delivery, including ambiguous failures or disconnects.
         self.epoch = secret()?;
-        call("bot-access", &[&self.name, &self.binding, &input.op]).map_err(|_| STALE)?;
+        self.retractable
+            .retain(|_, (_, until)| *until > Instant::now());
+        if input.item.is_empty() {
+            call("bot-access", &[&self.name, &self.binding, &input.op]).map_err(|_| STALE)?;
+        } else if input.op == "inbox-retract" {
+            let (token, _) = self.retractable.remove(&input.item).ok_or(STALE)?;
+            call(
+                "bot-access",
+                &[&self.name, &self.binding, &input.op, &input.item, &token],
+            )
+            .map_err(|_| STALE)?;
+        } else {
+            let result = call(
+                "bot-access",
+                &[
+                    &self.name,
+                    &self.binding,
+                    &input.op,
+                    &input.item,
+                    &input.answer,
+                ],
+            )
+            .map_err(|_| STALE)?;
+            if input.op == "inbox-answer" {
+                self.retractable.insert(
+                    input.item,
+                    (result, Instant::now() + Duration::from_secs(10)),
+                );
+            }
+        }
         Ok(json!({"done":true}))
     }
 }
@@ -128,6 +186,11 @@ impl Mobile {
             }
             ("share", [id, ..]) => {
                 core.shareable(fields)?;
+                let version = if fields.get(1) == Some(&"workflow") {
+                    workflow::binding(core, id)?
+                } else {
+                    String::new()
+                };
                 let text = self.pc(cmd, fields)?;
                 if let Some(g) = self
                     .target(fields.get(2).copied())?
@@ -135,6 +198,7 @@ impl Mobile {
                     .iter_mut()
                     .find(|g| g.run == *id)
                 {
+                    g.version = version;
                     g.controllable = core.runs.get(*id).is_some_and(crate::Run::remote_eligible)
                 }
                 Ok(text)
@@ -144,11 +208,15 @@ impl Mobile {
     }
 }
 pub(super) fn dispatch(core: &mut crate::Core, op: &str, args: &[&str]) -> Result<String, String> {
+    if let ("bot-access", [name, binding, verb, item, answer]) = (op, args) {
+        return core.inbox_mobile(name, binding, verb, item, answer);
+    }
     if let ("bot-access", [name, binding, verb]) = (op, args) {
         let status = core.bot_status(name, binding)?;
         return match *verb {
             "state" => Ok(status.to_string()),
-            "run" | "pause" | "resume" => core.bot_command(&[verb, name]),
+            "pause" => core.bot_command(&["pause-main", name]),
+            "run" | "resume" => core.bot_command(&[verb, name]),
             _ => Err("PC_ONLY".into()),
         };
     }
@@ -164,13 +232,29 @@ pub(super) fn dispatch(core: &mut crate::Core, op: &str, args: &[&str]) -> Resul
                 && r.folder().join("post-plan.json").is_file())
     });
     match op {
+        "mobile-plan" | "mobile-branch" | "mobile-new" => workflow::run(core, op, args),
+        "mobile-note" if !pc_only => workflow::annotate(core, args),
+        "reject" | "withdraw" if !pc_only => core.call(op, args),
         "apply" if pc_only => Err("PC_ONLY".into()),
-        "status" if pc_only => {
+        "status" => {
             let body = core.call(op, args)?;
             let (head, nodes) = body.split_once('\n').ok_or("INVALID_STATUS")?;
-            Ok(format!("{head}\tpc-approval\n{nodes}"))
+            let (input, output) = core
+                .runs
+                .get(id)
+                .ok_or("PC_ONLY")?
+                .usage()
+                .iter()
+                .fold((0u64, 0u64), |(i, o), (_, _, a, b)| {
+                    (i.saturating_add(*a), o.saturating_add(*b))
+                });
+            let guard = if pc_only { "\tpc-approval" } else { "" };
+            Ok(format!("{head}{guard}\ttokens={input},{output}\n{nodes}"))
         }
-        "status" | "diff" | "answer" | "apply" | "undo" => core.call(op, args),
+        "answer" if core.runs.get(id).is_some_and(crate::Run::remote_eligible) => {
+            core.call(op, args)
+        }
+        "diff" | "apply" | "undo" => core.call(op, args),
         "cancel" | "start-local" | "restage" if args.len() == 1 => {
             let run = core
                 .runs

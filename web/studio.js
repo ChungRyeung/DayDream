@@ -22,6 +22,7 @@ const names = {
 }
 const reasons = {
   STUDIO_PC_ONLY: '이 PC에서 직접 열어 주세요.',
+  CLAUDE_LAUNCH_PERMISSION_REQUIRED: 'Claude Code의 제품 내 사용 권한을 확인한 뒤 다시 시작하세요.',
   NATIVE_VIEW_UNAVAILABLE: '이 PC에서 네이티브 실행 창을 사용할 수 없습니다. 기존 스튜디오를 계속 사용하세요.',
   NATIVE_VIEW_EXPIRED: '네이티브 창 연결이 만료되었습니다. 최신 실행 또는 저장 버전을 확인하고 다시 열어 주세요.',
   NATIVE_VIEW_DENIED: '현재 실행 또는 저장한 흐름은 이 PC의 네이티브 창에 연결할 수 없습니다.',
@@ -119,6 +120,15 @@ function layout() {
 }
 const statusKey = (s) => [s.id, s.state, s.pid, s.reason, s.exit,s.placed,s.submitted].join()
 const active = (s) => s.state === 'running' || s.state === 'starting'
+// Session leases only return control of an existing process. New conversations,
+// including restored histories, always require a fresh launch decision.
+export function studioLaunchPermission(provider, lease, ask = text => window.confirm(text)) {
+  if (provider !== 'claude' || lease) return {}
+  const question = globalThis.document?.documentElement?.lang === 'en'
+    ? 'Use your own account. Confirm your right to run Claude Code in this environment under the applicable Anthropic terms. Typed content can be sent to the provider. Continue?'
+    : '본인 계정과 이 환경에서 Claude Code를 실행할 권한이 있습니까? 제품 내 실행에 필요한 Anthropic 약관을 확인한 경우에만 시작하세요. 직접 입력한 내용이 전송될 수 있습니다.'
+  return ask(question) ? { claudePermission: true } : null
+}
 
 export function savedLease(store,key,consumed) {
   let item
@@ -738,9 +748,11 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     update()
   }
   const leaseName=s=>'daydream.parked.'+s.role
-  async function start(s,lease,conversation,ticket) {
+  async function start(s,lease,conversation,ticket,confirmed) {
     if(typeof lease!=='string')lease=undefined
     if (active(s) || s.state === 'closing' || s.launching) return
+    const permission = confirmed ?? studioLaunchPermission(s.provider, lease)
+    if (!permission) return
     if (s.id || s.term) await close(s)
     if (!owns(s) || active(s)) return
     const epoch = ++s.epoch,
@@ -830,9 +842,10 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
       s.launching=true
       let launched
       try{
+        const options = { owner: who, cols, rows, ...permission, ...(lease?{lease}:{}), ...(conversation?{conversation}:{}) }
         launched=s.target
-          ? await post(lease?'/studio/reattach':'/studio/attach', { owner: who, target: s.target, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}),...(ticket?{ticket}:{}) })
-          : await post(lease?'/studio/reconnect':'/studio/start', { owner: who, role: s.role, cols, rows,...(lease?{lease}:{}),...(conversation?{conversation}:{}) })
+          ? await post(lease?'/studio/reattach':'/studio/attach', { ...options, target: s.target, ...(ticket?{ticket}:{}) })
+          : await post(lease?'/studio/reconnect':'/studio/start', { ...options, role: s.role })
         if (s.epoch !== epoch || !owns(s)) {
           await post('/studio/close', { owner: who, id: launched.id }).catch(() => {})
           return
@@ -1021,6 +1034,7 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     root.hidden = false
     if (!slots.size) {
       root.innerHTML = layout()
+      button('side').setAttribute('aria-keyshortcuts', 'F10')
       participants = createParticipants({
         root: $('.st-participants'),
         pick:pickRole,
@@ -1135,8 +1149,12 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
         return canvas()
       case 'side':
         return panel($('.st-work').classList.contains('st-wide'))
-      case 'all':
-        return Promise.all([...slots.values()].map(s=>start(s)))
+      case 'all': {
+        const pending = [...slots.values()].filter(s => !active(s) && s.state !== 'closing' && !s.launching)
+        const permissions = pending.map(s => studioLaunchPermission(s.provider))
+        if (permissions.includes(null)) return
+        return Promise.all(pending.map((s, i) => start(s, undefined, undefined, undefined, permissions[i])))
+      }
       case 'end':
         return Promise.all([...slots.values()].map(close))
       case 'start':
@@ -1234,6 +1252,11 @@ export function createStudio({ root, get, post, toast, current, runs, focus, can
     reader.pump()
   })
   return { open, sync, reset, follow, hide,
+    isOpen:()=>!root.hidden,
+    showIndependent(){
+      if(root.hidden)open()
+      if(mode!=='cli')showMode('cli')
+    },
     live:()=>!root.hidden&&live?.runId===run?.id?live:null,
     showRole(id){
       if(root.hidden)open(true,id)

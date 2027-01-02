@@ -14,7 +14,7 @@ type Port = {
   entries(): Iterable<Entry>
   current(id:string): Entry | undefined
   independent?(request:object,lease?:string):Entry
-  attach(owner:string, target:Binding, cols:number, rows:number): Entry
+  attach(owner:string, target:Binding, cols:number, rows:number, claudePermission?:true): Entry
   resume(owner:string, target:Binding, lease:string, cols:number, rows:number): Entry
   park(s:Entry, native:boolean, retiring?:boolean): {lease:string; expires:number}
   preview(s:Entry): string
@@ -107,14 +107,14 @@ export class NativeTerminal {
   }
 
   /** Attach only to a pending interactive call. Never launch a parallel shell. */
-  async attach(target:Binding,cols=100,rows=28):Promise<Ready> {
+  async attach(target:Binding,cols=100,rows=28,claudePermission?:true):Promise<Ready> {
     const t=binding.parse(target)
     const old=this.#locate(t)
     if(old&&(old.owner!==this.#owner||old.parked))throw new Problem(409,'TTY_IN_USE')
     for (const s of this.#port.entries()) {
       if(s.owner===this.#owner&&!active(s))void this.#port.release(s)
     }
-    const s=this.#port.attach(this.#owner,t,cols,rows)
+    const s=this.#port.attach(this.#owner,t,cols,rows,claudePermission)
     const handle=ready(s)
     if(s.state==='starting')await new Promise<void>(resolve=>{
       const finish=()=>{
@@ -188,12 +188,12 @@ export class NativeTerminal {
       return {link,parked,reason:s.reason,until:s.parked?.expires}
     })
   }
-  openIndependent(role:string,cols:number,rows:number,conversation?:object,saved?:NativeHandle){
+  openIndependent(role:string,cols:number,rows:number,conversation?:object,saved?:NativeHandle,claudePermission?:true){
     this.independent()
     if(!this.#port.independent)denied()
     const s=saved&&this.#port.current(saved.session)
     if(saved&&(!s||s.target||!s.parked?.native||s.role!==role||ready(s).generation!==saved.generation))stale()
-    return ready(this.#port.independent({role,owner:this.#owner,cols,rows,conversation},s?.parked?.lease))
+    return ready(this.#port.independent({role,owner:this.#owner,cols,rows,conversation,claudePermission},s?.parked?.lease))
   }
   resize(h:NativeHandle,cols:number,rows:number){
     const s=this.#owned(h)

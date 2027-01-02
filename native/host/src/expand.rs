@@ -3,16 +3,20 @@
 #![forbid(unsafe_code)]
 mod library;
 mod nested;
+mod output;
 mod runtime;
+mod settings;
 use crate::{
     Result,
     flow::{Edge, Flow, Node},
     valid_id,
 };
 pub use library::{library, resolve};
+pub(crate) use output::project_output;
 pub use runtime::{evaluate, repeat, response, validate_runtime};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
+pub(crate) use settings::effective_settings;
 use std::collections::{BTreeMap, BTreeSet};
 const INVALID: &str = "INVALID_FLOW";
 const LIMIT: &str = "FLOW_LIMIT";
@@ -128,6 +132,20 @@ fn node_keys(v: &Value) -> Result<()> {
                     "orchestrator",
                     "task",
                     "context",
+                    "effort",
+                    "executionMode",
+                    "outputTokens",
+                    "localSteps",
+                    "localCheck",
+                    "localDetail",
+                    "research",
+                    "inheritance",
+                    "skillsMode",
+                    "memoryIdsMode",
+                    "contextMode",
+                    "hooksMode",
+                    "modelMode",
+                    "memoryIds",
                 ],
             )?;
         }
@@ -405,6 +423,9 @@ pub fn expand(raw: &str) -> Result<Flow> {
     }
     let mut flow: Flow = serde_json::from_str(raw).map_err(|_| INVALID)?;
     let doc: Value = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    if doc.get("stopAt").is_some_and(|id| !id.is_string()) {
+        return Err("INVALID_OUTPUT".into());
+    }
     if doc.get("costPlan").is_some_and(Value::is_null) {
         return Err(dd_client::cost::INVALID.into());
     }
@@ -480,6 +501,7 @@ pub fn expand(raw: &str) -> Result<Flow> {
             "fragments",
             "resolved",
             "executionVersion",
+            "stopAt",
         ],
     )?;
     for n in doc["nodes"].as_array().ok_or(INVALID)? {
@@ -559,7 +581,8 @@ pub fn expand(raw: &str) -> Result<Flow> {
                 return Err("BRANCH_DEPENDENCY".into());
             }
         }
-        let had_review = flow.nodes.iter().any(|n| n.role() == "review");
+        let required_review = |n: &Node| n.role() == "review" && n.config["required"] != false;
+        let had_review = flow.nodes.iter().any(required_review);
         flow.nodes.retain(|n| !dropped.contains(&n.id));
         // Static v1 choices have already been validated against the complete
         // price list. Keep the cap and remove only unreachable agent rates.
@@ -575,7 +598,7 @@ pub fn expand(raw: &str) -> Result<Flow> {
                 .into_iter()
                 .all(|s| parts(s).is_ok_and(|(id, _)| !dropped.contains(id)))
         });
-        if had_review && !flow.nodes.iter().any(|n| n.role() == "review") {
+        if had_review && !flow.nodes.iter().any(required_review) {
             return Err("BRANCH_REVIEW_REQUIRED".into());
         }
         flow.validate()?;

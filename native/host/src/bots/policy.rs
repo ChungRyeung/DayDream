@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub(super) struct Policy {
+    pub(super) inbox: super::inbox::Inbox,
     pub id: String,
     pub legacy: String,
     pub migration: String,
@@ -166,20 +167,21 @@ impl Bot {
         self.error.clear();
         Ok(())
     }
-    fn binding(&self) -> Result<String> {
+    pub(super) fn binding(&self) -> Result<String> {
         if self.policy.id.is_empty()
             || !self.policy.legacy.is_empty()
             || !self.memory.is_empty()
             || self.auto
             || self.flow.local_only
             || self.flow.paid()
+            || self.flow.pc_output_or_tools()
+            || self.flow.has_resources()
             || self.flow.nodes.iter().any(|n| {
-                (n.kind == "Agent" && !matches!(n.field("provider"), "ollama" | "lmstudio"))
-                    || crate::flow::RESOURCE_FIELDS.iter().any(|(field, _)| {
-                        n.config
-                            .get(field)
-                            .is_some_and(|x| !x.as_array().is_some_and(Vec::is_empty))
-                    })
+                !n.field("executionMode").is_empty()
+                    || (n.kind == "Agent" && !n.local_agent())
+                    || n.config["postTest"] == true
+                    || n.config["research"] == true
+                    || !matches!(n.field("advisor"), "" | "off")
             })
         {
             return Err("PC_ONLY".into());
@@ -265,7 +267,7 @@ impl Core {
             serde_json::json!({"name":name,"enabled":b.enabled,"next":b.next,
            "schedule":schedule,"state":run.map(Run::state),"blocked":!b.error.is_empty(),
            "changed":b.policy.changed,"limit":b.policy.limit,"used":used,
-           "history":history,"interval":b.minutes>0}),
+           "history":history,"interval":b.minutes>0,"inbox":b.policy.inbox.mobile()}),
         )
     }
 }

@@ -16,7 +16,7 @@ PC 명령은 `mobile enable https://host [이전기기ID]`, `mobile legacy`, `mo
 - 프로필의 `.native-v1/endpoint`에 포트, 서비스 PID와 토큰이 순서대로 들어 있다. 호스트는 `127.0.0.1`과 해당 포트를 쓰고 `Authorization: Bearer <토큰>`을 보낸다. `Origin` 또는 `Sec-Fetch-Site`가 있으면 거절한다. POST는 `Content-Type: application/json`을 사용한다.
 - 기본 조회는 읽기 전용이다. `GET /api/flows`에서 불변 버전별 ID를 얻고 `GET /api/flows/{id}`, `/versions`, `/versions/1`로 요약을 읽는다. `POST /api/flows/validate`와 `/api/flows/plan`은 `{"graph": …}` 형태의 그래프를 최대 1 MiB까지 받아 검토한다. 실제 실행을 시작하지 않는다.
 - `GET /api/runs`에서 실행 ID를 얻는다. `GET /api/runs/{id}/live`에는 참여 노드, 상태 변경 기록 최대 128개, 대기 질문 ID가 포함된다. 같은 실행의 `/context`, `/hooks`, `/checks`는 참조 자료와 검사 상태를 요약한다. 질문 원문은 PC 화면에서 확인한다.
-- 아래 실행 변경 요청은 `GET /api/health`의 `pcControl.epoch` 값을 `X-DayDream-Control` 헤더에 넣고 요청마다 새로운 UUID를 `Idempotency-Key`로 보낸다. 서비스 재시작 후에는 토큰과 epoch를 다시 읽고 상태를 확인한다. 같은 키로 같은 경로와 본문을 다시 보내면 현재 상태만 반환한다. 본문 변경 또는 오래된 상태는 HTTP 409로 거절한다. 서비스 실행당 성공한 변경 요청을 4,096개까지 기억하고 이후에는 429로 중지한다.
+- 아래 실행 변경 요청은 `GET /api/health`의 `pcControl.epoch` 값을 `X-DayDream-Control` 헤더에 넣고 요청마다 새로운 UUID를 `Idempotency-Key`로 보낸다. 서비스 재시작 후에는 토큰과 epoch를 다시 읽고 상태를 확인한다. 성공한 요청과 같은 키·경로·본문을 다시 보내면 현재 상태만 반환한다. 오류 또는 결과 미확인 요청은 자동 재전송하지 않는다. 본문 변경 또는 오래된 상태는 HTTP 409로 거절한다. 접수된 요청은 실패를 포함해 프로필에 4,096건까지 기록한다. 한도에 도달하면 신규 요청에 429를 반환한다.
 
 | POST 경로 | 본문 | 동작 |
 |---|---|---|
@@ -27,11 +27,14 @@ PC 명령은 `mobile enable https://host [이전기기ID]`, `mobile legacy`, `mo
 | `/api/runs/{id}/retry/preview` | `{"stateVersion":17,"role":"code"}` | 실패 또는 결과 대기 중인 역할의 재시도 계획 요약과 planHash를 반환한다. |
 | `/api/runs/{id}/retry` | `{"stateVersion":17,"role":"code","planHash":"…"}` | 미리보기의 실행 상태와 시도 번호가 유효하면 해당 노드를 새 시도로 준비한다. 외부 호출과 실행 시작은 PC에 남긴다. |
 
-`GET /api/requests/{key}`에서 이번 세션의 변경 처리 여부를 확인한다. `GET /api/runs/snapshot`의 cursor 값으로 `GET /api/events?after=값`을 요청하고 다음 조회부터 globalId를 사용한다. 실행 하나의 `/api/runs/{id}/events`는 seq로 이어서 읽는다. JSON과 연결을 다시 여는 유한한 SSE 응답을 지원한다. 전체 4,096건, 실행별 128건을 넘어서면 전체 상태를 다시 읽는다. `/api/providers`, `/api/lifecycle`, `/api/ui/questions`와 각 실행의 `/diff`, `/final`, `/corrections`는 원문을 숨긴 현황을 반환한다.
+`GET /api/requests/{key}`에서 서비스 재시작 전후의 변경 처리 여부를 확인한다. `GET /api/runs/snapshot`의 cursor 값으로 `GET /api/events?after=값`을 요청하고 다음 조회부터 globalId를 사용한다. 실행 하나의 `/api/runs/{id}/events`는 seq로 이어서 읽는다. JSON과 연결을 다시 여는 유한한 SSE 응답을 지원한다. 전체 4,096건, 실행별 128건을 넘어서면 전체 상태를 다시 읽는다. `/api/providers`, `/api/lifecycle`, `/api/ui/questions`와 각 실행의 `/diff`, `/final`, `/corrections`는 원문을 숨긴 현황을 반환한다.
 
 이 호환 API에는 봇 실행 제어, 터미널 키 입력, 모델 호출, 훅 실행, 승인, 적용 또는 Undo 권한이 없다. 해당 작업에는 네이티브 화면의 기존 권한 절차를 사용한다. 구형 클라이언트는 일부 경로와 반환 필드만 호환된다.
 
 ## 실행과 봇 권한
+
+페어링 코드는 5분 동안 유효하다. 연결은 최대 30일이며 PC 서비스가 중단되면 연결 정보와 권한도 사라진다. 휴대폰에서 재접속하면 보류 요청부터 확인한다. 네트워크가 끊어진 상태에서 명령이나 승인 요청을 쌓아 두지 않는다. 새 사본에는 원본 적용 권한이 넘어가지 않는다. 반려 직후 10초 이내에 철회할 수 있다. 봇의 추가 규칙과 질문은 PC가 해당 항목을 관리 기기에 공개한 경우에만 제어한다.
+
 
 `mobile status`에서 12자리 기기 ID를 확인한다. `mobile share RUN SCOPE DEVICE`로 공유할 실행을 추가하거나 해당 권한만 바꾸고 `mobile unshare RUN DEVICE`로 회수한다. 휴대폰에서 ‘공유된 실행’을 선택하면 해당 건의 최신 상태만 불러온다. 실행을 바꾸면 이전 검토와 답변 입력은 초기화된다. 다른 기기가 같은 실행을 변경하면 이전 승인 정보도 만료된다. 일반 실행과 봇의 공유는 독립적이다. PC 전용 실행, 유료 API 실행과 봇 실행 원문은 공유하지 않는다.
 
@@ -42,7 +45,9 @@ PC 명령은 `mobile enable https://host [이전기기ID]`, `mobile legacy`, `mo
 | `review` | 적용 전후 변경 내역 |
 | `approve`, `undo` | 변경 내역과 해당 작업 한 종류 |
 | `control` | 로컬 실행 계속, 취소, 종료한 작업을 새 사본으로 준비, 질문 응답 |
-| `full` | 허용된 작업 전체. 로컬 제어 제한은 유지 |
+| `workflow` | PC가 공유한 버전의 실행 계획 확인, 새 사본 또는 역할별 분기 만들기 |
+| `decide` | 변경 검토, 줄 의견, 반려, 반려 철회 |
+| `full` | 기존 조회·답변·검토·승인·Undo와 로컬 제어. 새 버전 실행과 반려 권한은 별도로 부여한다. |
 
 실행 제어는 모든 에이전트가 Ollama 또는 LM Studio이며 첨부 스킬, 컨텍스트, 훅이 없는 경우에만 허용한다. 실행 계속은 일반 로컬 진행 엔진을 사용한다. 직접 CLI 입력, 외부 검사기 호출 및 결제가 필요한 단계는 PC에서 처리한다. 새 사본은 제어 권한으로만 열린다. 검토 후 상태와 SHA-256이 일치할 때만 120초간 한 번 사용할 수 있는 승인 또는 Undo 티켓이 발급된다. 적용 후 실행할 외부 검사가 등록되어 있으면 PC에서 적용한다.
 

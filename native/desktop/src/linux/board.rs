@@ -123,6 +123,8 @@ enum Drag {
 }
 #[derive(Default)]
 pub(super) struct Board {
+    palette: Option<usize>,
+    delivered: std::collections::HashSet<usize>,
     pub(super) title: String,
     nodes: Vec<Node>,
     links: Vec<Edge>,
@@ -132,8 +134,69 @@ pub(super) struct Board {
     live: bool,
 }
 impl Board {
+    pub(super) fn start_drop(&mut self, key: usize) {
+        self.palette = Some(key);
+    }
+    pub(super) fn keyboard(&mut self, ctx: &egui::Context) -> Option<String> {
+        use egui::Key;
+        if self.live || self.nodes.is_empty() {
+            return None;
+        }
+        ctx.input(|i| {
+            if i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command {
+                return None;
+            }
+            let selected = self.nodes.iter().position(|n| n.selected);
+            if i.modifiers.shift && i.key_pressed(Key::F10) {
+                return Some(format!(
+                    "context\t{}\t0\t0\t{}",
+                    selected.unwrap_or(0),
+                    usize::from(selected.is_some())
+                ));
+            }
+            if i.key_pressed(Key::Home) || i.key_pressed(Key::End) {
+                let index = if i.key_pressed(Key::Home) {
+                    0
+                } else {
+                    self.nodes.len() - 1
+                };
+                return Some(format!("pick\t{index}\t0\t0\t0"));
+            }
+            if i.key_pressed(Key::Enter)
+                && let Some(n) = selected
+            {
+                return Some(format!("edit\t{n}\t0\t0\t0"));
+            }
+            for (key, cmd) in [
+                (Key::C, "compare"),
+                (Key::A, "add"),
+                (Key::Delete, "delete"),
+                (Key::Escape, "clear"),
+            ] {
+                if i.key_pressed(key) {
+                    return Some(format!("{cmd}\t0\t0\t0\t-"));
+                }
+            }
+            let step = if i.modifiers.shift { 40 } else { 8 };
+            let (x, y) = [
+                (Key::ArrowLeft, (-step, 0)),
+                (Key::ArrowRight, (step, 0)),
+                (Key::ArrowUp, (0, -step)),
+                (Key::ArrowDown, (0, step)),
+            ]
+            .into_iter()
+            .find_map(|(k, v)| i.key_pressed(k).then_some(v))?;
+            if let Some(n) = selected {
+                Some(format!("move\t{n}\t{x}\t{y}\t-"))
+            } else {
+                self.pan -= vec2(x as f32 * 3., y as f32 * 3.);
+                None
+            }
+        })
+    }
     pub(super) fn reset_input(&mut self) {
-        self.drag = None
+        self.drag = None;
+        self.palette = None
     }
     pub(super) fn load(&mut self, raw: &str) -> Option<()> {
         let mut it = raw.split('\t');
@@ -207,8 +270,13 @@ impl Board {
             })
             .collect();
         self.links.clear();
+        self.delivered.clear();
         for e in &g.edges {
             for item in e.label.split(" · ") {
+                if item.starts_with("✓ ") {
+                    self.delivered.insert(self.links.len());
+                }
+                let item = item.strip_prefix("✓ ").unwrap_or(item);
                 let (out, input) = item.split_once(" → ").unwrap_or((item, item));
                 let a = self.nodes[e.from].bind(1, out);
                 let b = self.nodes[e.to].bind(0, input);
@@ -526,6 +594,34 @@ impl Board {
             });
         }
         let at = world(pointer);
+        if !self.live {
+            if let Some(key) = self.palette {
+                if ui.input(|i| i.pointer.any_released()) {
+                    self.palette = None;
+                    if rect.contains(pointer) {
+                        return Some(format!("drop\t0\t{}\t{}\t{key}", at.x as i32, at.y as i32));
+                    }
+                } else if rect.contains(pointer) {
+                    p.text(
+                        pointer,
+                        Align2::LEFT_TOP,
+                        tr("＋ 여기에 추가", "+ Drop here"),
+                        FontId::proportional(14.),
+                        c.primary,
+                    );
+                }
+            }
+            if res.secondary_clicked() {
+                let target = self.hit(at).map(|(i, _)| i);
+                return Some(format!(
+                    "context\t{}\t{}\t{}\t{}",
+                    target.unwrap_or(0),
+                    at.x as i32,
+                    at.y as i32,
+                    usize::from(target.is_some())
+                ));
+            }
+        }
         if res.clicked() || res.double_clicked() {
             if let Some((i, _)) = self.hit(at) {
                 let op = if res.double_clicked() {
@@ -534,7 +630,7 @@ impl Board {
                     } else {
                         "edit"
                     }
-                } else if ui.input(|v| v.modifiers.shift) {
+                } else if ui.input(|v| v.modifiers.shift || v.modifiers.ctrl) {
                     "toggle"
                 } else {
                     "pick"
@@ -629,6 +725,16 @@ impl Board {
         let mut occupied = std::collections::HashSet::with_capacity(self.links.len() * 2);
         let hit = self.hit(at);
         let mut wire_selected = false;
+        let rects = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let a = screen(position(i));
+                let b = screen(position(i) + vec2(W, n.height()));
+                [a.x, a.y, b.x, b.y]
+            })
+            .collect::<Vec<_>>();
         for (k, &(a, b, from, to)) in self.links.iter().enumerate() {
             occupied.insert((a, 1, from));
             occupied.insert((b, 0, to));
@@ -638,22 +744,31 @@ impl Board {
                 continue;
             }
             let port = self.nodes[a].ports[1].get(from).map_or("", String::as_str);
-            let tone = wire_tone(c, port);
-            let bright = self.nodes[a].selected || self.nodes[b].selected;
+            let delivered = self.live && self.delivered.contains(&k);
+            let tone = if delivered { c.ok } else { wire_tone(c, port) };
+            let bright = delivered || self.nodes[a].selected || self.nodes[b].selected;
             let stroke = Stroke::new(
-                if bright { 2.4_f32 } else { 1.9_f32 },
+                if delivered {
+                    3.4_f32
+                } else if bright {
+                    2.4_f32
+                } else {
+                    1.9_f32
+                },
                 tone.gamma_multiply(if bright { 1. } else { 0.68 }),
             );
-            let curve = egui::epaint::CubicBezierShape::from_points_stroke(
-                [x, x + d, y - d, y],
-                false,
-                C::TRANSPARENT,
-                stroke,
-            );
+            let lane = self.links[..k]
+                .iter()
+                .filter(|&&(i, j, _, _)| i == a && j == b)
+                .count();
+            let path = crate::wiring::route((x.x, x.y), (y.x, y.y), a, b, &rects, lane)
+                .into_iter()
+                .map(|(u, v)| Pos2::new(u, v))
+                .collect::<Vec<_>>();
             if !self.live
                 && res.clicked()
                 && hit.is_none()
-                && curve.flatten(Some(0.7)).windows(2).any(|v| {
+                && path.windows(2).any(|v| {
                     let d = v[1] - v[0];
                     let alpha = ((pointer - v[0]).dot(d) / d.length_sq().max(0.0001)).clamp(0., 1.);
                     pointer.distance_sq(v[0] + alpha * d) < 36.
@@ -664,14 +779,9 @@ impl Board {
             }
             if tone == c.live || tone == c.violet {
                 let (dash, gap) = if tone == c.live { (4., 5.) } else { (11., 4.) };
-                p.extend(egui::Shape::dashed_line(
-                    &curve.flatten(Some(0.7)),
-                    stroke,
-                    dash,
-                    gap,
-                ));
+                p.extend(egui::Shape::dashed_line(&path, stroke, dash, gap));
             } else {
-                p.add(curve);
+                p.add(egui::Shape::line(path, stroke));
             }
         }
         if !wire_selected && res.clicked() && !res.double_clicked() && hit.is_none() && !self.live {

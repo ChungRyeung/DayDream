@@ -1,12 +1,14 @@
 //! Git supplies local branch and worktree commit snapshots only. Import into
 //! an existing selected draft through the same role and attempt guard as edit.
 use super::*;
+mod files;
+pub(crate) use files::private_git;
 use std::{
     io::Read,
     process::{Command, Stdio},
     thread,
 };
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(super) fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut cmd = Command::new(jobs::resolve("git.exe")?);
     cmd.env_clear();
     for var in ["SystemRoot", "TEMP", "TMP", "WINDIR"] {

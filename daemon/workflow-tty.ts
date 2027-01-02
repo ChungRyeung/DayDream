@@ -577,9 +577,13 @@ export class WorkflowTTY {
       original:t.request.files.map(f=>({path:f.path,hash:sha(f.content)})),
       writable:files.filter(p=>!t.request.readOnly?.includes(p))}
   }
-  bind(b: Binding, session: string, detach: () => void | Promise<void>): Connection {
+  bind(b: Binding, session: string, detach: () => void | Promise<void>, claudePermission?: true): Connection {
     const t = this.get(b)
     if (!t.interactive || t.claimed) throw new Problem(409, 'TTY_IN_USE')
+    // A custom role name or a conversation-history choice cannot authorize a launch.
+    // Check the live provider before claiming the session, never a client-supplied label.
+    if (t.profile.provider === 'claude' && !claudePermission)
+      throw new Problem(403, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
     const prompt = interactivePrompt(t.request)
     t.claimed = session
     t.detach = detach

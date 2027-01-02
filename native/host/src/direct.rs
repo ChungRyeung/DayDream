@@ -190,6 +190,15 @@ impl Request {
         Self::limited(profile, model, prompt, None)
     }
     fn limited(profile: &Profile, model: &str, prompt: &str, cap: Option<u64>) -> Checked<Self> {
+        Self::for_task(profile, model, prompt, cap, Task::parse(prompt, profile)?)
+    }
+    fn for_task(
+        profile: &Profile,
+        model: &str,
+        prompt: &str,
+        cap: Option<u64>,
+        task: Task,
+    ) -> Checked<Self> {
         let output = cap.unwrap_or(MAX_OUTPUT);
         if !(256..=MAX_OUTPUT).contains(&output) {
             return Err("DIRECT_PRICE_REQUIRED".into());
@@ -200,7 +209,6 @@ impl Request {
         if prompt.len() > 256 * 1024 || prompt.contains('\0') || !profile.safe(prompt) {
             return Err(BLOCKED.into());
         }
-        let task = Task::parse(prompt, profile)?;
         let (instructions, schema, format) = task.contract()?;
         let cat = profile.catalog;
         let mut url = cat.url.to_string();
@@ -247,8 +255,63 @@ pub fn preview(provider: &str, model: &str, prompt: &str, cap: Option<u64>) -> C
     let profile = Profile::resolve(provider)?;
     Ok(Request::limited(&profile, model, prompt, cap)?.preview())
 }
+pub(crate) const ADVICE: &str = "Answer the owner's one question concisely in the owner's language. Give suggestions only, no tools, project access, commands, changes or approvals. Return JSON with one string field named summary.";
 
-fn agent() -> Agent {
+/// A prepared request stays in memory only. The second profile check at
+/// dispatch binds approval to the same dedicated key and model policy.
+pub(crate) struct Advice {
+    req: Request,
+    profile: Profile,
+    model: String,
+    exact: bool,
+}
+impl Advice {
+    pub(crate) fn prepare(
+        provider: &str,
+        model: &str,
+        prompt: &str,
+        cap: Option<u64>,
+    ) -> Checked<Self> {
+        let profile = Profile::resolve(provider)?;
+        let req = Request::for_task(&profile, model, prompt, cap, Task::advice())?;
+        Ok(Self {
+            req,
+            profile,
+            model: model.into(),
+            exact: cap.is_some(),
+        })
+    }
+    pub(crate) fn preview(&self) -> String {
+        self.req.preview()
+    }
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.profile == other.profile
+            && self.req.body == other.req.body
+            && self.req.url == other.req.url
+    }
+    pub(crate) fn send(self, stop: &AtomicBool) -> Checked<(String, u64, u64)> {
+        active(stop)?;
+        let provider = self.profile.catalog.provider;
+        provider_gate(provider)?;
+        if self.profile != Profile::resolve(provider)? {
+            return Err("PROFILE_CHANGED".into());
+        }
+        let response = send(&self.profile, &self.req, stop)?;
+        active(stop)?;
+        if self.exact
+            && response[if provider == "gemini-api" {
+                "modelVersion"
+            } else {
+                "model"
+            }] != self.model
+        {
+            return Err("DIRECT_MODEL_MISMATCH".into());
+        }
+        reply::decode(&self.profile, &self.req.task, &self.model, response)
+    }
+}
+
+pub(crate) fn agent() -> Agent {
     let tls = TlsConfig::builder()
         .provider(if cfg!(target_os = "linux") {
             TlsProvider::Rustls

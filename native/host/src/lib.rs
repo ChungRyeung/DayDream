@@ -5,6 +5,8 @@ mod bots;
 mod budget;
 mod catalog;
 mod compat;
+mod console;
+mod decisions;
 mod direct;
 mod expand;
 mod flow;
@@ -13,8 +15,10 @@ mod inference;
 mod jobs;
 mod mobile;
 mod operations;
+mod outbox;
 mod preferences;
 mod project;
+mod project_policy;
 mod resources;
 mod review;
 mod run;
@@ -127,6 +131,8 @@ fn save<T: serde::Serialize>(p: &Path, value: &T) -> Result<()> {
 }
 
 struct Core {
+    consoles: console::Pool,
+    bot_polls: bots::poll::Polls,
     ops: operations::Ops,
     profile: Profile,
     root: PathBuf,
@@ -171,7 +177,9 @@ impl Core {
         }
         let bots = bots::Bots::load(&dir)?;
         Ok(Self {
+            consoles: Default::default(),
             ops: operations::Ops::default(),
+            bot_polls: Default::default(),
             profile,
             root: root.into(),
             dir,
@@ -182,7 +190,7 @@ impl Core {
         })
     }
     fn active(&self) -> usize {
-        self.runs.values().map(Run::count).sum::<usize>() + self.ops.count()
+        self.runs.values().map(Run::count).sum::<usize>() + self.ops.count() + self.consoles.count()
     }
     fn create(&mut self, mut flow: Flow, bot: String) -> Result<String> {
         flow.bind(&self.dir)?;
@@ -223,7 +231,32 @@ impl Core {
         Ok(())
     }
     fn call(&mut self, op: &str, args: &[&str]) -> Result<String> {
+        if op == "studio" {
+            if args.first() == Some(&"open") && self.active() >= 16 {
+                return Err("CAPACITY".into());
+            }
+            return self.consoles.call(&self.root, &self.dir, args);
+        }
+        if op == "outbox" {
+            return outbox::command(self, args);
+        }
         match (op, args) {
+            ("request", [key]) if key.len() == 32 => outbox::command(self, &["get", key]),
+            ("request", [key]) => Ok(compat::control::Controls::load(self)?
+                .receipt(self, key)?
+                .to_string()),
+            ("preview", [raw, "routes"]) => {
+                let flow = expand::resolve(&self.dir, &self.profile, raw)?;
+                project_policy::bind(&self.dir, &flow)?;
+                flow.route_preview()
+            }
+            ("start", [raw, choices]) => {
+                let mut flow = expand::resolve(&self.dir, &self.profile, raw)?;
+                flow.select_routes(choices)?;
+                let id = self.create(flow, String::new())?;
+                self.runs.get_mut(&id).ok_or("RUN_NOT_FOUND")?.arm_routes();
+                Ok(id)
+            }
             ("start", [raw]) => self.create(
                 expand::resolve(&self.dir, &self.profile, raw)?,
                 String::new(),
@@ -240,8 +273,15 @@ impl Core {
                     .join("\n"))
             }
             ("preview", [raw]) => {
-                serde_json::to_string_pretty(&expand::resolve(&self.dir, &self.profile, raw)?)
-                    .map_err(|_| "INVALID_FLOW".into())
+                let flow = expand::resolve(&self.dir, &self.profile, raw)?;
+                project_policy::bind(&self.dir, &flow)?;
+                serde_json::to_string_pretty(&flow).map_err(|_| "INVALID_FLOW".into())
+            }
+            ("project-output", [raw, id]) => {
+                let output = expand::project_output(raw, id)?;
+                let flow = expand::resolve(&self.dir, &self.profile, &output)?;
+                project_policy::bind(&self.dir, &flow)?;
+                Ok(output)
             }
             ("info", []) => {
                 let names = ["codex", "claude", "ollama"]
@@ -271,13 +311,19 @@ impl Core {
             ("models", [name]) if direct::supported(name) => Ok(direct::models(name)?.join("\n")),
             ("models", [name]) => Ok(inference::models(name)?.join("\n")),
             ("resource", fields) => resources::command(&self.dir, op, fields),
+            // `decision RUN` is the approval record. Board commands always
+            // include a verb and a project, never shadow the run query.
+            ("board", fields) | ("decision", fields @ [_, _, ..]) => self.decisions(fields),
             ("bot", fields) => self.bot_command(fields),
             ("subflow", fields) => expand::library(&self.dir, &self.profile, fields),
             ("preferences", fields) => preferences::command(&self.dir, fields),
+            ("policy", fields) => project_policy::command(self, fields),
             ("session", fields) => self.session(fields),
+            ("replay", fields) => self.replay(fields),
             ("usage", fields) if !fields.is_empty() => usage::command(self, fields),
             ("legacy" | "library", fields) => self.library(op, fields),
             ("git", fields) => self.project(fields),
+            ("workspace", fields) => self.workspace_command(fields),
             ("review", fields) => self.review_command(fields),
             ("team", [_, "consult", ..]) if self.active() >= 16 => Err("CAPACITY".into()),
             ("read", [id, node, file]) => self
@@ -313,9 +359,10 @@ impl Core {
                 self.shutdown = true;
                 Ok("OK".into())
             }
-            ("generate" | "launch" | "paid" | "check" | "auto", _) if self.active() >= 16 => {
-                Err("CAPACITY".into())
-            }
+            (
+                "generate" | "launch" | "paid" | "check" | "auto" | "local-run" | "advice-send",
+                _,
+            ) if self.active() >= 16 => Err("CAPACITY".into()),
             (_, [id, fields @ ..]) => self.action(id, op, fields),
             _ => Err("INVALID_REQUEST".into()),
         }
@@ -336,7 +383,11 @@ fn authorize(req: &Request, port: u16, key: &str) -> bool {
 }
 fn rpc(req: &Request, call: impl FnOnce(&str, &[&str]) -> Result<String>) -> Response {
     let result = match serde_json::from_slice::<(String, Vec<String>)>(&req.body) {
-        Ok((op, args)) if args.len() <= 12 => {
+        // The dashboard adds call purpose and local hour after the page.
+        // Only its read-only desk query has this larger wire format.
+        Ok((op, args))
+            if args.len() <= 12 || (op == "usage" && args.len() == 14 && args[0] == "desk") =>
+        {
             call(&op, &args.iter().map(String::as_str).collect::<Vec<_>>())
         }
         _ => Err("INVALID_RPC".into()),
@@ -353,7 +404,6 @@ impl Drop for Endpoint {
         let _ = fs::remove_file(&self.0);
     }
 }
-
 pub fn serve(root: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     #[allow(deprecated)] // rustls ring provider is available in the Linux cross build
@@ -363,7 +413,7 @@ pub fn serve(root: &Path) -> Result<()> {
     let (tx, rx) = mpsc::sync_channel(16);
     let listener = Listener::bind(0, false, tx.clone())?;
     let snapshot_epoch = nonce()?;
-    let mut controls = compat::control::Controls::default();
+    let mut controls = compat::control::Controls::load(&core)?;
     let mut feed = compat::events::Feed::default();
     let port = listener.port()?;
     let key = nonce()? + &nonce()?;
@@ -399,8 +449,14 @@ pub fn serve(root: &Path) -> Result<()> {
                 core.schedules()?
             }
         }
+        core.consoles.poll();
         core.poll_operations();
-        for run in core.runs.values_mut().filter(|r| r.count() > 0) {
+        core.poll_routes()?;
+        for run in core
+            .runs
+            .values_mut()
+            .filter(|r| r.count() > 0 || r.state() == "reject_pending")
+        {
             run.tick(&core.root)?
         }
         let Ok(d) = rx.recv_timeout(Duration::from_millis(if active { 14 } else { 65 })) else {
@@ -417,22 +473,29 @@ pub fn serve(root: &Path) -> Result<()> {
                 controls.dispatch(&mut core, &req, &snapshot_epoch)
             } else {
                 rpc(&req, |op, args| {
-                    if op == "mobile" {
-                        let (cmd, fields) = args.split_first().ok_or("MOBILE_COMMAND")?;
-                        if *cmd == "share" {
-                            core.shareable(fields)?
-                        }
-                        let first = *cmd == "enable" && phone.is_none();
-                        if first {
-                            phone = Some(Listener::bind(8766, true, tx.clone())?)
-                        }
-                        let result = mobile.owner(cmd, fields, &mut core);
-                        if !mobile.enabled() {
-                            phone = None
-                        }
-                        return result;
-                    }
-                    core.call(op, args)
+                    outbox::deliver(
+                        &mut core,
+                        req.headers.get("x-daydream-request"),
+                        op,
+                        |core| {
+                            if op == "mobile" {
+                                let (cmd, fields) = args.split_first().ok_or("MOBILE_COMMAND")?;
+                                if *cmd == "share" {
+                                    core.shareable(fields)?
+                                }
+                                let first = *cmd == "enable" && phone.is_none();
+                                if first {
+                                    phone = Some(Listener::bind(8766, true, tx.clone())?)
+                                }
+                                let result = mobile.owner(cmd, fields, core);
+                                if !mobile.enabled() {
+                                    phone = None
+                                }
+                                return result;
+                            }
+                            core.call(op, args)
+                        },
+                    )
                 })
             }
         } else {

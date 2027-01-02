@@ -4,6 +4,16 @@ main { max-width: 44rem; margin: auto; padding: 1rem 1rem 2rem }
 header, li { display: flex; align-items: center; gap: .7rem }
 h1, h2 { font-size: 1.2rem; margin: 0; line-height: 1.4 }
 header button { margin-left: auto }
+#language { font-size:.8rem; min-width:44px }
+#language:not([hidden]) + button { margin-left:0 }
+#decision input { width:100%; min-height:44px; padding:.6rem; margin:.3rem 0; border:1px solid #485058; border-radius:.6rem; background:#141618; color:inherit; font:inherit }
+#nodes li small { color:#a2adbf; font-size:.78rem; margin:.1rem 0 0 }
+#botInbox { display:grid; gap:.45rem; margin-top:.75rem }
+#botInbox[hidden] { display:none }
+#botInbox textarea { margin-top:.5rem }
+#unconfirmed { border-color:#966647 }
+#connection { font-size:.85rem; color:#adb6c3 }
+@media (max-width:385px) {header {gap:.35rem} header img {width:25px;height:25px} header button {padding:.45rem} h1{font-size:1.05rem}}
 small, footer { color: #bcc2ca; font-size: .85rem }
 small { display: block; margin: .45rem 0 }
 footer { margin: 1rem 0; border-top: 1px solid #35383c; padding-top: 1rem }

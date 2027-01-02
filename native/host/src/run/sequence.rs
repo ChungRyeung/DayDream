@@ -11,6 +11,8 @@ impl Run {
             && !self.record.team.has_briefs()
             && self.record.flow.nodes.iter().all(|node| {
                 (node.kind != "Agent" || matches!(node.field("provider"), "ollama" | "lmstudio"))
+                    && node.field("executionMode").is_empty()
+                    && node.config.get("localSteps").is_none()
                     && crate::flow::RESOURCE_FIELDS.iter().all(|(field, _)| {
                         node.config
                             .get(field)
@@ -25,6 +27,15 @@ impl Run {
         self.continue_local(root)
     }
     pub(super) fn auto(&mut self, root: &Path) -> Result<String> {
+        if self
+            .record
+            .flow
+            .nodes
+            .iter()
+            .any(|n| !n.field("executionMode").is_empty())
+        {
+            return Err("ROLE_ROUTE_BLOCKED".into());
+        }
         if !self.record.flow.local_only {
             return Err("LOCAL_READY_REQUIRED".into());
         }
@@ -52,7 +63,7 @@ impl Run {
             return Ok(false);
         };
         let node = &self.record.flow.nodes[i];
-        if node.kind != "Agent" {
+        if node.kind != "Agent" || node.config.get("localSteps").is_some() {
             return Ok(false);
         }
         let digest = self.work_for(i).preview()?.0;

@@ -66,6 +66,27 @@ fn only_dedicated_keys_and_pc_opt_in() {
     );
 }
 #[test]
+fn advice_payload_contains_only_the_typed_question_and_fixed_contract() {
+    for &cat in CATALOGS {
+        let p = resolve(cat, &flags(cat)).unwrap();
+        let request =
+            Request::for_task(&p, "sample", "Which algorithm?", Some(900), Task::advice()).unwrap();
+        let preview = request.preview();
+        assert!(preview.contains("Which algorithm?"));
+        assert!(preview.contains(ADVICE));
+        assert!(!preview.contains(p.key()));
+        assert!(!preview.contains("Project files"));
+        assert!(request.task.result(r#"{"files":[]}"#, &p).is_err());
+        assert_eq!(
+            request
+                .task
+                .result(r#"{"summary":"Approach B"}"#, &p)
+                .unwrap(),
+            "Approach B"
+        );
+    }
+}
+#[test]
 fn cost_plan_caps_all_direct_request_bodies() {
     for &cat in CATALOGS {
         let p = resolve(cat, &flags(cat)).unwrap();

@@ -51,15 +51,22 @@ impl Layout {
         };
         let (split, mode) = super::settings::layout();
         self.configure(split, mode);
+        if let Some(l) = crate::layouts::active() {
+            self.configure(l.split, l.mode);
+        }
     }
-    pub(super) fn toolbar(&mut self, ui: &mut Ui) {
+    pub(super) fn toolbar(&mut self, ui: &mut Ui, independent: bool) {
         ui.horizontal_wrapped(|ui| {
             let c = web(ui);
             ui.label(
-                RichText::new(tr("참여 CLI", "Participating CLI"))
-                    .size(13.)
-                    .color(c.primary)
-                    .strong(),
+                RichText::new(if independent {
+                    tr("독립 CLI", "Independent CLI")
+                } else {
+                    tr("참여 CLI", "Participating CLI")
+                })
+                .size(13.)
+                .color(c.primary)
+                .strong(),
             );
             ui.separator();
             ui.toggle_value(&mut self.tree, tr("스웜  F9", "Swarm  F9"));
@@ -69,6 +76,8 @@ impl Layout {
                 .changed()
             {
                 self.across = false;
+                let (ratio, mode) = self.layout();
+                crate::layouts::resized(ratio, mode);
             }
             ui.toggle_value(&mut self.graph_only, tr("그래프만", "Graph only"));
             ui.toggle_value(&mut self.detached, tr("CLI 창  F11", "TTY window  F11"));
@@ -331,7 +340,13 @@ impl Layout {
         } else {
             bounds.width()
         };
-        let left = egui::Rect::from_min_size(bounds.min, Vec2::new(side, bounds.height()));
+        let reverse = with_panes && crate::layouts::active().is_some_and(|l| l.reversed);
+        let anchor = if reverse {
+            egui::pos2(bounds.right() - side, bounds.top())
+        } else {
+            bounds.min
+        };
+        let left = egui::Rect::from_min_size(anchor, Vec2::new(side, bounds.height()));
         let mut canvas = region(ui, left, "live-canvas");
         canvas.spacing_mut().item_spacing.y = 4.;
         if self.tree {
@@ -348,7 +363,14 @@ impl Layout {
         if !with_panes {
             return pick;
         }
-        let divider = egui::Rect::from_min_size(left.right_top(), Vec2::new(9., bounds.height()));
+        let divider = egui::Rect::from_min_size(
+            if reverse {
+                left.left_top() - Vec2::new(9., 0.)
+            } else {
+                left.right_top()
+            },
+            Vec2::new(9., bounds.height()),
+        );
         let drag = ui
             .interact(
                 divider,
@@ -359,10 +381,19 @@ impl Layout {
         if drag.dragged()
             && let Some(at) = drag.interact_pointer_pos()
         {
-            self.ratio = ((at.x - bounds.left()) / bounds.width()).clamp(0.18, 0.78);
+            self.ratio = ((if reverse {
+                bounds.right() - at.x
+            } else {
+                at.x - bounds.left()
+            }) / bounds.width())
+            .clamp(0.30, 0.70);
         }
         if drag.double_clicked() {
             self.ratio = 0.48;
+        }
+        if drag.drag_stopped() || drag.double_clicked() {
+            let (ratio, mode) = self.layout();
+            crate::layouts::resized(ratio, mode);
         }
         ui.painter().rect_filled(
             divider,
@@ -373,7 +404,12 @@ impl Layout {
                 c.line
             },
         );
-        let right = egui::Rect::from_min_max(divider.right_top(), bounds.max).shrink(9.);
+        let right = if reverse {
+            egui::Rect::from_min_max(bounds.min, divider.left_bottom())
+        } else {
+            egui::Rect::from_min_max(divider.right_top(), bounds.max)
+        }
+        .shrink(9.);
         let cols = if self.vertical || slots.len() == 1 || right.width() < 455. {
             1
         } else if self.across {

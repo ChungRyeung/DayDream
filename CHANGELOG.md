@@ -1,5 +1,35 @@
 # DayDream 변경 기록
 
+## 1.19.0 · 웹과 네이티브에서 같은 워크플로우 사용 / Shared workflows across editions
+
+[v1.19.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.19.0) · [한국어](README.md) · [English](README.en.md) · [26개 이관 항목 / Feature map](migration/native/WEB-PARITY-1.19.md)
+
+### 한국어
+
+Windows 네이티브, Linux 프리뷰, Windows 웹판을 **v1.19.0**으로 맞췄습니다. 웹에서 만들던 팀과 그래프를 네이티브에서 이어갈 수 있도록 15종의 기본 워크플로우를 대조했습니다. 새 PC에서는 프로젝트 경로와 권한을 다시 지정하세요.
+
+- **작업 준비** · 웹 그래프의 설정 상속, 역할별 자료와 실행 방식을 검토합니다. 스웜에서 하위 팀을 옮기거나 여러 노드를 골라 모델과 작업 범위를 비교할 수 있습니다.
+- **라이브 협업** · 노드와 참여 CLI를 양방향으로 선택합니다. 집중 화면에서 전달 기록과 대기 질문, 검토할 변경을 함께 보고 응답이나 파일 후보를 채택합니다. 프로젝트 보드의 결정은 후속 작업으로 연결됩니다.
+- **검토와 복구** · 목표 테스트 결과, 후보 의존성과 줄별 의견을 확인합니다. 기존 리뷰를 남기고 일부 단계만 다시 실행하거나, 승인 후 적용한 변경을 Undo로 복원할 수 있습니다. 중단된 파일 작업은 단계별로 복구합니다.
+- **다음 작업** · 스킬 버전, 훅, 역할별 기억과 컨텍스트를 관리합니다. 사용량 화면에서 모델과 회차를 추적하고, 개인 봇의 업무함과 일정 및 휴대폰에 공유할 실행을 선택합니다.
+- **터미널과 도구** · 레이아웃을 이름별로 저장하고 독립 세션과 참여 세션을 구분합니다. 네이티브 TUI에서 방향키로 실행과 질문을 선택하고 접수 기록으로 중복 전송을 방지합니다. 격리 검사와 외부 자문은 필요한 환경과 권한이 있을 때 사용합니다.
+- **웹판** · 라이브 화면에서 F7, F9, F10, F11로 참여자 확대, 팀 구조, 상세 패널과 CLI 분리를 제어합니다. 명령 검색에 CLI와 요청 복구 경로를 추가했습니다. Claude Code 대화형 세션을 시작할 때마다 사용 권한을 확인합니다.
+
+**실행 환경** · Windows 네이티브와 Linux는 Rust 앱입니다. 웹 ZIP은 Windows용 소스 패키지이며 Node.js 26.13 이상 26.x x64와 pnpm 11.25.0이 필요합니다. 웹의 분리 창은 브라우저 내부에 표시됩니다. 계정별 사용 조건과 OS에 따라 사용할 수 있는 연결이 다릅니다. 이전 서비스를 종료하고 새 폴더에 압축을 푸세요. 기존 승인, 인증 정보, 터미널 세션은 다른 환경으로 복사하지 않습니다.
+
+### English
+
+Windows Native, Linux Preview and Web for Windows now ship together as **v1.19.0**. We compared 15 built-in workflows from the Web editor with the versions embedded in both native desktops. Rebind project paths and review permissions on each machine.
+
+- **Plan work** · Inspect inherited settings, materials and execution modes by role. Reorganize a swarm, move subteams and compare model choices and file scopes across selected nodes.
+- **Follow a run** · Select a node to find its participating terminal or select the terminal to find its node. Focus view groups handoffs, questions and changes for review. Adopt a response or candidate file and turn project decisions into follow-up tasks.
+- **Review and recover** · Check target test results, candidate dependencies and inline comments. Rerun selected steps while keeping an existing review, undo an approved change or recover an interrupted batch of file operations.
+- **Continue a project** · Manage skill versions, hooks, memory and context by role. Trace usage to a model and attempt. Manage bot inboxes and schedules and choose which runs to share with a phone.
+- **Terminals and tools** · Save named layouts and distinguish independent sessions from participants. Navigate the native TUI with arrow keys and inspect receipts before retrying a request. Isolated checks and external advice require a configured environment and permission.
+- **Web** · F7, F9, F10 and F11 control participant zoom, the swarm, the inspector and the floating CLI in the live workspace. The command palette now includes terminal and request recovery actions. Opening an interactive Claude Code session requires a fresh permission check.
+
+**Requirements** · Windows Native and Linux use Rust. The Web ZIP is a Windows source package requiring Node.js x64 26.13 or later in the 26.x series and pnpm 11.25.0. Web floats terminals inside the browser. Available connections depend on the operating system and account permissions. Stop the previous service and extract to a new folder. Approvals, credentials and active terminals do not move between environments.
+
 ## 1.12.0 · 네이티브 작업 화면 개편 / Native workspace refresh
 
 [v1.12.0](https://github.com/ChungRyeung/DayDream/releases/tag/v1.12.0) · [한국어 화면 안내](README.md) · [English walkthrough](README.en.md)

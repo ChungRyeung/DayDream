@@ -2,19 +2,24 @@
 //! workbench is carried by memory channels; no daemon, sockets or web runtime.
 #![forbid(unsafe_code)]
 mod advanced;
+mod arrangement;
 mod catalog;
+mod compare;
 mod compose;
 pub(crate) use compose::command_matches;
+mod decisions;
 mod graph;
 mod live;
 mod materials;
 mod planner;
 mod project;
 mod runner;
+mod swarm;
 #[cfg(test)]
 mod tests;
 mod ui;
 mod updates;
+mod workspace;
 use crate::work;
 use graph::{BAD, Draft, Node};
 use project::Project;
@@ -59,13 +64,19 @@ enum Screen {
     Open,
     Compose,
     Commands,
+    Arrangement,
     Home,
+    Compare,
+    Workspace,
+    Context,
     Files,
     Edit,
     Add,
     Full,
     Run,
     Materials,
+    Swarm,
+    Decisions,
     Save,
     Order,
     Library,
@@ -81,10 +92,12 @@ struct State {
     composer: compose::Composer,
     command_query: String,
     before_commands: Screen,
+    before_layout: Screen,
     updates: updates::Releases,
     planner: planner::Planner,
     editor: advanced::Editor,
     project: Project,
+    workspace: workspace::Panel,
     draft: Draft,
     screen: Screen,
     file: String,
@@ -97,6 +110,8 @@ struct State {
     runner: runner::Runner,
     linked: Option<(String, String, Draft)>,
     materials: materials::Materials,
+    swarm: swarm::Swarm,
+    decisions: decisions::Panel,
     pos: (i32, i32),
 }
 impl State {
@@ -157,6 +172,7 @@ impl State {
     fn open(&mut self, path: &str) -> Result<()> {
         let project = Project::open(path)?;
         if self.project.dir != path {
+            self.workspace = workspace::Panel::default();
             self.composer.reset_fields();
             // An existing graph moved to a different folder must be saved
             // again before handoff. Never retain a previous file selection.
@@ -210,6 +226,36 @@ impl State {
         self.change(next)
     }
     fn press(&mut self, cmd: &str, args: &[String]) -> Result<bool> {
+        if native_core() && (cmd == "n37" || cmd.starts_with("ws.")) {
+            if let Err(e) = self.workspace_action(cmd, args) {
+                self.notice = runner::short(&e);
+            }
+            return Ok(false);
+        }
+        if native_core()
+            && (cmd == "n38" || cmd.starts_with("pb.") && matches!(self.screen, Screen::Decisions))
+        {
+            if let Err(msg) = self.board_action(cmd, args) {
+                self.notice = runner::short(&msg);
+            }
+            return Ok(false);
+        }
+        if cmd == "n36" {
+            self.show_comparison();
+            return Ok(false);
+        }
+        if cmd.starts_with("compare.") && matches!(self.screen, Screen::Compare | Screen::Context) {
+            self.comparison_action(cmd, args)?;
+            return Ok(false);
+        }
+        if native_core()
+            && (cmd == "n35" || cmd.starts_with("sw.") && matches!(self.screen, Screen::Swarm))
+        {
+            if let Err(msg) = self.swarm_action(cmd, args) {
+                self.notice = runner::short(&msg);
+            }
+            return Ok(false);
+        }
         if native_core() {
             if cmd == "n24" {
                 if !matches!(self.screen, Screen::Commands) {
@@ -219,6 +265,12 @@ impl State {
                 } else {
                     self.screen = self.before_commands
                 }
+                return Ok(false);
+            }
+            if matches!(cmd, "n40" | "n41")
+                || (matches!(self.screen, Screen::Arrangement) && cmd.starts_with("layout."))
+            {
+                self.arrange_panes(cmd, args)?;
                 return Ok(false);
             }
             if matches!(self.screen, Screen::Commands) && cmd.starts_with("command.") {
@@ -236,6 +288,17 @@ impl State {
                 self.screen = Screen::Home;
                 return Ok(false);
             }
+        }
+        if native_core()
+            && matches!(
+                cmd,
+                "n25" | "n26" | "n27" | "n28" | "n29" | "n30" | "n31" | "n32" | "n33" | "n34"
+            )
+        {
+            if let Err(e) = self.view_command(cmd) {
+                self.notice = runner::short(&e);
+            }
+            return Ok(false);
         }
         if cmd == "n22" && native_core() {
             self.screen = Screen::Updates;
@@ -310,6 +373,8 @@ impl State {
         }
         if native_core() {
             let route = match cmd {
+                "n39" => Some("rt.studio"),
+                "n42" => Some("rt.outbox"),
                 "n15" => Some("res.list"),
                 "n16" => Some("rt.bots"),
                 "n17" => Some("rt.mobile"),
@@ -450,6 +515,21 @@ impl State {
                     n.repeat = graph::Repeat::parse(field(4)?, field(5)?, field(6)?)?;
                 } else if n.kind == "input" {
                     n.task = field(1)?.into();
+                    if let Ok(text) = field(3) {
+                        let targets = text
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>();
+                        if !targets.is_empty() && next.scope == "read_only" {
+                            return Err("읽기 전용 작업에는 목표 테스트를 지정할 수 없습니다.");
+                        }
+                        n.detail = if targets.is_empty() {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::json!({"targets":targets})
+                        };
+                    }
                     next.max_calls = field(2)?
                         .trim()
                         .parse()
@@ -614,6 +694,17 @@ impl State {
                 self.screen = Screen::Add
             }
             "quick" => self.quick(x)?,
+            "drop" => self.quick_at(j.parse().map_err(|_| BAD)?, (x, y))?,
+            "compare" => self.show_comparison(),
+            "context" => {
+                self.pos = (x, y);
+                if *j == "0" {
+                    self.selection.clear();
+                } else if !self.selection.contains(&i) {
+                    self.selection = vec![i];
+                }
+                self.screen = Screen::Context;
+            }
             "arrange" => {
                 next.arrange()?;
                 self.change(next)?
@@ -723,7 +814,7 @@ impl State {
             && id
                 .strip_prefix('n')
                 .and_then(|v| v.parse::<usize>().ok())
-                .is_some_and(|i| i < 25)
+                .is_some_and(|i| i < work::NAV_LIMIT)
         {
             let fields = values
                 .map(|s| work::decode_string(s).ok_or(BAD))

@@ -1,10 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canExport, transferLine, terminalReader, savedLease, writeTerminalFrame } from '../studio.js'
+import { canExport, transferLine, terminalReader, savedLease, writeTerminalFrame, studioLaunchPermission } from '../studio.js'
 import { parkConsole } from '../participate.js'
 
 const makeSlots = n => Array.from({length:n},(_,i)=>({id:'tty'+i,epoch:1,state:'running',cursor:0}))
 const flush = () => new Promise(resolve=>setImmediate(resolve))
+test('only a fresh Claude process requests product permission and declines are never reused', () => {
+  const unused = () => assert.fail('unexpected launch prompt')
+  assert.deepEqual(studioLaunchPermission('codex', undefined, unused), {})
+  assert.deepEqual(studioLaunchPermission('ollama', undefined, unused), {})
+  assert.deepEqual(studioLaunchPermission('claude', 'parked-process', unused), {})
+  assert.deepEqual(studioLaunchPermission('claude', undefined, text => {
+    assert.match(text, /Claude Code/)
+    assert.match(text, /Anthropic/)
+    return true
+  }), { claudePermission: true })
+  assert.equal(studioLaunchPermission('claude', undefined, () => false), null)
+})
 test('expiring an old lease cannot remove a newer receipt or block parking another session',()=>{
   const current={lease:'new',expires:Date.now()+10000}
   const db=new Map([['console',JSON.stringify(current)]])

@@ -81,14 +81,28 @@ async function fixture(t: TestContext, prepare?: (o: PtyOptions) => Promise<void
   }
   const read = (...cursors: ReturnType<typeof cursor>[]) => post('read', { cursors })
   async function running(role = 'code') {
-    const { id } = await post('start', { ...start, role })
-    await t.waitFor(async () => assert.equal((await post('start', { ...start, role })).state, 'running'))
+    const request = { ...start, role, ...(role === 'test' ? { claudePermission: true } : {}) }
+    const { id } = await post('start', request)
+    await t.waitFor(async () => assert.equal((await post('start', request)).state, 'running'))
     const proc = calls.find((o) => o.args[0] === role)!
     assert.ok(proc)
     return { id, proc }
   }
   return { app, post, read, running, calls, sizes, writes, home }
 }
+
+test('a Claude console requires a fresh product permission distinct from history consent', async t => {
+  const { post, calls, running } = await fixture(t)
+  const body = { ...start, role: 'test' }
+  for (const request of [body, { ...body, conversation: { mode: 'new', consent: true } }])
+    assert.equal((await post('start', request, 403)).error, 'CLAUDE_LAUNCH_PERMISSION_REQUIRED')
+  await post('start', { ...body, claudePermission: 'yes' }, 400)
+  assert.equal(calls.length, 0)
+  const { id } = await running('test')
+  await post('close', { id })
+  await post('start', body, 403)
+  assert.equal(calls.length, 1)
+})
 
 test('each console operation rejects other origins and recorded requests before processing any fields', async (t) => {
   const { post, calls } = await fixture(t)
@@ -324,7 +338,7 @@ test('startup failures are redacted and cancellation during startup drains the s
   assert.equal(frame.reason, 'PTY_START_FAILED')
   assert.doesNotMatch(JSON.stringify(frame), /private path/)
   await post('close', { id: failed.id })
-  const { id } = await post('start', { ...start, role: 'test' })
+  const { id } = await post('start', { ...start, role: 'test', claudePermission:true })
   await t.waitFor(() => assert.equal(calls.length, 2))
   await post('close', { id })
   assert.equal(calls[1].signal?.aborted, true)

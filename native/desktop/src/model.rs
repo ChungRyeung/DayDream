@@ -199,8 +199,33 @@ impl Preview {
         let r = ROLES[id];
         self.tr(r.role, r.english)
     }
+    pub fn reversed(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.control)
+            && crate::layouts::active().is_some_and(|v| v.reversed)
+    }
+    pub fn canvas_left(&self) -> f32 {
+        if self.reversed() {
+            self.width - self.split * self.width
+        } else {
+            0.
+        }
+    }
+    pub fn cli_left(&self) -> f32 {
+        if self.reversed() {
+            0.
+        } else {
+            self.width * self.split
+        }
+    }
+    pub fn cli_width(&self) -> f32 {
+        self.width * (1. - self.split)
+    }
     pub fn boundary(&self) -> f32 {
-        self.split * self.width
+        if self.reversed() {
+            self.width * (1. - self.split)
+        } else {
+            self.split * self.width
+        }
     }
     pub fn layout(&mut self, w: f32, h: f32) {
         let resize = self.live.is_some() && (w != self.width || h != self.height);
@@ -230,7 +255,12 @@ impl Preview {
         }
     }
     pub fn drag(&mut self, x: f32) {
-        self.split = (x / self.width).clamp(0.28, 0.67);
+        self.split = (if self.reversed() {
+            1. - x / self.width
+        } else {
+            x / self.width
+        })
+        .clamp(0.30, 0.70);
         self.layout(self.width, self.height)
     }
     pub fn zoom_by(&mut self, delta: f32) {
@@ -484,9 +514,9 @@ mod tests {
             }
         }
         m.drag(-99.);
-        assert_eq!(m.split, 0.28);
+        assert_eq!(m.split, 0.30);
         m.drag(5000.);
-        assert_eq!(m.split, 0.67);
+        assert_eq!(m.split, 0.70);
     }
     #[test]
     fn composition_never_submits_or_switches_recipient() {

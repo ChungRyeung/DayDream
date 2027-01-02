@@ -77,27 +77,85 @@ impl Composer {
 }
 pub(crate) fn command_matches(id: &str, query: &str) -> bool {
     let n = id.strip_prefix('n').and_then(|s| s.parse::<usize>().ok());
-    COMMANDS.iter().any(|(i, ko, en)| {
-        Some(*i) == n && (ko.to_lowercase().contains(query) || en.to_lowercase().contains(query))
-    })
+    COMMANDS
+        .iter()
+        .any(|(i, ko, en)| Some(*i) == n && matches_words(ko, en, query))
+}
+fn matches_words(ko: &str, en: &str, query: &str) -> bool {
+    let text = format!("{ko} {en}").to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+#[test]
+fn palette_follows_web_order_and_mixed_language_search() {
+    assert_eq!(
+        COMMANDS.iter().take(6).map(|c| c.0).collect::<Vec<_>>(),
+        crate::work::ALT_NAV[..6]
+    );
+    assert!(command_matches("n7", "work 캔버스 alt+2"));
+    assert!(!command_matches("n7", "캔버스 alt+1"));
 }
 const COMMANDS: &[(usize, &str, &str)] = &[
+    (
+        37,
+        "작업 공간 · 파일과 Git   Alt+1",
+        "Workspace · Files and Git   Alt+1",
+    ),
+    (7, "워크플로우 캔버스   Alt+2", "Workflow canvas   Alt+2"),
+    (
+        25,
+        "라이브 스튜디오 · CLI 분할   Alt+3",
+        "Live studio · Split view   Alt+3",
+    ),
+    (18, "사용량 대시보드   Alt+4", "Usage dashboard   Alt+4"),
+    (26, "집중 화면   Alt+5", "Focus view   Alt+5"),
+    (
+        27,
+        "분석 · 모델 배정과 예측   Alt+6",
+        "Analysis · Routing and forecasts   Alt+6",
+    ),
+    (30, "변경 검토 · 승인", "Changes and approval"),
+    (29, "기록 · 검사", "History and checks"),
+    (31, "팀 협업", "Team collaboration"),
+    (38, "프로젝트 결정·업무", "Project board"),
+    (33, "전달 · 실행 이력", "Delivery and history"),
+    (11, "시작 안내", "Getting started"),
+    (16, "개인 봇 · 자동화", "Bots and automation"),
+    (15, "스킬 관리", "Skills"),
+    (17, "휴대폰 연결", "Mobile"),
+    (
+        41,
+        "캔버스와 참여 CLI 위치 교환",
+        "Swap canvas and CLI panes",
+    ),
+    (
+        40,
+        "화면 배치 · 저장 및 불러오기",
+        "Save and restore layout",
+    ),
+    (42, "요청 기록 · 응답 복구", "Request history and recovery"),
+    (35, "스웜 설계", "Design swarm"),
+    (36, "선택 비교", "Compare selection"),
+    (32, "미답변 질문", "Pending questions"),
+    (28, "프로젝트 패널", "Project panel"),
+    (34, "실행 Git 비교", "Run Git comparison"),
+    (
+        39,
+        "독립 CLI · 세션 보관",
+        "Independent CLI and parked sessions",
+    ),
     (23, "새 실행", "New run"),
-    (7, "워크플로우 캔버스", "Workflow canvas"),
     (0, "폴더 열기", "Open folder"),
     (6, "라이브 스튜디오 · 실행 목록", "Live studio · Runs"),
     (21, "참여 CLI", "Participating CLI"),
-    (18, "사용량 대시보드", "Usage dashboard"),
-    (20, "프로젝트 결정·업무", "Project board"),
-    (15, "스킬 관리", "Skills"),
-    (16, "개인 봇 · 자동화", "Bots and automation"),
-    (17, "휴대폰 연결", "Mobile"),
+    (20, "저장한 작업 폴더", "Saved folders"),
     (14, "현황 · 기록", "Reports and history"),
     (5, "보관함", "Library"),
     (19, "하위 흐름", "Subflows"),
     (3, "실행 순서", "Run order"),
     (2, "파일 선택", "Files"),
-    (11, "시작 안내", "Getting started"),
     (22, "버전 및 업데이트", "Version and updates"),
 ];
 impl State {
@@ -105,9 +163,7 @@ impl State {
         let query = self.command_query.trim().to_lowercase();
         COMMANDS
             .iter()
-            .filter(|(_, ko, en)| {
-                ko.to_lowercase().contains(&query) || en.to_lowercase().contains(&query)
-            })
+            .filter(|(_, ko, en)| matches_words(ko, en, &query))
             .map(|(i, ko, en)| {
                 (
                     (if english() { *en } else { *ko }).to_string(),

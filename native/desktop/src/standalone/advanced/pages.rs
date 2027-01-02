@@ -36,6 +36,8 @@ impl State {
         let d = &self.draft;
         let node = self.selection.first().and_then(|&i| d.nodes.get(i));
         let mut q = match ed.mode {
+            "policy" | "policy_env" | "policy_review" | "policy_refs" => return self.policy_page(),
+            "agent_options" | "inherit" | "memory_links" => return self.web_options_page(),
             "prices" => self.price_page(),
             "rate_form" => self.rate_form_page(),
             "defaults" | "publish" | "setting" | "review_setting" => return self.pref_page(),

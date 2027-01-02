@@ -55,13 +55,14 @@ pub(super) fn menu(hwnd: HWND, _button: HWND) -> Option<Intent> {
     let options = panel::Options::load(contrast);
     match panel::open(hwnd, options)? {
         panel::Selection::Go(id) => {
-            let frame = with_window(|app| {
+            let (frame, prompt) = with_window(|app| {
                 let d = app.desk.as_ref()?;
                 (revision == d.form.revision && !d.waiting)
                     .then(|| d.nav_frame(id))
                     .flatten()
+                    .map(|frame| (frame, d.discard_prompt()))
             })??;
-            Some(Intent::Action(revision, String::new(), frame))
+            Some(Intent::Action(revision, prompt.into(), frame))
         }
         panel::Selection::Apply(chosen) => {
             if chosen.english != options.english {
@@ -106,6 +107,7 @@ pub(super) fn menu(hwnd: HWND, _button: HWND) -> Option<Intent> {
 /// Adjust only presentation preferences, including before a run is open.
 /// Preserve the per-run pin and role fonts saved by the live toolbar.
 fn save_layout(split: u8, mode: u8) {
+    crate::layouts::resized(split, mode);
     let mut data = prefs::load("terminals")
         .and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).ok())
         .unwrap_or_default();

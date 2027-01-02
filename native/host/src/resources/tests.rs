@@ -25,6 +25,32 @@ impl Drop for Temp {
     }
 }
 #[test]
+fn skill_versions_never_rewrite_source_and_limit_search_roots() {
+    let t = Temp::make();
+    let file = t.write("SKILL.md", "Old version");
+    let inspect = t.cmd(&["inspect", &file]).unwrap();
+    let old = inspect.lines().next().unwrap();
+    let key = t.cmd(&["add", "skill", "team", &file, old]).unwrap();
+    let roots = t.cmd(&["root-add", t.0.to_str().unwrap()]).unwrap();
+    assert!(roots.contains("dd-"));
+    assert_eq!(
+        t.cmd(&["root-remove", t.0.to_str().unwrap()]).unwrap(),
+        "[]"
+    );
+    t.write("SKILL.md", "New version");
+    let compare = t.cmd(&["versions", &key]).unwrap();
+    assert!(compare.contains("Old version") && compare.contains("New version"));
+    let inspect = t.cmd(&["inspect", &file]).unwrap();
+    let latest = t
+        .cmd(&["approve-current", &key, inspect.lines().next().unwrap()])
+        .unwrap();
+    assert!(t.cmd(&["show", "skill", &key]).is_err());
+    assert_eq!(t.cmd(&["restore", &latest, old]).unwrap(), key);
+    assert_eq!(t.cmd(&["show", "skill", &key]).unwrap(), "Old version");
+    assert_eq!(fs::read_to_string(file).unwrap(), "New version");
+    assert!(t.cmd(&["restore", &latest, old]).is_err());
+}
+#[test]
 fn pc_pins_and_revocation() {
     let t = Temp::make();
     let base = t.0.join("catalog");

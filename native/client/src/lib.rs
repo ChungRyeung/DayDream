@@ -109,6 +109,72 @@ pub fn call(op: &str, args: &[&str]) -> Result<String> {
     request(op, args, true)
 }
 pub fn request(op: &str, args: &[&str], allow_start: bool) -> Result<String> {
+    // Never persist the task, credentials, CLI keystrokes or any response.
+    let tracked = matches!(
+        op,
+        "apply"
+            | "undo"
+            | "start"
+            | "choose"
+            | "edit"
+            | "propose"
+            | "complete"
+            | "answer"
+            | "cancel"
+            | "paid"
+            | "advice-send"
+            | "generate"
+            | "launch"
+            | "retry"
+            | "check"
+            | "rewind"
+            | "reject"
+            | "renew"
+            | "withdraw"
+            | "recover"
+            | "auto"
+    ) || (op == "session"
+        && matches!(
+            args.first(),
+            Some(&"next" | &"queue" | &"restore" | &"fork" | &"checkpoint")
+        ))
+        || (op == "replay" && args.get(1) == Some(&"start"))
+        || (op == "bot"
+            && !matches!(
+                args.first(),
+                Some(&"list" | &"show" | &"status" | &"history")
+            ))
+        || (op == "review"
+            && (matches!(
+                args.first(),
+                Some(&"annotate" | &"line-state" | &"undo" | &"stage" | &"select" | &"revise")
+            ) || matches!(args.get(2), Some(&"apply" | &"undo" | &"commit"))));
+    if !tracked {
+        return transport(op, args, allow_start, None);
+    }
+    let run = args
+        .iter()
+        .take(2)
+        .find(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .copied()
+        .unwrap_or("");
+    let key = transport("outbox", &["reserve", op, run], allow_start, None)?;
+    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(UNKNOWN.into());
+    }
+    let response = transport(op, args, false, Some(&key));
+    if response
+        .as_ref()
+        .is_err_and(|s| matches!(s.as_str(), UNKNOWN | OFF | "REQUEST_CLOSED_OR_UNKNOWN"))
+    {
+        return Err(format!(
+            "{UNKNOWN} · {key} · 요청 기록에서 접수 상태를 확인하세요."
+        ));
+    }
+    let _ = transport("outbox", &["ack", &key], false, None);
+    response
+}
+fn transport(op: &str, args: &[&str], allow_start: bool, marker: Option<&str>) -> Result<String> {
     let (mut s, token, port) = match connect() {
         Ok(ok) => ok,
         Err(e) if e == OFF && allow_start => {
@@ -154,8 +220,9 @@ pub fn request(op: &str, args: &[&str], allow_start: bool) -> Result<String> {
         .map_err(|_| OFF)?;
     s.set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|_| OFF)?;
+    let extra = marker.map_or_else(String::new, |k| format!("X-DayDream-Request: {k}\r\n"));
     let head = format!(
-        "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         data.len()
     );
     s.write_all(head.as_bytes())

@@ -120,7 +120,7 @@ fn pipe() -> io::Result<(File, File)> {
         ))
     }
 }
-fn job() -> io::Result<OwnedHandle> {
+pub(super) fn job() -> io::Result<OwnedHandle> {
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: one owner, no inherited handle. The typed input matches its class.

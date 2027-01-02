@@ -7,6 +7,7 @@ mod devices;
 mod push;
 #[cfg(test)]
 mod tests;
+mod workflow;
 use crate::http::{Request, Response};
 use hmac::{Hmac, Mac};
 use qrcode::{QrCode, render::unicode::Dense1x2};
@@ -21,8 +22,9 @@ const STALE: Denied = (409, "REFRESH_REQUIRED");
 const BAD: Denied = (400, "INVALID_REQUEST");
 const COOKIE: &str = "__Host-DayDreamNative";
 const SHELL: &str = concat!(env!("CARGO_PKG_VERSION"), "-native");
-const PAIR: Duration = Duration::from_secs(120);
-const SESSION: Duration = Duration::from_secs(8 * 3600);
+const PAIR: Duration = Duration::from_secs(300);
+const SESSION: Duration = Duration::from_secs(30 * 86400);
+const REVIEW_TICKET: Duration = Duration::from_secs(120);
 
 pub(super) fn secret() -> Checked<String> {
     let mut bytes = [0u8; 32];
@@ -82,6 +84,7 @@ struct Pending {
     tries: u8,
 }
 struct Device {
+    receipts: std::collections::VecDeque<(String, bool)>,
     id: String,
     key: String,
     expires: Instant,
@@ -203,7 +206,10 @@ impl Mobile {
         // confirming the six digits on the PC.
         reply.headers.push((
             "Set-Cookie".into(),
-            format!("{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict"),
+            format!(
+                "{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
+                SESSION.as_secs()
+            ),
         ));
         p.secret = key;
         p.code = Some(code);
@@ -275,6 +281,24 @@ impl Mobile {
             .iter()
             .position(|d| matches(&d.key, key))
             .ok_or(DENY)?;
+        if get && req.target == "/api/mobile/attention" && req.body.is_empty() {
+            let device = &self.devices[i];
+            let waiting = device.grants.iter().any(|g| {
+                call("status", &[&g.run]).is_ok_and(|s| {
+                    matches!(
+                        s.split('\t').next(),
+                        Some("review" | "question" | "failed" | "recovery_required")
+                    )
+                })
+            }) || device.bots.iter().filter(|b| b.scope == "manage").any(|b| {
+                b.state(&mut call).is_ok_and(|v| {
+                    v["inbox"]["questions"]
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty())
+                })
+            });
+            return Ok(object(200, json!({"waiting":waiting})));
+        }
         if reading {
             let value = self.devices[i].read(h("x-daydream-run"), &mut call)?;
             return Ok(object(200, value));

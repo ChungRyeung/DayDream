@@ -1,14 +1,24 @@
 //! Desktop controller for the authenticated native service. A service call
 //! can only originate from an action of the currently displayed revision.
+mod advice;
 mod bots;
 mod budget;
+mod decision;
 mod desk;
+mod focus;
+mod handoff;
+mod local_tools;
 mod mobile;
+mod outbox;
 mod pages;
+mod replay;
 mod review;
+mod routes;
+mod studio;
 mod team;
 #[cfg(test)]
 mod tests;
+mod turn;
 #[path = "usage.rs"]
 mod usage;
 use super::{
@@ -19,6 +29,7 @@ use super::{
 use dd_client::call;
 pub(super) use pages::phase;
 
+const CLAUDE_PERMISSION: &str = "본인 계정과 이 환경에서 Claude Code를 실행할 권한이 있습니까? 제품 내 실행에 필요한 Anthropic 약관을 확인한 경우에만 시작하세요. 직접 입력한 내용이 전송될 수 있습니다.";
 const REPORTS: [(&str, &str); 8] = [
     ("서비스 · 자원", "info"),
     ("기존 실행 기록", "history"),
@@ -34,6 +45,9 @@ const REPORTS: [(&str, &str); 8] = [
 enum Tab {
     #[default]
     Runs,
+    Studio,
+    Focus,
+    Outbox,
     Interrupted,
     Reports,
     Team,
@@ -51,6 +65,7 @@ enum Tab {
     Edit,
     Propose,
     Prompt,
+    Advice,
     Mobile,
     Pair,
     Share,
@@ -60,10 +75,23 @@ enum Tab {
     Cost,
     Budget,
     Control,
+    Output,
+    Replay,
+    Handoff,
+    LocalTools,
+    Turn,
 }
 
 #[derive(Default)]
 pub(super) struct Runner {
+    advisor: advice::Panel,
+    studio: studio::Panel,
+    turn: turn::Panel,
+    handoff: handoff::Panel,
+    focus: focus::Focus,
+    replay: replay::Panel,
+    routes: Option<routes::Plan>,
+    decision: decision::Panel,
     team: team::Panel,
     desk: desk::Desk,
     review: review::Review,
@@ -98,13 +126,22 @@ impl Runner {
         }
     }
     fn view(&mut self, tab: Tab) {
+        self.advisor = Default::default();
+        self.studio.reset();
+        self.turn = Default::default();
+        self.handoff = Default::default();
         self.settings_panel = bots::Panel::default();
         self.data.clear();
         self.digest.clear();
+        self.decision = Default::default();
         self.ticket.clear();
         self.choices.clear();
         self.buffer = None;
-        self.tab = tab;
+        self.tab = if tab == Tab::Node && self.independent() {
+            Tab::Studio
+        } else {
+            tab
+        };
     }
     pub fn active(&self) -> bool {
         if self.tab == Tab::Review
@@ -115,6 +152,8 @@ impl Runner {
         !matches!(
             self.tab,
             Tab::Runs
+                | Tab::Outbox
+                | Tab::Output
                 | Tab::Interrupted
                 | Tab::Reports
                 | Tab::Projects
@@ -149,13 +188,41 @@ impl Runner {
         let new_step = updated.steps.get(self.current).ok_or(INVALID)?;
         let old = self.step()?;
         let rebound = old.attempt != new_step.attempt
+            || old.lease != new_step.lease
             || old.state != new_step.state
             || old.mode != new_step.mode
             || old.provider != new_step.provider
             || old.kind != new_step.kind;
         let changed = updated.state != self.snap.state || updated.digest != self.snap.digest;
         let team_changed = updated.team_revision != self.snap.team_revision;
+        let traffic = updated.transfer_revision != self.snap.transfer_revision;
+        let retention = old.held != new_step.held;
+        let studio_update = self.tab == Tab::Studio
+            && (retention
+                || self.snap.steps.iter().zip(&updated.steps).any(|(a, b)| {
+                    a.attempt != b.attempt
+                        || a.state != b.state
+                        || a.lease != b.lease
+                        || a.mode != b.mode
+                }));
         self.snap = updated;
+        if self.tab == Tab::Advice && team_changed && !rebound && self.advisor.pending() {
+            self.read_advice()?;
+            return Ok(true);
+        }
+        if self.tab == Tab::Studio {
+            return Ok(studio_update && self.studio.refresh(rebound));
+        }
+        if retention && self.tab == Tab::Node {
+            return Ok(true);
+        }
+        if self.tab == Tab::Handoff && self.handoff.follow && traffic {
+            self.read_transfers()?;
+            return Ok(true);
+        }
+        if self.tab == Tab::Focus {
+            return Ok(true);
+        }
         if self.tab == Tab::Team && (changed || team_changed || rebound) && self.team.following() {
             self.read_team()?;
             return Ok(true);
@@ -173,7 +240,9 @@ impl Runner {
             return false;
         }
         self.current = n;
-        self.view(Tab::Node);
+        if self.tab != Tab::Focus {
+            self.view(Tab::Node);
+        }
         true
     }
     fn runs(&mut self) -> Reply<()> {
@@ -210,7 +279,8 @@ impl Runner {
         Ok(())
     }
     pub fn raw(&self) -> bool {
-        self.tab == Tab::Input && self.step().is_ok_and(Step::cli)
+        (self.tab == Tab::Input || self.tab == Tab::Studio && self.studio.typing())
+            && self.step().is_ok_and(Step::cli)
     }
     pub fn key(&self, line: &str, rev: u64, next: u64) -> Reply<()> {
         let parts = line.split('\t').collect::<Vec<_>>();
@@ -245,7 +315,7 @@ impl Runner {
                 .steps
                 .iter()
                 .filter(|s| !s.provider.is_empty())
-                .all(Step::local)
+                .all(|s| s.local() && s.route.is_empty())
             && self
                 .snap
                 .steps
@@ -265,6 +335,7 @@ impl Runner {
     }
     fn can_apply(&self) -> bool {
         self.tab == Tab::Diff
+            && self.decision.valid()
             && self.snap.state == "review"
             && self.digest.len() == 64
             && self.digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -272,9 +343,30 @@ impl Runner {
             && !self.data.trim().is_empty()
     }
     fn act(&mut self, cmd: &str, args: &[String]) -> Reply<String> {
+        if cmd.starts_with("rt.outbox") {
+            return self.delivery(cmd, args);
+        }
         let value = |i: usize| args.get(i).map(String::as_str).ok_or(INVALID);
         match cmd {
+            c if c.starts_with("rt.advice") => return self.advice_action(c, args),
+            c if c.starts_with("rt.studio") => return self.studio_action(c, args),
+            "rt.park" | "rt.reattach" => {
+                self.step()?.call(
+                    &self.snap.run,
+                    if cmd == "rt.park" { "park" } else { "reattach" },
+                    &[],
+                )?;
+                self.refresh()?;
+                self.view(Tab::Node);
+            }
+            c if c.starts_with("rt.handoff") => return self.handoff_action(c, args),
+            c if c.starts_with("rt.local_tools") => return self.local_tool_action(c, args),
+            c if c.starts_with("rt.turn") => return self.turn_action(c, args),
+            c if c.starts_with("rt.focus") => return self.focus_action(c, args),
             c if c.starts_with("rt.team") => return self.team_action(c, args),
+            c if c.starts_with("rt.replay") || c == "rt.rewind" => {
+                return self.replay_action(c, args);
+            }
             c if c.starts_with("rt.rv_") => return self.review_action(c, args),
             c if c.starts_with("rt.desk") => return self.desk_action(c, args),
             c if c.starts_with("rt.usage") => return self.usage_action(c, args),
@@ -397,7 +489,11 @@ impl Runner {
                 self.buffer = buf;
             }
             "rt.prompt" => self.view(Tab::Prompt),
-            "rt.check" => self.view(Tab::Check),
+            "rt.check" => {
+                let info = call("offline", &[&self.snap.run])?;
+                self.view(Tab::Check);
+                self.data = info;
+            }
             "rt.quote" if self.step()?.paid() && self.step()?.launchable() => {
                 let quote = displayable(self.step()?.call(&self.snap.run, "quote", &[])?)?;
                 let (ticket, preview) = quote.split_once('\n').ok_or(INVALID)?;
@@ -441,13 +537,14 @@ impl Runner {
                 self.data = text;
             }
             "rt.diff" => {
-                let diff = displayable(call("diff", &[&self.snap.run])?)?;
-                let (digest, body) = diff
-                    .split_once('\n')
-                    .ok_or("변경 요약에 승인 식별자가 없습니다.")?;
-                self.view(Tab::Diff);
-                self.digest = digest.trim().to_owned();
-                self.data = body.to_owned();
+                self.load_decision()?;
+            }
+            "rt.renew" | "rt.reject" | "rt.withdraw" | "rt.accept-existing"
+                if self.tab == Tab::Diff && self.snap.digest == self.digest =>
+            {
+                call(&cmd[3..], &[&self.snap.run, &self.digest])?;
+                self.refresh()?;
+                self.load_decision()?;
             }
             _ => {
                 let run = &self.snap.run;
@@ -466,12 +563,12 @@ impl Runner {
                     self.buffer = Some(value(0)?.to_owned());
                 }
                 let msg = match cmd {
+                    "rt.skip_review" if step.advisory && step.kind == "review" && !step.cli() => {
+                        step.call(run, "skip-review", &[])?
+                    }
                     "rt.launch" => step.call(run, "launch", &[])?,
                     "rt.auto" if self.tab == Tab::Control && self.can_auto() => {
                         call("auto", &[run])?
-                    }
-                    "rt.rewind" if self.tab == Tab::Control && self.can_rewind() => {
-                        step.call(run, "rewind", &[])?
                     }
                     "rt.question" if self.tab == Tab::Prompt => {
                         step.call(run, "question", &[value(0)?])?
@@ -481,7 +578,7 @@ impl Runner {
                     }
                     "rt.retry" => step.call(run, "retry", &[])?,
                     "rt.stop" => step.call(run, "stop", &[])?,
-                    "rt.generate" if self.tab == Tab::Task && step.local() => {
+                    "rt.generate" if self.tab == Tab::Task && step.generates() => {
                         step.call(run, "generate", &[])?
                     }
                     "rt.send" if self.tab == Tab::Task && step.cli() => {
@@ -490,9 +587,17 @@ impl Runner {
                         }
                         step.call(run, "input", &[&approved_text(value(0)?)?])?
                     }
-                    "rt.place" if self.tab == Tab::Task && step.cli() => {
-                        call("team", &[run, "place", &step.id, value(0)?, &step.attempt])?
-                    }
+                    "rt.place" if self.tab == Tab::Task && step.cli() => call(
+                        "team",
+                        &[
+                            run,
+                            "place",
+                            &step.id,
+                            value(0)?,
+                            &step.attempt,
+                            &step.lease,
+                        ],
+                    )?,
                     "rt.resize" => step.call(run, "resize", &[value(0)?, value(1)?])?,
                     "rt.accept" if self.tab == Tab::Finish => {
                         if value(0)?.trim().is_empty() {
@@ -504,7 +609,14 @@ impl Runner {
                         if self.tab == Tab::Check
                             && matches!(
                                 value(0)?,
-                                "cargo" | "python" | "pytest" | "node" | "vitest"
+                                "cargo"
+                                    | "python"
+                                    | "pytest"
+                                    | "node"
+                                    | "vitest"
+                                    | "docker-node"
+                                    | "docker-pytest"
+                                    | "docker-vitest"
                             ) =>
                     {
                         step.call(run, "check", &[value(0)?])?
@@ -597,6 +709,12 @@ impl State {
         if action.starts_with("rt.rv_project") {
             return self.project_action(action, args);
         }
+        if action.starts_with("rt.output") {
+            return self.output_action(action, args);
+        }
+        if action.starts_with("rt.routes") {
+            return self.route_action(action, args);
+        }
         if action == "rt.bot_create" {
             let name = args.first().ok_or(INVALID)?.trim();
             self.draft.order()?;
@@ -608,10 +726,15 @@ impl State {
             self.notice = "현재 캔버스를 개인 봇에 저장했습니다.".into();
             return Ok(());
         }
-        if action == "rt.start" {
+        if matches!(action, "rt.start" | "rt.start_routes") {
             self.draft.order()?;
             let json = self.draft.json(&self.project.dir)?;
-            let id = call("start", &[&json])?;
+            let id = if action == "rt.start_routes" {
+                self.start_with_routes(&json, args)?
+            } else {
+                call("start", &[&json])?
+            };
+            self.runner.routes = None;
             self.linked = Some((
                 id.trim().to_owned(),
                 self.project.dir.clone(),
@@ -636,6 +759,12 @@ impl State {
         self.runner.view(Tab::Runs);
     }
     pub(super) fn initial_run(&mut self) {
+        if std::env::var_os("DD_OPEN_RUN").is_none()
+            && dd_client::request("outbox", &["list"], false).is_ok_and(|s| s != "[]")
+            && self.native_action("rt.outbox", &[]).is_ok()
+        {
+            return;
+        }
         if let Ok(run) = std::env::var("DD_OPEN_RUN")
             && !run.is_empty()
         {

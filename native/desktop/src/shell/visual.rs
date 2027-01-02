@@ -187,6 +187,7 @@ impl Camera {
 }
 #[derive(Clone, Copy)]
 enum Drag {
+    Palette(i32),
     Pan,
     Map,
     Band,
@@ -326,6 +327,9 @@ impl Overlay {
             if let Some(tab) = dashboard::action(data, v.width, v.height, p) {
                 return Some(format!("usage\t{tab}"));
             }
+            if let Some(cell) = dashboard::cell_at(data, v.width, v.height, p, self.offset) {
+                return Some(format!("usage\t{cell}"));
+            }
             if (double || ctrl)
                 && let Some(row) = dashboard::interval_at(data, v.width, v.height, p, self.offset)
             {
@@ -350,7 +354,11 @@ impl Overlay {
                 .into_iter()
                 .find(|t| t.0.contains(p.0, p.1))
             {
-                return self.activate_tool(v, tool.2);
+                if tool.2 >= 0 {
+                    self.drag = Some(Drag::Palette(tool.2));
+                } else {
+                    return self.activate_tool(v, tool.2);
+                }
             }
         } else if canvas::zoom_bar(v).contains(p.0, p.1) {
             let d = p.0 - canvas::zoom_bar(v).x;
@@ -427,6 +435,12 @@ impl Overlay {
         let dy = p.1 - self.start.1;
         let moved = dx.abs() + dy.abs() > 4.;
         match self.drag.take()? {
+            Drag::Palette(key) if !moved => Some(event("quick", 0, key as f32, 0., 0)),
+            Drag::Palette(key) if p.1 >= 99. => {
+                let (x, y) = self.camera.world(p);
+                Some(event("drop", 0, x, y, key as usize))
+            }
+            Drag::Palette(_) => None,
             Drag::Pan | Drag::Map => None,
             Drag::Band => {
                 let (x, y) = self.start;
@@ -529,6 +543,22 @@ impl Window {
         // SAFETY: mouse capture is for this parent only. All child controls use their own input path.
         unsafe {
             match msg {
+                WM_RBUTTONUP
+                    if p.1 >= 99. && !self.desk.as_ref().is_some_and(desk::Desk::blocks_canvas) =>
+                {
+                    let Some(Data::Board(board)) = &o.data else {
+                        return;
+                    };
+                    let i = hit(board, o.camera, p);
+                    let (x, y) = o.camera.world(p);
+                    event = Some(self::event(
+                        "context",
+                        i.unwrap_or_default(),
+                        x,
+                        y,
+                        usize::from(i.is_some()),
+                    ));
+                }
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     if self.desk.as_ref().is_some_and(desk::Desk::blocks_canvas) {
                         return;
@@ -640,8 +670,27 @@ impl Window {
         };
         // SAFETY: read the calling thread's modifier state.
         let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 };
+        // SAFETY: read a modifier, not character data.
+        let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 };
         let selected = b.nodes.iter().position(|n| n.selected);
         let a = match key {
+            VK_APPS | VK_F10 => {
+                let (x, y) = o.camera.world(center(&self.view));
+                let cmd = event(
+                    "context",
+                    selected.unwrap_or_default(),
+                    x,
+                    y,
+                    usize::from(selected.is_some()),
+                );
+                return self.graph_event(hwnd, Some(cmd));
+            }
+            VK_HOME | VK_END if !b.nodes.is_empty() => {
+                let i = if key == VK_HOME { 0 } else { b.nodes.len() - 1 };
+                return self.graph_event(hwnd, Some(event("pick", i, 0., 0., 0)));
+            }
+            VK_C if !ctrl => "compare",
+            VK_Z if ctrl && shift => "redo",
             VK_A if ctrl => "all",
             VK_A | VK_INSERT => "add",
             VK_D if ctrl => "clone",
@@ -673,18 +722,19 @@ impl Window {
                 ""
             }
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+                let amount = if shift { 40. } else { 8. };
                 let (x, y) = match key {
-                    VK_LEFT => (-16., 0.),
-                    VK_RIGHT => (16., 0.),
-                    VK_UP => (0., -16.),
-                    _ => (0., 16.),
+                    VK_LEFT => (-amount, 0.),
+                    VK_RIGHT => (amount, 0.),
+                    VK_UP => (0., -amount),
+                    _ => (0., amount),
                 };
                 if let Some(i) = selected {
                     return self.graph_event(hwnd, Some(event("move", i, x, y, 0)));
                 }
                 o.fitted = None;
-                o.camera.x -= x;
-                o.camera.y -= y;
+                o.camera.x -= x * 3.;
+                o.camera.y -= y * 3.;
                 ""
             }
             _ => return,

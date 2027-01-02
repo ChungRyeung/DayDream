@@ -21,6 +21,10 @@ pub(crate) fn manager(name: &str) -> bool {
             | "병렬 팀원"
             | "실행 · 참여 CLI"
             | "참여 CLI · 직접 입력"
+            | "독립 CLI"
+            | "독립 CLI · 직접 입력"
+            | "독립 CLI · 전달"
+            | "독립 CLI · 전송 전 확인"
             | "사용량 대시보드"
             | "이 PC에서만 표시 · 휴대폰 연결"
     )
@@ -67,6 +71,8 @@ pub(crate) struct Collection {
     pub items: Vec<(String, String)>,
 }
 
+pub const NAV_LIMIT: usize = 46;
+pub const ALT_NAV: [usize; 7] = [37, 7, 25, 18, 26, 27, 14];
 impl Form {
     pub fn collection(&self) -> Option<Collection> {
         let name = self.title.as_str();
@@ -210,7 +216,9 @@ impl Form {
             });
         }
         let mut actions = Vec::new();
-        for _ in 0..count(&mut parts, 12)? {
+        // The canvas exposes thirteen actions including selection comparison.
+        // Both renderers allocate controls from this same bounded list.
+        for _ in 0..count(&mut parts, 16)? {
             actions.push((value(&mut parts)?, value(&mut parts)?))
         }
         parts.next().is_none().then_some(Self {
@@ -227,7 +235,7 @@ impl Form {
         }
         let mut frame = format!("ACT\t{}\t", self.revision);
         if nav {
-            if index >= 25 {
+            if index >= NAV_LIMIT {
                 return None;
             }
             if values.is_empty() {

@@ -7,6 +7,7 @@ mod access;
 mod draw;
 #[cfg(windows)]
 mod ime;
+mod layouts;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(windows, test))]
@@ -26,6 +27,7 @@ mod scene;
 mod shell;
 #[cfg(any(windows, target_os = "linux"))]
 mod standalone;
+mod wiring;
 mod work;
 
 /// Starts the application, or runs a hidden rendering check with --self-check.

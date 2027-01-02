@@ -175,9 +175,20 @@ fn check_codex(helper: &Path, spec: &Launch, model: &str) -> Result<(), String> 
         args.extend(disabled());
         args.extend(["-c", r#"model_provider="openai""#]);
         let catalog: Value = serde_json::from_str(&check(&args)?.0).map_err(|_| MODEL)?;
+        let effort = spec.args.iter().find_map(|s| {
+            s.strip_prefix("model_reasoning_effort=\"")
+                .and_then(|v| v.strip_suffix('"'))
+        });
         if !catalog["models"].as_array().is_some_and(|arr| {
-            arr.iter()
-                .any(|r| r["visibility"] == "list" && r["slug"] == model)
+            arr.iter().any(|r| {
+                r["visibility"] == "list"
+                    && r["slug"] == model
+                    && effort.is_none_or(|v| {
+                        r["supported_reasoning_levels"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|e| e["effort"] == v || e == v))
+                    })
+            })
         }) {
             return Err(MODEL.into());
         }
@@ -339,6 +350,11 @@ fn check_claude(helper: &Path, spec: &Launch, remember: bool) -> Result<Option<S
     .any(|arg| !options.contains(arg))
     {
         return Err("CLAUDE_FLAGS_UNAVAILABLE".into());
+    }
+    if spec.args.windows(2).any(|a| {
+        a[0] == "--effort" && (!options.contains("--effort") || !options.contains(a[1].as_str()))
+    }) {
+        return Err("UNSUPPORTED_EFFORT".into());
     }
     let status = check(&[
         "--safe-mode",

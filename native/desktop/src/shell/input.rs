@@ -355,6 +355,10 @@ pub(super) fn messages(hwnd: HWND, edit: HWND) -> Result<()> {
             if status < 0 {
                 return Err(Error::from_thread());
             }
+            if msg.hwnd == hwnd && msg.message == desk::CONFIRM_NAV {
+                desk::deferred_nav(hwnd, msg.wParam.0, msg.lParam.0 as u64);
+                continue;
+            }
             // A detached viewer owns no edit control. Never route its key
             // events (including Alt shortcuts and Tab) to the main desk.
             if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message)
@@ -370,7 +374,18 @@ pub(super) fn messages(hwnd: HWND, edit: HWND) -> Result<()> {
                 && GetKeyState(i32::from(VK_MENU.0)) < 0
                 && with_window(|app| {
                     let Some(d) = &mut app.desk else { return false };
-                    if !d.nav([6, 7, 9, 10, 8, 12, 14][msg.wParam.0 - 0x31]) {
+                    if msg.hwnd == edit
+                        || d.owns_input(msg.hwnd)
+                        || app.view.live.as_ref().is_some_and(|s| s.typing)
+                    {
+                        return false;
+                    }
+                    let keys = if crate::standalone::native_core() {
+                        crate::work::ALT_NAV
+                    } else {
+                        [6, 7, 9, 10, 8, 12, 14]
+                    };
+                    if !d.nav(keys[msg.wParam.0 - 0x31]) {
                         app.end_stream(hwnd, true)
                     }
                     true
